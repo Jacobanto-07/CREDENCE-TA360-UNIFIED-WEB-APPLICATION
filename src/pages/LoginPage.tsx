@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ExternalLink,
   KeyRound,
+  Loader2,
   Lock,
   Mail,
 } from 'lucide-react';
@@ -30,6 +31,7 @@ function formatCountdown(totalSeconds: number): string {
 export function LoginPage() {
   const {
     isAuthenticated,
+    isLoading,
     user,
     requestOtp,
     verifyOtp,
@@ -44,6 +46,7 @@ export function LoginPage() {
   const [email, setEmail] = useState('');
   const [challengeEmail, setChallengeEmail] = useState('');
   const [otp, setOtp] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [expiresIn, setExpiresIn] = useState(0);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -83,6 +86,11 @@ export function LoginPage() {
     }
     navigate(fallback, { replace: true });
   }
+
+  useEffect(() => {
+    if (isLoading || !isAuthenticated || !user) return;
+    navigateToPortal(user.role);
+  }, [isLoading, isAuthenticated, user]);
 
   async function handleRequestOtp(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -152,7 +160,7 @@ export function LoginPage() {
 
     setSubmitting(true);
     try {
-      const verifiedUser = await verifyOtp(challengeEmail, cleanOtp);
+      const verifiedUser = await verifyOtp(challengeEmail, cleanOtp, rememberMe);
       navigateToPortal(verifiedUser.role);
     } catch (err) {
       setError(
@@ -172,6 +180,17 @@ export function LoginPage() {
     setStatusMessage(null);
     setExpiresIn(0);
     setResendCooldown(0);
+  }
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="flex items-center gap-3 text-sm font-medium text-slate-600">
+          <Loader2 className="h-4 w-4 animate-spin text-blue-700" aria-hidden="true" />
+          <span>Restoring your session...</span>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -287,6 +306,25 @@ export function LoginPage() {
                   />
                 </div>
               </div>
+
+              <label
+                htmlFor="login-remember-me"
+                className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer select-none"
+              >
+                <input
+                  id="login-remember-me"
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-700"
+                />
+                <span>
+                  <span className="font-medium text-slate-800">Keep me signed in</span>
+                  <span className="block text-slate-500 mt-0.5">
+                    Restores your session across refreshes and restarts while valid (up to 6 hours).
+                  </span>
+                </span>
+              </label>
 
               <button
                 type="submit"

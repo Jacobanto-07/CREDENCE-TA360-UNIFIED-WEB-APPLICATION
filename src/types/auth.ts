@@ -22,7 +22,7 @@ export interface AuthContextValue {
   isAuthenticated: boolean;
   isLoading: boolean;
   requestOtp: (email: string) => Promise<OtpChallengeInfo>;
-  verifyOtp: (email: string, otp: string) => Promise<AuthUser>;
+  verifyOtp: (email: string, otp: string, rememberMe?: boolean) => Promise<AuthUser>;
   signOut: () => void;
   handleAuthFailure: (err: unknown) => boolean;
   hasRole: (allowedRoles?: readonly UserRole[]) => boolean;
