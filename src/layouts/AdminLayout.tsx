@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import {
   BarChart3,
   Briefcase,
+  CalendarRange,
   Check,
   Copy,
   ExternalLink,
@@ -25,6 +26,7 @@ const ADMIN_ICONS: Record<string, typeof LayoutDashboard> = {
   requirements: Briefcase,
   recruiters: Users,
   targets: Target,
+  'monthly-targets': CalendarRange,
   reports: BarChart3,
 };
 

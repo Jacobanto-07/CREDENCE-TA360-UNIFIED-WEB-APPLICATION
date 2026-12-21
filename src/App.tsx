@@ -6,6 +6,7 @@ import { AdminLayout } from './layouts/AdminLayout';
 import { PublicRegistrationLayout } from './layouts/PublicRegistrationLayout';
 import { RecruiterLayout } from './layouts/RecruiterLayout';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+import { AdminMonthlyTargetsPage } from './pages/admin/AdminMonthlyTargetsPage';
 import { AdminTargetsPage } from './pages/admin/AdminTargetsPage';
 import { RecruitersPage } from './pages/admin/RecruitersPage';
 import { RequirementsPage } from './pages/admin/RequirementsPage';
@@ -56,6 +57,7 @@ export default function App() {
                 <Route path="requirements" element={<RequirementsPage />} />
                 <Route path="recruiters" element={<RecruitersPage />} />
                 <Route path="targets" element={<AdminTargetsPage />} />
+                <Route path="monthly-targets" element={<AdminMonthlyTargetsPage />} />
                 <Route path="reports" element={<ReportsPage />} />
               </Route>
             </Route>

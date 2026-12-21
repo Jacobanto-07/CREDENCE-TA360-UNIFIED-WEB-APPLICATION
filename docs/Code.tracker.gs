@@ -32,6 +32,7 @@ var TRACKER_SHEET_NAMES = {
   USERS: 'Tracker_Users',
   REQUIREMENTS: 'Requirements',
   TARGETS: 'Daily_Targets',
+  MONTHLY_TARGETS: 'Monthly_Targets',
   SUBMISSIONS: 'Daily_Submissions',
 };
 
@@ -62,6 +63,16 @@ var TRACKER_HEADERS = {
     'dailyTarget',
     'updatedBy',
     'updatedAt',
+  ],
+  MONTHLY_TARGETS: [
+    'targetId',
+    'recruiterId',
+    'targetMonth',
+    'targetYear',
+    'monthlyTarget',
+    'createdAt',
+    'updatedAt',
+    'updatedBy',
   ],
   SUBMISSIONS: [
     'submissionId',
@@ -154,6 +165,34 @@ function dispatchTrackerAction_(body) {
         data: handleTrackerSetDailyTarget_(body.target, targetAuth),
       });
     }
+    if (action === 'tracker.setMonthlyTarget') {
+      var monthlyTargetAuth = authorizeTracker_(body, ['Admin']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerSetMonthlyTarget_(body.target || body, monthlyTargetAuth),
+      });
+    }
+    if (action === 'tracker.updateMonthlyTarget') {
+      var monthlyUpdateAuth = authorizeTracker_(body, ['Admin']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerUpdateMonthlyTarget_(body.target || body, monthlyUpdateAuth),
+      });
+    }
+    if (action === 'tracker.getMonthlyTargets') {
+      var getMonthlyAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerGetMonthlyTargets_(body.filters || body, getMonthlyAuth),
+      });
+    }
+    if (action === 'tracker.getRecruiterMonthlyPerformance') {
+      var perfAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerGetRecruiterMonthlyPerformance_(body.input || body, perfAuth),
+      });
+    }
     if (action === 'tracker.upsertSubmission') {
       var subAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
@@ -185,6 +224,11 @@ function setupTrackerSheets() {
   ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
   ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
   ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.TARGETS, TRACKER_HEADERS.TARGETS);
+  ensureTrackerSheet_(
+    ss,
+    TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
+    TRACKER_HEADERS.MONTHLY_TARGETS
+  );
   ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.SUBMISSIONS, TRACKER_HEADERS.SUBMISSIONS);
   ensureDefaultAdminSeed_(ss);
   getAuthHmacSecret_();
@@ -1019,6 +1063,394 @@ function handleTrackerSetDailyTarget_(input, auth) {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/*                       Monthly Recruiter Target Handlers                    */
+/* -------------------------------------------------------------------------- */
+
+function parsePositiveWholeNumber_(val, fieldLabel) {
+  if (val === null || val === undefined || String(val).trim() === '') {
+    throw trackerError_('VALIDATION_ERROR', fieldLabel + ' is required.');
+  }
+  var num = Number(val);
+  if (!isFinite(num) || Math.floor(num) !== num || num < 1) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      fieldLabel + ' must be a positive whole number.'
+    );
+  }
+  return num;
+}
+
+function parseMonthInt_(val) {
+  var num = Number(val);
+  if (!isFinite(num) || Math.floor(num) !== num || num < 1 || num > 12) {
+    throw trackerError_('VALIDATION_ERROR', 'targetMonth must be an integer between 1 and 12.');
+  }
+  return num;
+}
+
+function parseYearInt_(val) {
+  var num = Number(val);
+  if (!isFinite(num) || Math.floor(num) !== num || num < 2020 || num > 2100) {
+    throw trackerError_('VALIDATION_ERROR', 'targetYear must be a valid year between 2020 and 2100.');
+  }
+  return num;
+}
+
+function handleTrackerSetMonthlyTarget_(input, auth) {
+  if (!input || !input.recruiterId) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'recruiterId, targetMonth, targetYear, and monthlyTarget are required.'
+    );
+  }
+
+  var recruiterId = String(input.recruiterId).trim();
+  var targetMonth = parseMonthInt_(input.targetMonth);
+  var targetYear = parseYearInt_(input.targetYear);
+  var monthlyTarget = parsePositiveWholeNumber_(input.monthlyTarget, 'Monthly target');
+  var createOnly = input.createOnly === true;
+  var updatedBy = auth && auth.name ? auth.name : String(input.updatedBy || 'Admin').trim();
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var users = readUsersRows_(usersSheet);
+    var matchedRecruiter = null;
+    for (var uIdx = 0; uIdx < users.length; uIdx++) {
+      if (users[uIdx].userId === recruiterId) {
+        matchedRecruiter = users[uIdx];
+        break;
+      }
+    }
+    if (!matchedRecruiter) {
+      throw trackerError_('VALIDATION_ERROR', 'Selected recruiter does not exist.');
+    }
+    if (matchedRecruiter.role !== 'Recruiter') {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'Monthly targets can only be assigned to Recruiter accounts.'
+      );
+    }
+    if (matchedRecruiter.status !== 'Active') {
+      throw trackerError_('VALIDATION_ERROR', 'Selected recruiter account is Inactive.');
+    }
+
+    var sheet = ensureTrackerSheet_(
+      ss,
+      TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
+      TRACKER_HEADERS.MONTHLY_TARGETS
+    );
+    var values = sheet.getDataRange().getValues();
+    var targetRowIndex = -1;
+    var existingTargetId = '';
+    var existingCreatedAt = '';
+
+    for (var r = 1; r < values.length; r++) {
+      var rowRecruiter = String(values[r][1] || '').trim();
+      var rowMonth = parseInt(values[r][2], 10);
+      var rowYear = parseInt(values[r][3], 10);
+      if (
+        rowRecruiter === recruiterId &&
+        rowMonth === targetMonth &&
+        rowYear === targetYear
+      ) {
+        targetRowIndex = r + 1;
+        existingTargetId = String(values[r][0] || '').trim();
+        existingCreatedAt = normalizeTimestamp_(values[r][5]);
+        break;
+      }
+    }
+
+    if (targetRowIndex > 0 && createOnly) {
+      throw trackerError_(
+        'DUPLICATE_TARGET',
+        'A monthly target already exists for this recruiter and month/year. Edit the existing target instead.'
+      );
+    }
+
+    var now = new Date().toISOString();
+    var finalTargetId = existingTargetId || generateTrackerId_('MTG');
+    var finalCreatedAt = existingCreatedAt || now;
+
+    var rowData = [
+      finalTargetId,
+      recruiterId,
+      targetMonth,
+      targetYear,
+      monthlyTarget,
+      finalCreatedAt,
+      now,
+      sanitizeCell_(updatedBy),
+    ];
+
+    if (targetRowIndex > 0) {
+      sheet.getRange(targetRowIndex, 1, 1, rowData.length).setValues([rowData]);
+    } else {
+      sheet.appendRow(rowData);
+    }
+
+    return {
+      monthlyTarget: {
+        targetId: finalTargetId,
+        recruiterId: recruiterId,
+        targetMonth: targetMonth,
+        targetYear: targetYear,
+        monthlyTarget: monthlyTarget,
+        createdAt: finalCreatedAt,
+        updatedAt: now,
+        updatedBy: updatedBy,
+      },
+      state: readAllTrackerState_(),
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleTrackerUpdateMonthlyTarget_(input, auth) {
+  if (!input || !input.targetId) {
+    throw trackerError_('VALIDATION_ERROR', 'targetId is required to update a monthly target.');
+  }
+
+  var requestedTargetId = String(input.targetId).trim();
+  var monthlyTarget = parsePositiveWholeNumber_(input.monthlyTarget, 'Monthly target');
+  var updatedBy = auth && auth.name ? auth.name : String(input.updatedBy || 'Admin').trim();
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    var sheet = ensureTrackerSheet_(
+      ss,
+      TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
+      TRACKER_HEADERS.MONTHLY_TARGETS
+    );
+    var values = sheet.getDataRange().getValues();
+    var targetRowIndex = -1;
+    var existingRecruiterId = '';
+    var existingMonth = 0;
+    var existingYear = 0;
+    var existingCreatedAt = '';
+
+    for (var r = 1; r < values.length; r++) {
+      if (String(values[r][0] || '').trim() === requestedTargetId) {
+        targetRowIndex = r + 1;
+        existingRecruiterId = String(values[r][1] || '').trim();
+        existingMonth = parseInt(values[r][2], 10);
+        existingYear = parseInt(values[r][3], 10);
+        existingCreatedAt = normalizeTimestamp_(values[r][5]);
+        break;
+      }
+    }
+
+    if (targetRowIndex === -1) {
+      throw trackerError_('NOT_FOUND', 'Monthly target record not found.');
+    }
+
+    var finalRecruiterId = input.recruiterId
+      ? String(input.recruiterId).trim()
+      : existingRecruiterId;
+    var finalMonth = input.targetMonth !== undefined
+      ? parseMonthInt_(input.targetMonth)
+      : existingMonth;
+    var finalYear = input.targetYear !== undefined
+      ? parseYearInt_(input.targetYear)
+      : existingYear;
+
+    if (finalRecruiterId !== existingRecruiterId) {
+      var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+      var users = readUsersRows_(usersSheet);
+      var matchedRecruiter = null;
+      for (var uIdx = 0; uIdx < users.length; uIdx++) {
+        if (users[uIdx].userId === finalRecruiterId) {
+          matchedRecruiter = users[uIdx];
+          break;
+        }
+      }
+      if (!matchedRecruiter || matchedRecruiter.role !== 'Recruiter' || matchedRecruiter.status !== 'Active') {
+        throw trackerError_(
+          'VALIDATION_ERROR',
+          'Selected recruiter must be an Active Recruiter account.'
+        );
+      }
+    }
+
+    // Prevent duplicate record for (recruiterId, targetMonth, targetYear)
+    for (var c = 1; c < values.length; c++) {
+      var rowId = String(values[c][0] || '').trim();
+      if (!rowId || rowId === requestedTargetId) continue;
+      if (
+        String(values[c][1] || '').trim() === finalRecruiterId &&
+        parseInt(values[c][2], 10) === finalMonth &&
+        parseInt(values[c][3], 10) === finalYear
+      ) {
+        throw trackerError_(
+          'DUPLICATE_TARGET',
+          'Another monthly target already exists for this recruiter and month/year.'
+        );
+      }
+    }
+
+    var now = new Date().toISOString();
+    var finalCreatedAt = existingCreatedAt || now;
+    var rowData = [
+      requestedTargetId,
+      finalRecruiterId,
+      finalMonth,
+      finalYear,
+      monthlyTarget,
+      finalCreatedAt,
+      now,
+      sanitizeCell_(updatedBy),
+    ];
+
+    sheet.getRange(targetRowIndex, 1, 1, rowData.length).setValues([rowData]);
+
+    return {
+      monthlyTarget: {
+        targetId: requestedTargetId,
+        recruiterId: finalRecruiterId,
+        targetMonth: finalMonth,
+        targetYear: finalYear,
+        monthlyTarget: monthlyTarget,
+        createdAt: finalCreatedAt,
+        updatedAt: now,
+        updatedBy: updatedBy,
+      },
+      state: readAllTrackerState_(),
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleTrackerGetMonthlyTargets_(filters, auth) {
+  var requestedRecruiterId = filters && filters.recruiterId ? String(filters.recruiterId).trim() : '';
+  if (auth && auth.role === 'Recruiter') {
+    if (requestedRecruiterId && requestedRecruiterId !== auth.userId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Recruiters can only view their own monthly targets.'
+      );
+    }
+    requestedRecruiterId = auth.userId;
+  }
+
+  var filterMonth =
+    filters && filters.targetMonth !== undefined && filters.targetMonth !== null && String(filters.targetMonth).trim() !== ''
+      ? parseMonthInt_(filters.targetMonth)
+      : null;
+  var filterYear =
+    filters && filters.targetYear !== undefined && filters.targetYear !== null && String(filters.targetYear).trim() !== ''
+      ? parseYearInt_(filters.targetYear)
+      : null;
+
+  var ss = getTrackerSpreadsheet_();
+  var sheet = ensureTrackerSheet_(
+    ss,
+    TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
+    TRACKER_HEADERS.MONTHLY_TARGETS
+  );
+  var rows = readMonthlyTargetsRows_(sheet);
+
+  var filtered = rows.filter(function (row) {
+    if (requestedRecruiterId && row.recruiterId !== requestedRecruiterId) return false;
+    if (filterMonth !== null && row.targetMonth !== filterMonth) return false;
+    if (filterYear !== null && row.targetYear !== filterYear) return false;
+    return true;
+  });
+
+  return {
+    monthlyTargets: filtered,
+  };
+}
+
+function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
+  var requestedRecruiterId = input && input.recruiterId ? String(input.recruiterId).trim() : '';
+  if (auth && auth.role === 'Recruiter') {
+    if (requestedRecruiterId && requestedRecruiterId !== auth.userId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Recruiters can only view their own monthly performance.'
+      );
+    }
+    requestedRecruiterId = auth.userId;
+  }
+
+  if (!requestedRecruiterId) {
+    throw trackerError_('VALIDATION_ERROR', 'recruiterId is required.');
+  }
+
+  var targetMonth = parseMonthInt_(input.targetMonth);
+  var targetYear = parseYearInt_(input.targetYear);
+  var monthPrefix =
+    String(targetYear) + '-' + ('00' + String(targetMonth)).slice(-2);
+
+  var ss = getTrackerSpreadsheet_();
+  var mtSheet = ensureTrackerSheet_(
+    ss,
+    TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
+    TRACKER_HEADERS.MONTHLY_TARGETS
+  );
+  var subSheet = ensureTrackerSheet_(
+    ss,
+    TRACKER_SHEET_NAMES.SUBMISSIONS,
+    TRACKER_HEADERS.SUBMISSIONS
+  );
+
+  var monthlyTargets = readMonthlyTargetsRows_(mtSheet);
+  var matchedTarget = null;
+  for (var i = 0; i < monthlyTargets.length; i++) {
+    var row = monthlyTargets[i];
+    if (
+      row.recruiterId === requestedRecruiterId &&
+      row.targetMonth === targetMonth &&
+      row.targetYear === targetYear
+    ) {
+      if (!matchedTarget || row.updatedAt >= matchedTarget.updatedAt) {
+        matchedTarget = row;
+      }
+    }
+  }
+
+  var dedupedSubmissions = dedupeSubmissionsServer_(readSubmissionsRows_(subSheet));
+  var actualSubmitted = 0;
+  for (var s = 0; s < dedupedSubmissions.length; s++) {
+    var sub = dedupedSubmissions[s];
+    if (
+      sub.recruiterId === requestedRecruiterId &&
+      sub.submissionDate.indexOf(monthPrefix) === 0
+    ) {
+      actualSubmitted += Math.max(0, sub.profilesSubmitted);
+    }
+  }
+
+  var hasTarget = Boolean(matchedTarget);
+  var monthlyTargetValue = hasTarget ? matchedTarget.monthlyTarget : null;
+  var remainingTarget = hasTarget ? Math.max(0, monthlyTargetValue - actualSubmitted) : 0;
+  var achievementPct =
+    hasTarget && monthlyTargetValue > 0
+      ? Math.round((Math.max(0, actualSubmitted) / monthlyTargetValue) * 1000) / 10
+      : 0;
+
+  return {
+    recruiterId: requestedRecruiterId,
+    targetMonth: targetMonth,
+    targetYear: targetYear,
+    targetId: hasTarget ? matchedTarget.targetId : null,
+    monthlyTarget: monthlyTargetValue,
+    hasTarget: hasTarget,
+    actualSubmitted: actualSubmitted,
+    remainingTarget: remainingTarget,
+    achievementPct: achievementPct,
+    updatedAt: hasTarget ? matchedTarget.updatedAt : null,
+    updatedBy: hasTarget ? matchedTarget.updatedBy : null,
+  };
+}
+
 function handleTrackerUpsertSubmission_(input, auth) {
   if (!input || !input.submissionDate || !input.requirementId) {
     throw trackerError_(
@@ -1167,6 +1599,11 @@ function readAllTrackerState_() {
     TRACKER_HEADERS.REQUIREMENTS
   );
   var tgtSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.TARGETS, TRACKER_HEADERS.TARGETS);
+  var mtSheet = ensureTrackerSheet_(
+    ss,
+    TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
+    TRACKER_HEADERS.MONTHLY_TARGETS
+  );
   var subSheet = ensureTrackerSheet_(
     ss,
     TRACKER_SHEET_NAMES.SUBMISSIONS,
@@ -1177,6 +1614,7 @@ function readAllTrackerState_() {
     users: readUsersRows_(usersSheet),
     requirements: readRequirementsRows_(reqSheet),
     targets: readTargetsRows_(tgtSheet),
+    monthlyTargets: readMonthlyTargetsRows_(mtSheet),
     submissions: readSubmissionsRows_(subSheet),
   };
 }
@@ -1198,6 +1636,9 @@ function scopeStateForRecruiter_(fullState, recruiterId) {
     requirements: scopedRequirements,
     targets: fullState.targets.filter(function (t) {
       return t.recruiterId === recruiterId && assignedReqIds[t.requirementId];
+    }),
+    monthlyTargets: (fullState.monthlyTargets || []).filter(function (t) {
+      return t.recruiterId === recruiterId;
     }),
     submissions: fullState.submissions.filter(function (s) {
       return s.recruiterId === recruiterId && assignedReqIds[s.requirementId];
@@ -1275,6 +1716,50 @@ function readTargetsRows_(sheet) {
       updatedBy: unescapeCell_(values[r][5]),
       updatedAt: normalizeTimestamp_(values[r][6]),
     });
+  }
+  return out;
+}
+
+function readMonthlyTargetsRows_(sheet) {
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var targetId = String(values[r][0] || '').trim();
+    if (!targetId) continue;
+    var targetMonth = parseInt(values[r][2], 10);
+    var targetYear = parseInt(values[r][3], 10);
+    var monthlyTarget = parseInt(values[r][4], 10);
+    if (!isFinite(targetMonth) || targetMonth < 1 || targetMonth > 12) continue;
+    if (!isFinite(targetYear) || targetYear < 2020 || targetYear > 2100) continue;
+    if (!isFinite(monthlyTarget) || monthlyTarget < 1) continue;
+    out.push({
+      targetId: targetId,
+      recruiterId: String(values[r][1] || '').trim(),
+      targetMonth: targetMonth,
+      targetYear: targetYear,
+      monthlyTarget: monthlyTarget,
+      createdAt: normalizeTimestamp_(values[r][5]),
+      updatedAt: normalizeTimestamp_(values[r][6]),
+      updatedBy: unescapeCell_(values[r][7]),
+    });
+  }
+  return out;
+}
+
+function dedupeSubmissionsServer_(submissions) {
+  var map = {};
+  for (var i = 0; i < submissions.length; i++) {
+    var s = submissions[i];
+    var key = s.submissionDate + '::' + s.recruiterId + '::' + s.requirementId;
+    if (!map[key] || s.updatedAt >= map[key].updatedAt) {
+      map[key] = s;
+    }
+  }
+  var out = [];
+  for (var k in map) {
+    if (Object.prototype.hasOwnProperty.call(map, k)) {
+      out.push(map[k]);
+    }
   }
   return out;
 }

@@ -9,6 +9,7 @@ export const ADMIN_NAV_ITEMS: PortalNavItem[] = [
   { id: 'requirements', label: 'Requirements', path: '/admin/requirements' },
   { id: 'recruiters', label: 'Recruiters', path: '/admin/recruiters' },
   { id: 'targets', label: 'Daily Targets', path: '/admin/targets' },
+  { id: 'monthly-targets', label: 'Monthly Targets', path: '/admin/monthly-targets' },
   { id: 'reports', label: 'Performance Reports', path: '/admin/reports' },
 ];
 

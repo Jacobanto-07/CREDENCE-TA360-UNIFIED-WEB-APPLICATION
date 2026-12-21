@@ -7,10 +7,14 @@ import { useTracker } from '../../context/TrackerContext';
 import type { HiringRequirement } from '../../types/tracker';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import {
+  MONTH_NAMES,
   calculateAchievementPct,
   calculatePending,
+  computeMonthlyRecruiterTargets,
   dedupeSubmissions,
   dedupeTargets,
+  formatMonthYearLabel,
+  getCurrentMonthYear,
   getTodayIsoDate,
 } from '../../utils/trackerCalculations';
 
@@ -18,13 +22,24 @@ export function RecruiterDashboardPage() {
   const { user } = useAuth();
   const { state, saveDailySubmission } = useTracker();
   const today = getTodayIsoDate();
+  const currentMonthYear = useMemo(() => getCurrentMonthYear(), []);
 
+  const [selectedMonth, setSelectedMonth] = useState<number>(currentMonthYear.month);
+  const [selectedYear, setSelectedYear] = useState<number>(currentMonthYear.year);
   const [draftCounts, setDraftCounts] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [viewingJdReq, setViewingJdReq] = useState<HiringRequirement | null>(null);
   const [copiedReqId, setCopiedReqId] = useState<string | null>(null);
+
+  const yearOptions = useMemo(() => {
+    const years: number[] = [];
+    for (let y = currentMonthYear.year - 2; y <= currentMonthYear.year + 2; y += 1) {
+      years.push(y);
+    }
+    return years;
+  }, [currentMonthYear.year]);
 
   useEffect(() => {
     document.title = 'Dashboard — Recruiter Portal | Credence TA360';
@@ -78,6 +93,35 @@ export function RecruiterDashboardPage() {
       achievementPct: calculateAchievementPct(submitted, target),
     };
   }, [rows]);
+
+  const myMonthlyPerformance = useMemo(() => {
+    if (!user?.id) return null;
+    const computed = computeMonthlyRecruiterTargets(
+      state,
+      selectedMonth,
+      selectedYear,
+      user.id
+    );
+    return (
+      computed[0] ?? {
+        recruiterId: user.id,
+        recruiterName: user.name,
+        recruiterEmail: user.email,
+        targetId: null,
+        targetMonth: selectedMonth,
+        targetYear: selectedYear,
+        monthlyTarget: null,
+        hasTarget: false,
+        actualSubmitted: 0,
+        remainingTarget: 0,
+        achievementPct: 0,
+        updatedAt: null,
+        updatedBy: null,
+      }
+    );
+  }, [state, selectedMonth, selectedYear, user?.id, user?.name, user?.email]);
+
+  const selectedMonthLabel = formatMonthYearLabel(selectedMonth, selectedYear);
 
   async function handleQuickSave(requirementId: string, existingNotes: string) {
     if (!user?.id) return;
@@ -178,6 +222,134 @@ export function RecruiterDashboardPage() {
           </p>
         </div>
       </div>
+
+      {/* Monthly Target & Progress (self-scoped) */}
+      <section
+        aria-label="My monthly target and progress"
+        className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              My Monthly Target &amp; Progress
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {selectedMonthLabel} · Profile submissions counted from daily tracker entries
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <label htmlFor="recruiter-monthly-month" className="sr-only">
+              Select month
+            </label>
+            <select
+              id="recruiter-monthly-month"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(Number(e.target.value))}
+              className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+            >
+              {MONTH_NAMES.map((name, idx) => (
+                <option key={name} value={idx + 1}>
+                  {name}
+                </option>
+              ))}
+            </select>
+
+            <label htmlFor="recruiter-monthly-year" className="sr-only">
+              Select year
+            </label>
+            <select
+              id="recruiter-monthly-year"
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(Number(e.target.value))}
+              className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+            >
+              {yearOptions.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5">
+            <p className="text-xs font-medium text-slate-500">Monthly Target</p>
+            <p className="font-mono text-xl font-semibold text-slate-900 tabular-nums mt-1">
+              {myMonthlyPerformance?.hasTarget && myMonthlyPerformance.monthlyTarget !== null ? (
+                myMonthlyPerformance.monthlyTarget
+              ) : (
+                <span className="font-sans text-sm font-medium text-slate-500">
+                  Not assigned
+                </span>
+              )}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5">
+            <p className="text-xs font-medium text-slate-500">Submitted This Month</p>
+            <p className="font-mono text-xl font-semibold text-emerald-700 tabular-nums mt-1">
+              {myMonthlyPerformance?.actualSubmitted ?? 0}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5">
+            <p className="text-xs font-medium text-slate-500">Remaining Target</p>
+            <p className="font-mono text-xl font-semibold text-amber-700 tabular-nums mt-1">
+              {myMonthlyPerformance?.hasTarget ? myMonthlyPerformance.remainingTarget : '—'}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5">
+            <p className="text-xs font-medium text-slate-500">Monthly Achievement</p>
+            <p className="font-mono text-xl font-semibold text-blue-700 tabular-nums mt-1">
+              {myMonthlyPerformance?.hasTarget
+                ? `${myMonthlyPerformance.achievementPct.toFixed(1)}%`
+                : '—'}
+            </p>
+          </div>
+        </div>
+
+        {myMonthlyPerformance?.hasTarget && myMonthlyPerformance.monthlyTarget !== null ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-slate-600">
+              <span>Progress toward {selectedMonthLabel} goal</span>
+              <span className="font-mono tabular-nums font-medium text-slate-800">
+                {myMonthlyPerformance.actualSubmitted} / {myMonthlyPerformance.monthlyTarget} profiles
+              </span>
+            </div>
+            <div
+              role="progressbar"
+              aria-label={`Monthly achievement for ${selectedMonthLabel}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(Math.min(100, Math.max(0, myMonthlyPerformance.achievementPct)))}
+              className="h-2 w-full rounded-full bg-slate-200 overflow-hidden"
+            >
+              <svg
+                className="h-full w-full block"
+                viewBox="0 0 100 8"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <rect
+                  x="0"
+                  y="0"
+                  height="8"
+                  rx="4"
+                  width={Math.min(100, Math.max(0, myMonthlyPerformance.achievementPct))}
+                  className="fill-blue-700 transition-all"
+                />
+              </svg>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500">
+            No monthly target has been assigned for {selectedMonthLabel} yet. Your submitted profiles are still tracked above.
+          </p>
+        )}
+      </section>
 
       {savedBanner && (
         <div

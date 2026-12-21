@@ -6,6 +6,7 @@ import type {
   DailyTarget,
   HiringRequirement,
   JdSource,
+  MonthlyTarget,
   RequirementPriority,
   RequirementStatus,
   TrackerRole,
@@ -13,7 +14,11 @@ import type {
   TrackerUser,
   UserStatus,
 } from '../types/tracker';
-import { dedupeSubmissions, dedupeTargets } from '../utils/trackerCalculations';
+import {
+  dedupeMonthlyTargets,
+  dedupeSubmissions,
+  dedupeTargets,
+} from '../utils/trackerCalculations';
 
 export class TrackerApiError extends Error {
   readonly code: string;
@@ -80,6 +85,44 @@ export interface SetDailyTargetInput {
   requirementId: string;
   dailyTarget: number;
   updatedBy: string;
+}
+
+export interface SetMonthlyTargetInput {
+  recruiterId: string;
+  targetMonth: number;
+  targetYear: number;
+  monthlyTarget: number;
+  createOnly?: boolean;
+  updatedBy?: string;
+}
+
+export interface UpdateMonthlyTargetInput {
+  targetId: string;
+  recruiterId?: string;
+  targetMonth?: number;
+  targetYear?: number;
+  monthlyTarget: number;
+  updatedBy?: string;
+}
+
+export interface MonthlyTargetFilters {
+  recruiterId?: string;
+  targetMonth?: number;
+  targetYear?: number;
+}
+
+export interface RecruiterMonthlyPerformanceApiResult {
+  recruiterId: string;
+  targetMonth: number;
+  targetYear: number;
+  targetId: string | null;
+  monthlyTarget: number | null;
+  hasTarget: boolean;
+  actualSubmitted: number;
+  remainingTarget: number;
+  achievementPct: number;
+  updatedAt: string | null;
+  updatedBy: string | null;
 }
 
 export interface UpsertSubmissionInput {
@@ -167,6 +210,9 @@ function normalizeTrackerState(remote: Partial<TrackerState>): TrackerState {
     users: Array.isArray(remote.users) ? remote.users : [],
     requirements: Array.isArray(remote.requirements) ? remote.requirements : [],
     targets: dedupeTargets(Array.isArray(remote.targets) ? remote.targets : []),
+    monthlyTargets: dedupeMonthlyTargets(
+      Array.isArray(remote.monthlyTargets) ? remote.monthlyTargets : []
+    ),
     submissions: dedupeSubmissions(
       Array.isArray(remote.submissions) ? remote.submissions : []
     ),
@@ -419,6 +465,107 @@ export async function setDailyTarget(
     target: remote.target,
     meta: { backendSynced: true },
   };
+}
+
+export async function setMonthlyTarget(
+  token: string,
+  input: SetMonthlyTargetInput
+): Promise<{
+  state: TrackerState;
+  monthlyTarget: MonthlyTarget;
+  meta: TrackerSyncMeta;
+}> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{
+    state: TrackerState;
+    monthlyTarget: MonthlyTarget;
+  }>('tracker.setMonthlyTarget', {
+    token,
+    target: {
+      recruiterId: input.recruiterId.trim(),
+      targetMonth: input.targetMonth,
+      targetYear: input.targetYear,
+      monthlyTarget: input.monthlyTarget,
+      createOnly: Boolean(input.createOnly),
+      updatedBy: input.updatedBy,
+    },
+  });
+
+  return {
+    state: normalizeTrackerState(remote.state),
+    monthlyTarget: remote.monthlyTarget,
+    meta: { backendSynced: true },
+  };
+}
+
+export async function updateMonthlyTarget(
+  token: string,
+  input: UpdateMonthlyTargetInput
+): Promise<{
+  state: TrackerState;
+  monthlyTarget: MonthlyTarget;
+  meta: TrackerSyncMeta;
+}> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{
+    state: TrackerState;
+    monthlyTarget: MonthlyTarget;
+  }>('tracker.updateMonthlyTarget', {
+    token,
+    target: {
+      targetId: input.targetId.trim(),
+      recruiterId: input.recruiterId?.trim(),
+      targetMonth: input.targetMonth,
+      targetYear: input.targetYear,
+      monthlyTarget: input.monthlyTarget,
+      updatedBy: input.updatedBy,
+    },
+  });
+
+  return {
+    state: normalizeTrackerState(remote.state),
+    monthlyTarget: remote.monthlyTarget,
+    meta: { backendSynced: true },
+  };
+}
+
+export async function fetchMonthlyTargets(
+  token: string,
+  filters: MonthlyTargetFilters = {}
+): Promise<MonthlyTarget[]> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{ monthlyTargets: MonthlyTarget[] }>(
+    'tracker.getMonthlyTargets',
+    {
+      token,
+      filters,
+    }
+  );
+  return dedupeMonthlyTargets(
+    Array.isArray(remote.monthlyTargets) ? remote.monthlyTargets : []
+  );
+}
+
+export async function fetchRecruiterMonthlyPerformance(
+  token: string,
+  input: { recruiterId?: string; targetMonth: number; targetYear: number }
+): Promise<RecruiterMonthlyPerformanceApiResult> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  return postAppsScriptTracker<RecruiterMonthlyPerformanceApiResult>(
+    'tracker.getRecruiterMonthlyPerformance',
+    {
+      token,
+      input,
+    }
+  );
 }
 
 export async function upsertDailySubmission(

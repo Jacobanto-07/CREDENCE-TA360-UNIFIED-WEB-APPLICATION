@@ -11,16 +11,25 @@ import {
   fetchTrackerState,
   generateRequirementJd,
   setDailyTarget,
+  setMonthlyTarget,
+  updateMonthlyTarget,
   upsertDailySubmission,
   upsertRequirement,
   upsertTrackerUser,
   type GenerateJdInput,
   type SetDailyTargetInput,
+  type SetMonthlyTargetInput,
+  type UpdateMonthlyTargetInput,
   type UpsertRequirementInput,
   type UpsertSubmissionInput,
   type UpsertUserInput,
 } from '../services/trackerApi';
-import type { HiringRequirement, TrackerState, TrackerUser } from '../types/tracker';
+import type {
+  HiringRequirement,
+  MonthlyTarget,
+  TrackerState,
+  TrackerUser,
+} from '../types/tracker';
 import { useAuth } from './AuthContext';
 
 interface TrackerContextValue {
@@ -33,6 +42,8 @@ interface TrackerContextValue {
   saveRequirement: (input: UpsertRequirementInput) => Promise<HiringRequirement>;
   generateJd: (input: GenerateJdInput) => Promise<string>;
   saveDailyTarget: (input: SetDailyTargetInput) => Promise<void>;
+  saveMonthlyTarget: (input: SetMonthlyTargetInput) => Promise<MonthlyTarget>;
+  editMonthlyTarget: (input: UpdateMonthlyTargetInput) => Promise<MonthlyTarget>;
   saveDailySubmission: (input: UpsertSubmissionInput) => Promise<void>;
 }
 
@@ -40,6 +51,7 @@ const EMPTY_STATE: TrackerState = {
   users: [],
   requirements: [],
   targets: [],
+  monthlyTargets: [],
   submissions: [],
 };
 
@@ -158,6 +170,42 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     [token, handleAuthFailure]
   );
 
+  const saveMonthlyTarget = useCallback(
+    async (input: SetMonthlyTargetInput) => {
+      if (!token) {
+        throw new Error('Authentication required.');
+      }
+      try {
+        const res = await setMonthlyTarget(token, input);
+        setState(res.state);
+        setBackendSynced(res.meta.backendSynced);
+        return res.monthlyTarget;
+      } catch (err) {
+        handleAuthFailure(err);
+        throw err;
+      }
+    },
+    [token, handleAuthFailure]
+  );
+
+  const editMonthlyTarget = useCallback(
+    async (input: UpdateMonthlyTargetInput) => {
+      if (!token) {
+        throw new Error('Authentication required.');
+      }
+      try {
+        const res = await updateMonthlyTarget(token, input);
+        setState(res.state);
+        setBackendSynced(res.meta.backendSynced);
+        return res.monthlyTarget;
+      } catch (err) {
+        handleAuthFailure(err);
+        throw err;
+      }
+    },
+    [token, handleAuthFailure]
+  );
+
   const saveDailySubmission = useCallback(
     async (input: UpsertSubmissionInput) => {
       if (!token) {
@@ -186,6 +234,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       saveRequirement,
       generateJd,
       saveDailyTarget,
+      saveMonthlyTarget,
+      editMonthlyTarget,
       saveDailySubmission,
     }),
     [
@@ -198,6 +248,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       saveRequirement,
       generateJd,
       saveDailyTarget,
+      saveMonthlyTarget,
+      editMonthlyTarget,
       saveDailySubmission,
     ]
   );

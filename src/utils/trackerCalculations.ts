@@ -4,6 +4,9 @@ import type {
   DashboardSummary,
   DatePerformanceRow,
   HiringRequirement,
+  MonthlyTarget,
+  MonthlyTeamSummary,
+  RecruiterMonthlyPerformanceRow,
   RecruiterPerformanceRow,
   RequirementPerformanceRow,
   TrackerState,
@@ -281,4 +284,149 @@ export function computeDateBreakdown(
 
 export function getActiveRecruiters(users: TrackerUser[]): TrackerUser[] {
   return users.filter((u) => u.role === 'Recruiter' && u.status === 'Active');
+}
+
+export const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+export function getCurrentMonthYear(): { month: number; year: number } {
+  const now = new Date();
+  return { month: now.getMonth() + 1, year: now.getFullYear() };
+}
+
+export function formatMonthYearLabel(month: number, year: number): string {
+  const safeMonth = Math.min(12, Math.max(1, Math.floor(month)));
+  return `${MONTH_NAMES[safeMonth - 1]} ${year}`;
+}
+
+export function toMonthPrefix(month: number, year: number): string {
+  return `${year}-${String(Math.min(12, Math.max(1, Math.floor(month)))).padStart(2, '0')}`;
+}
+
+export function parseMonthPrefix(monthStr: string): { month: number; year: number } {
+  const match = String(monthStr || '').match(/^(\d{4})-(\d{2})/);
+  if (!match) {
+    return getCurrentMonthYear();
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return getCurrentMonthYear();
+  }
+  return { month, year };
+}
+
+/**
+ * Deduplicate monthly targets by (recruiterId, targetYear, targetMonth),
+ * keeping the most recently updated record so duplicate rows never inflate totals.
+ */
+export function dedupeMonthlyTargets(targets: MonthlyTarget[]): MonthlyTarget[] {
+  const map = new Map<string, MonthlyTarget>();
+  for (const t of targets) {
+    const key = `${t.recruiterId}::${t.targetYear}::${t.targetMonth}`;
+    const existing = map.get(key);
+    if (!existing || t.updatedAt >= existing.updatedAt) {
+      map.set(key, t);
+    }
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Computes monthly target vs actual submitted profiles (from deduplicated Daily_Submissions)
+ * for each recruiter. Gracefully handles months with no assigned monthly target.
+ */
+export function computeMonthlyRecruiterTargets(
+  state: TrackerState,
+  month: number,
+  year: number,
+  scopedRecruiterId?: string
+): RecruiterMonthlyPerformanceRow[] {
+  const monthPrefix = toMonthPrefix(month, year);
+  const recruiters = state.users.filter(
+    (u) =>
+      u.role === 'Recruiter' &&
+      (!scopedRecruiterId || u.userId === scopedRecruiterId)
+  );
+
+  const targetsForMonth = dedupeMonthlyTargets(state.monthlyTargets ?? []).filter(
+    (t) => t.targetMonth === month && t.targetYear === year
+  );
+  const targetByRecruiter = new Map<string, MonthlyTarget>(
+    targetsForMonth.map((t) => [t.recruiterId, t])
+  );
+
+  const submissionsForMonth = dedupeSubmissions(state.submissions).filter((s) =>
+    s.submissionDate.startsWith(monthPrefix)
+  );
+
+  return recruiters.map((recruiter) => {
+    const targetRecord = targetByRecruiter.get(recruiter.userId) ?? null;
+    const actualSubmitted = submissionsForMonth
+      .filter((s) => s.recruiterId === recruiter.userId)
+      .reduce((sum, s) => sum + Math.max(0, s.profilesSubmitted), 0);
+
+    const hasTarget = targetRecord !== null && targetRecord.monthlyTarget > 0;
+    const monthlyTargetValue = hasTarget ? targetRecord.monthlyTarget : null;
+    const remainingTarget =
+      monthlyTargetValue !== null
+        ? calculatePending(actualSubmitted, monthlyTargetValue)
+        : 0;
+    const achievementPct =
+      monthlyTargetValue !== null
+        ? calculateAchievementPct(actualSubmitted, monthlyTargetValue)
+        : 0;
+
+    return {
+      recruiterId: recruiter.userId,
+      recruiterName: recruiter.name,
+      recruiterEmail: recruiter.email,
+      targetId: targetRecord?.targetId ?? null,
+      targetMonth: month,
+      targetYear: year,
+      monthlyTarget: monthlyTargetValue,
+      hasTarget,
+      actualSubmitted,
+      remainingTarget,
+      achievementPct,
+      updatedAt: targetRecord?.updatedAt ?? null,
+      updatedBy: targetRecord?.updatedBy ?? null,
+    };
+  });
+}
+
+export function computeMonthlyTeamSummary(
+  rows: RecruiterMonthlyPerformanceRow[]
+): MonthlyTeamSummary {
+  const assignedRows = rows.filter((r) => r.hasTarget && r.monthlyTarget !== null);
+  const totalMonthlyTarget = assignedRows.reduce(
+    (sum, r) => sum + (r.monthlyTarget ?? 0),
+    0
+  );
+  const totalActualSubmitted = rows.reduce((sum, r) => sum + r.actualSubmitted, 0);
+  const totalRemaining = calculatePending(totalActualSubmitted, totalMonthlyTarget);
+
+  return {
+    totalMonthlyTarget,
+    totalActualSubmitted,
+    totalRemaining,
+    overallAchievementPct: calculateAchievementPct(
+      totalActualSubmitted,
+      totalMonthlyTarget
+    ),
+    assignedCount: assignedRows.length,
+    totalRecruiters: rows.length,
+  };
 }

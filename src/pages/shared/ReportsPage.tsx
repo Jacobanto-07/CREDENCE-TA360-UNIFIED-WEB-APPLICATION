@@ -5,11 +5,15 @@ import {
   calculateAchievementPct,
   calculatePending,
   computeDateBreakdown,
+  computeMonthlyRecruiterTargets,
+  computeMonthlyTeamSummary,
   computeRecruiterPerformance,
   computeRequirementPerformance,
+  formatMonthYearLabel,
   getCurrentMonthPrefix,
   getTodayIsoDate,
   getWeekDateBounds,
+  parseMonthPrefix,
 } from '../../utils/trackerCalculations';
 
 type ReportMode = 'daily' | 'weekly' | 'monthly';
@@ -82,6 +86,32 @@ export function ReportsPage({ scopedToSelf = false }: ReportsPageProps) {
   }, [dateBreakdown]);
 
   const weekBounds = useMemo(() => getWeekDateBounds(anchorDate), [anchorDate]);
+
+  const parsedMonth = useMemo(() => parseMonthPrefix(monthStr), [monthStr]);
+
+  const monthlyTargetRows = useMemo(() => {
+    if (mode !== 'monthly') return [];
+    return computeMonthlyRecruiterTargets(
+      state,
+      parsedMonth.month,
+      parsedMonth.year,
+      scopedRecruiterId
+    ).filter((row) => {
+      if (scopedRecruiterId || row.hasTarget || row.actualSubmitted > 0) return true;
+      const u = state.users.find((user) => user.userId === row.recruiterId);
+      return !u || u.status === 'Active';
+    });
+  }, [mode, state, parsedMonth.month, parsedMonth.year, scopedRecruiterId]);
+
+  const monthlyTeamSummary = useMemo(
+    () => computeMonthlyTeamSummary(monthlyTargetRows),
+    [monthlyTargetRows]
+  );
+
+  const monthlyPeriodLabel = formatMonthYearLabel(
+    parsedMonth.month,
+    parsedMonth.year
+  );
 
   const periodDescription =
     mode === 'daily'
@@ -174,6 +204,111 @@ export function ReportsPage({ scopedToSelf = false }: ReportsPageProps) {
           <p className="text-xs text-slate-500 mt-1">Submitted / Target × 100</p>
         </div>
       </div>
+
+      {/* Monthly Targets vs Actual (Monthly MIS) */}
+      {mode === 'monthly' && (
+        <section
+          aria-label="Monthly targets versus actual report"
+          className="bg-white rounded-xl border border-slate-200 overflow-hidden"
+        >
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Monthly Targets vs Actual (Monthly MIS)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {monthlyPeriodLabel} · Separate from summed daily targets above
+              </p>
+            </div>
+            <span className="text-xs font-mono text-slate-500">
+              {monthlyTeamSummary.assignedCount} / {monthlyTeamSummary.totalRecruiters} assigned
+            </span>
+          </div>
+
+          {!scopedToSelf && (
+            <div className="px-6 py-3.5 bg-slate-50/60 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div>
+                <p className="text-xs font-medium text-slate-500">Total Monthly Target</p>
+                <p className="font-mono text-lg font-semibold text-slate-900 tabular-nums mt-0.5">
+                  {monthlyTeamSummary.totalMonthlyTarget}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-slate-500">Total Actual Submitted</p>
+                <p className="font-mono text-lg font-semibold text-emerald-700 tabular-nums mt-0.5">
+                  {monthlyTeamSummary.totalActualSubmitted}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-slate-500">Remaining</p>
+                <p className="font-mono text-lg font-semibold text-amber-700 tabular-nums mt-0.5">
+                  {monthlyTeamSummary.totalRemaining}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-slate-500">Team Achievement %</p>
+                <p className="font-mono text-lg font-semibold text-blue-700 tabular-nums mt-0.5">
+                  {monthlyTeamSummary.totalMonthlyTarget > 0
+                    ? `${monthlyTeamSummary.overallAchievementPct.toFixed(1)}%`
+                    : '—'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {monthlyTargetRows.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              No monthly target records available for {monthlyPeriodLabel}.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                    <th className="py-3 px-6">Recruiter</th>
+                    <th className="py-3 px-4">Month / Year</th>
+                    <th className="py-3 px-4 text-right">Monthly Target</th>
+                    <th className="py-3 px-4 text-right">Actual Submitted</th>
+                    <th className="py-3 px-4 text-right">Remaining</th>
+                    <th className="py-3 px-6 text-right">Achievement %</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-sm">
+                  {monthlyTargetRows.map((row) => (
+                    <tr key={row.recruiterId} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-6">
+                        <p className="font-medium text-slate-900">{row.recruiterName}</p>
+                        <p className="text-xs text-slate-500">{row.recruiterEmail}</p>
+                      </td>
+                      <td className="py-3 px-4 text-xs font-medium text-slate-700 whitespace-nowrap">
+                        {monthlyPeriodLabel}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">
+                        {row.hasTarget && row.monthlyTarget !== null ? (
+                          row.monthlyTarget
+                        ) : (
+                          <span className="font-sans text-xs text-slate-400">
+                            Not assigned
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700 font-medium">
+                        {row.actualSubmitted}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-amber-700">
+                        {row.hasTarget ? row.remainingTarget : '—'}
+                      </td>
+                      <td className="py-3 px-6 text-right font-mono tabular-nums font-semibold text-slate-900">
+                        {row.hasTarget ? `${row.achievementPct.toFixed(1)}%` : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Recruiter Performance */}
       <section

@@ -30,7 +30,7 @@ if (trackerResponse) return trackerResponse;
 
 ---
 
-## 2. Four-Tab Google Sheets Schema (Auto-Created by `setupTrackerSheets`)
+## 2. Five-Tab Google Sheets Schema (Auto-Created by `setupTrackerSheets`)
 
 1. **`Tracker_Users`** (`A1:F1`):
    `userId | name | email | role | status | createdAt`
@@ -39,7 +39,11 @@ if (trackerResponse) return trackerResponse;
 3. **`Daily_Targets`** (`A1:G1`):
    `targetId | targetDate | recruiterId | requirementId | dailyTarget | updatedBy | updatedAt`
    - Keyed uniquely by `(targetDate, recruiterId, requirementId)` under `LockService`.
-4. **`Daily_Submissions`** (`A1:G1`):
+4. **`Monthly_Targets`** (`A1:H1`):
+   `targetId | recruiterId | targetMonth | targetYear | monthlyTarget | createdAt | updatedAt | updatedBy`
+   - Keyed uniquely by `(recruiterId, targetMonth, targetYear)` under `LockService`.
+   - Separate from `Daily_Targets`; positive whole numbers (`>= 1`) enforced server-side.
+5. **`Daily_Submissions`** (`A1:G1`):
    `submissionId | submissionDate | recruiterId | requirementId | profilesSubmitted | notes | updatedAt`
    - Keyed uniquely by `(submissionDate, recruiterId, requirementId)` under `LockService` — **repeated saves update the same dated row in place so counts never inflate**.
 
@@ -71,4 +75,8 @@ if (trackerResponse) return trackerResponse;
 | `tracker.upsertRequirement` | `Admin` only | Creates/updates hiring requirements, assigned recruiter IDs, and saved Job Descriptions (`companyName`, `experience`, `skills`, `jobDescription`, `jdSource`) |
 | `tracker.generateJd` | `Admin` only | Optional Apps Script fallback for AI JD generation when `GEMINI_API_KEY` is configured in Script Properties |
 | `tracker.setDailyTarget` | `Admin` only | Sets daily target per `(targetDate, recruiterId, requirementId)` |
+| `tracker.setMonthlyTarget` | `Admin` only | Creates or updates a monthly target per `(recruiterId, targetMonth, targetYear)` (pass `createOnly: true` to reject duplicates) |
+| `tracker.updateMonthlyTarget` | `Admin` only | Updates an existing `Monthly_Targets` record by `targetId` with duplicate-key protection |
+| `tracker.getMonthlyTargets` | `Admin`, `Recruiter` | Lists monthly targets filtered by `recruiterId`, `targetMonth`, `targetYear` (scoped to self for `Recruiter`) |
+| `tracker.getRecruiterMonthlyPerformance` | `Admin`, `Recruiter` | Calculates monthly target vs actual submitted profiles from deduplicated `Daily_Submissions` (scoped to self for `Recruiter`) |
 | `tracker.upsertSubmission` | `Admin`, `Recruiter` | Recruiters can only submit for their own `userId` on assigned `Open` requirements |

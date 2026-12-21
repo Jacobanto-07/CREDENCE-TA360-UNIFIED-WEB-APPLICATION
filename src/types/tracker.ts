@@ -42,6 +42,17 @@ export interface DailyTarget {
   updatedAt: string;
 }
 
+export interface MonthlyTarget {
+  targetId: string;
+  recruiterId: string;
+  targetMonth: number; // 1–12
+  targetYear: number;  // e.g. 2026
+  monthlyTarget: number;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
 export interface DailySubmission {
   submissionId: string;
   submissionDate: string; // YYYY-MM-DD
@@ -56,6 +67,7 @@ export interface TrackerState {
   users: TrackerUser[];
   requirements: HiringRequirement[];
   targets: DailyTarget[];
+  monthlyTargets: MonthlyTarget[];
   submissions: DailySubmission[];
 }
 
@@ -100,4 +112,29 @@ export interface DashboardSummary {
   todaySubmitted: number;
   todayPending: number;
   overallAchievementPct: number;
+}
+
+export interface RecruiterMonthlyPerformanceRow {
+  recruiterId: string;
+  recruiterName: string;
+  recruiterEmail: string;
+  targetId: string | null;
+  targetMonth: number;
+  targetYear: number;
+  monthlyTarget: number | null;
+  hasTarget: boolean;
+  actualSubmitted: number;
+  remainingTarget: number;
+  achievementPct: number;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface MonthlyTeamSummary {
+  totalMonthlyTarget: number;
+  totalActualSubmitted: number;
+  totalRemaining: number;
+  overallAchievementPct: number;
+  assignedCount: number;
+  totalRecruiters: number;
 }
