@@ -8,6 +8,7 @@ import {
   LogOut,
   Menu,
   Target,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { RECRUITER_NAV_ITEMS } from '../config/portalModules';
@@ -17,6 +18,7 @@ import { getCandidateRegistrationPath } from '../utils/url';
 const RECRUITER_ICONS: Record<string, typeof LayoutDashboard> = {
   dashboard: LayoutDashboard,
   requirements: Briefcase,
+  profiles: UserCheck,
   targets: Target,
   reports: BarChart3,
 };

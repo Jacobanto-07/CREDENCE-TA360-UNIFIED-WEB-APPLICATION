@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Plus } from 'lucide-react';
+import { ProfilePipelineSummaryCard } from '../../components/profiles/ProfilePipelineSummaryCard';
 import { useTracker } from '../../context/TrackerContext';
 import {
   MONTH_NAMES,
@@ -469,6 +470,14 @@ export function AdminDashboardPage() {
           </div>
         )}
       </section>
+
+      <ProfilePipelineSummaryCard
+        mode="admin"
+        title="Profile Submissions & Stage Pipeline"
+        subtitle="Actual candidate records across all recruiters and requirements (separate from daily/monthly target counts)"
+        showRecruiterBreakdown
+        showRequirementBreakdown
+      />
     </div>
   );
 }

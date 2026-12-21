@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, ArrowRight, Check, CheckCircle2, Copy, FileText } from 'lucide-react';
+import { ProfilePipelineSummaryCard } from '../../components/profiles/ProfilePipelineSummaryCard';
 import { JobDescriptionModal } from '../../components/tracker/JobDescriptionModal';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
@@ -498,6 +499,14 @@ export function RecruiterDashboardPage() {
           </div>
         )}
       </section>
+
+      <ProfilePipelineSummaryCard
+        mode="recruiter"
+        title="My Profile Submissions & Stage Progress"
+        subtitle="Your candidate profiles grouped by recruitment stage and requirement"
+        showRecruiterBreakdown={false}
+        showRequirementBreakdown
+      />
 
       <JobDescriptionModal
         requirement={viewingJdReq}

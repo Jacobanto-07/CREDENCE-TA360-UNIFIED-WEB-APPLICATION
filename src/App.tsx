@@ -15,7 +15,9 @@ import { PublicRegistrationPage } from './pages/PublicRegistrationPage';
 import { RecruiterDashboardPage } from './pages/recruiter/RecruiterDashboardPage';
 import { RecruiterRequirementsPage } from './pages/recruiter/RecruiterRequirementsPage';
 import { RecruiterTargetsPage } from './pages/recruiter/RecruiterTargetsPage';
+import { ProfileSubmissionsPage } from './pages/shared/ProfileSubmissionsPage';
 import { ReportsPage } from './pages/shared/ReportsPage';
+import { RequirementDetailsPage } from './pages/shared/RequirementDetailsPage';
 import { UnauthorizedPage } from './pages/UnauthorizedPage';
 
 function RootEntryRoute() {
@@ -55,6 +57,8 @@ export default function App() {
               <Route path="/admin" element={<AdminLayout />}>
                 <Route index element={<AdminDashboardPage />} />
                 <Route path="requirements" element={<RequirementsPage />} />
+                <Route path="requirements/:requirementId" element={<RequirementDetailsPage />} />
+                <Route path="profiles" element={<ProfileSubmissionsPage mode="admin" />} />
                 <Route path="recruiters" element={<RecruitersPage />} />
                 <Route path="targets" element={<AdminTargetsPage />} />
                 <Route path="monthly-targets" element={<AdminMonthlyTargetsPage />} />
@@ -67,6 +71,8 @@ export default function App() {
               <Route path="/recruiter" element={<RecruiterLayout />}>
                 <Route index element={<RecruiterDashboardPage />} />
                 <Route path="requirements" element={<RecruiterRequirementsPage />} />
+                <Route path="requirements/:requirementId" element={<RequirementDetailsPage scopedToSelf />} />
+                <Route path="profiles" element={<ProfileSubmissionsPage mode="recruiter" />} />
                 <Route path="targets" element={<RecruiterTargetsPage />} />
                 <Route path="reports" element={<ReportsPage scopedToSelf />} />
               </Route>

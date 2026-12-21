@@ -11,6 +11,7 @@ import {
   LogOut,
   Menu,
   Target,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import {
 const ADMIN_ICONS: Record<string, typeof LayoutDashboard> = {
   dashboard: LayoutDashboard,
   requirements: Briefcase,
+  profiles: UserCheck,
   recruiters: Users,
   targets: Target,
   'monthly-targets': CalendarRange,

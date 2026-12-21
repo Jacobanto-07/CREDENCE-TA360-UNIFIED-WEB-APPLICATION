@@ -139,7 +139,7 @@ export interface VerifyOtpResult {
   user: AuthUser;
 }
 
-async function postAppsScriptTracker<T>(
+export async function postAppsScriptTracker<T>(
   action: string,
   payload: Record<string, unknown> = {}
 ): Promise<T> {

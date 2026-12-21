@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { ProfilePipelineSummaryCard } from '../../components/profiles/ProfilePipelineSummaryCard';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
@@ -112,6 +113,21 @@ export function ReportsPage({ scopedToSelf = false }: ReportsPageProps) {
     parsedMonth.month,
     parsedMonth.year
   );
+
+  const profileDateRange = useMemo(() => {
+    if (mode === 'daily') {
+      return { dateFrom: anchorDate, dateTo: anchorDate };
+    }
+    if (mode === 'weekly') {
+      return { dateFrom: weekBounds.start, dateTo: weekBounds.end };
+    }
+    const lastDay = new Date(parsedMonth.year, parsedMonth.month, 0).getDate();
+    const prefix = `${parsedMonth.year}-${String(parsedMonth.month).padStart(2, '0')}`;
+    return {
+      dateFrom: `${prefix}-01`,
+      dateTo: `${prefix}-${String(lastDay).padStart(2, '0')}`,
+    };
+  }, [mode, anchorDate, weekBounds.start, weekBounds.end, parsedMonth.year, parsedMonth.month]);
 
   const periodDescription =
     mode === 'daily'
@@ -478,6 +494,17 @@ export function ReportsPage({ scopedToSelf = false }: ReportsPageProps) {
           </div>
         )}
       </section>
+
+      <ProfilePipelineSummaryCard
+        mode={scopedToSelf ? 'recruiter' : 'admin'}
+        title={`Profile Submissions MIS (${mode})`}
+        subtitle={`${periodDescription} · Calculated from actual candidate records without altering daily/monthly target achievement`}
+        dateFrom={profileDateRange.dateFrom}
+        dateTo={profileDateRange.dateTo}
+        showRecruiterBreakdown={!scopedToSelf}
+        showRequirementBreakdown
+        showTrackingTable
+      />
     </div>
   );
 }

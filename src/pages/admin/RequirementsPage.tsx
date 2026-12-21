@@ -836,7 +836,12 @@ export function RequirementsPage() {
                   return (
                     <tr key={req.requirementId} className="hover:bg-slate-50/70">
                       <td className="py-3.5 px-6">
-                        <p className="font-medium text-slate-900">{req.jobTitle}</p>
+                        <Link
+                          to={`/admin/requirements/${encodeURIComponent(req.requirementId)}`}
+                          className="font-medium text-slate-900 hover:text-blue-700 hover:underline"
+                        >
+                          {req.jobTitle}
+                        </Link>
                         <p className="text-xs text-slate-500">
                           {[req.companyName, req.department, req.location, req.experience]
                             .filter(Boolean)

@@ -80,3 +80,28 @@ if (trackerResponse) return trackerResponse;
 | `tracker.getMonthlyTargets` | `Admin`, `Recruiter` | Lists monthly targets filtered by `recruiterId`, `targetMonth`, `targetYear` (scoped to self for `Recruiter`) |
 | `tracker.getRecruiterMonthlyPerformance` | `Admin`, `Recruiter` | Calculates monthly target vs actual submitted profiles from deduplicated `Daily_Submissions` (scoped to self for `Recruiter`) |
 | `tracker.upsertSubmission` | `Admin`, `Recruiter` | Recruiters can only submit for their own `userId` on assigned `Open` requirements |
+
+---
+
+## 5. Profile Submission Management Module (`docs/Code.profileSubmissions.gs`)
+
+Save `docs/Code.profileSubmissions.gs` as a new Apps Script file named **`ProfileSubmissions`** in the same project. Re-run `setupTrackerSheets()` once to auto-create these two new tabs (existing tabs remain unchanged):
+
+1. **`Profile_Submissions`** (`A1:X1`):
+   `submissionId | requirementId | recruiterId | candidateName | mobile | email | totalExperience | currentCompany | currentCtc | expectedCtc | noticePeriod | resumeFileName | resumeFileId | resumeUrl | remarks | shortlistStatus | interviewStatus | selectionStatus | offerStatus | doj | sourceRegistrationId | createdAt | updatedAt | updatedBy`
+2. **`Profile_Stage_History`** (`A1:J1`):
+   `historyId | submissionId | requirementId | recruiterId | field | previousValue | newValue | changedAt | changedBy | notes`
+
+Optional Script Property: `PROFILE_RESUMES_DRIVE_FOLDER_ID` (reuses `RESUME_FOLDER_ID` if set, or auto-creates `Credence_TA360_Profile_Resumes`).
+
+| Action | Access | Behavior |
+| :--- | :--- | :--- |
+| `tracker.profile.create` | `Admin`, `Recruiter` | Validates fields, checks duplicate email/mobile per requirement, uploads optional PDF (≤ 1 MB), forces `recruiterId` from session for Recruiters, initializes all stages to `Pending` |
+| `tracker.profile.update` | `Admin`, `Recruiter` | Updates permitted candidate fields & optional resume while preserving `createdAt`, `submissionId`, `requirementId`, `recruiterId`, and stage statuses |
+| `tracker.profile.list` | `Admin`, `Recruiter` | Lists filtered profiles (`recruiterId`, `requirementId`, `dateFrom`, `dateTo`, `stageField`, `stageValue`, `search`); strictly self-scoped for `Recruiter` |
+| `tracker.profile.getById` | `Admin`, `Recruiter` | Returns profile record and stage history (owner-only for `Recruiter`) |
+| `tracker.profile.listByRequirement` | `Admin`, `Recruiter` | Returns stage counts and profiles for a requirement (Recruiter must be assigned and only sees own submissions) |
+| `tracker.profile.updateStage` | `Admin`, `Recruiter` | Independently updates `shortlistStatus`, `interviewStatus`, `selectionStatus`, `offerStatus`, and `doj`, logging one immutable row per changed field in `Profile_Stage_History` |
+| `tracker.profile.getStageHistory` | `Admin`, `Recruiter` | Returns chronological stage change history for a submission (owner-only for `Recruiter`) |
+| `tracker.profile.getSummary` | `Admin`, `Recruiter` | Returns aggregated stage totals, recruiter-wise counts, requirement-wise counts, and compact date+recruiter tracking rows |
+

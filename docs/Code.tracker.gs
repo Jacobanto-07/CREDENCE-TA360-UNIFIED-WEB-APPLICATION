@@ -105,6 +105,13 @@ function dispatchTrackerAction_(body) {
     return null;
   }
 
+  if (typeof dispatchProfileSubmissionAction_ === 'function') {
+    var profileResponse = dispatchProfileSubmissionAction_(action, body);
+    if (profileResponse !== null) {
+      return profileResponse;
+    }
+  }
+
   try {
     if (action === 'tracker.authRequestOtp') {
       return trackerJsonResponse_({
@@ -230,6 +237,9 @@ function setupTrackerSheets() {
     TRACKER_HEADERS.MONTHLY_TARGETS
   );
   ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.SUBMISSIONS, TRACKER_HEADERS.SUBMISSIONS);
+  if (typeof setupProfileSubmissionSheets_ === 'function') {
+    setupProfileSubmissionSheets_(ss);
+  }
   ensureDefaultAdminSeed_(ss);
   getAuthHmacSecret_();
 }
