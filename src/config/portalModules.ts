@@ -1,0 +1,20 @@
+export interface PortalNavItem {
+  id: string;
+  label: string;
+  path: string;
+}
+
+export const ADMIN_NAV_ITEMS: PortalNavItem[] = [
+  { id: 'dashboard', label: 'Dashboard', path: '/admin' },
+  { id: 'requirements', label: 'Requirements', path: '/admin/requirements' },
+  { id: 'recruiters', label: 'Recruiters', path: '/admin/recruiters' },
+  { id: 'targets', label: 'Daily Targets', path: '/admin/targets' },
+  { id: 'reports', label: 'Performance Reports', path: '/admin/reports' },
+];
+
+export const RECRUITER_NAV_ITEMS: PortalNavItem[] = [
+  { id: 'dashboard', label: 'Dashboard', path: '/recruiter' },
+  { id: 'requirements', label: 'Assigned Requirements', path: '/recruiter/requirements' },
+  { id: 'targets', label: 'Daily Targets', path: '/recruiter/targets' },
+  { id: 'reports', label: 'Performance Reports', path: '/recruiter/reports' },
+];

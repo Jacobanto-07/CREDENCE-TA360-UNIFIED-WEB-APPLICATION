@@ -1,0 +1,30 @@
+import type { TrackerRole } from './tracker';
+
+export type UserRole = TrackerRole;
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+}
+
+export interface OtpChallengeInfo {
+  email: string;
+  expiresInSeconds: number;
+  cooldownSeconds: number;
+}
+
+export interface AuthContextValue {
+  user: AuthUser | null;
+  token: string | null;
+  expiresAt: number | null;
+  isAuthenticated: boolean;
+  isLoading: boolean;
+  requestOtp: (email: string) => Promise<OtpChallengeInfo>;
+  verifyOtp: (email: string, otp: string) => Promise<AuthUser>;
+  signOut: () => void;
+  handleAuthFailure: (err: unknown) => boolean;
+  hasRole: (allowedRoles?: readonly UserRole[]) => boolean;
+  getDefaultPortalPath: (role?: UserRole) => string;
+}

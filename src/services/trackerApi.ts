@@ -1,0 +1,454 @@
+import { APPS_SCRIPT_ENDPOINT } from '../config/registrationSchema';
+import { normalizeEndpointUrl } from '../utils/endpointUrl';
+import type { AuthUser, OtpChallengeInfo } from '../types/auth';
+import type {
+  DailySubmission,
+  DailyTarget,
+  HiringRequirement,
+  JdSource,
+  RequirementPriority,
+  RequirementStatus,
+  TrackerRole,
+  TrackerState,
+  TrackerUser,
+  UserStatus,
+} from '../types/tracker';
+import { dedupeSubmissions, dedupeTargets } from '../utils/trackerCalculations';
+
+export class TrackerApiError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'TrackerApiError';
+    this.code = code;
+  }
+}
+
+const SESSION_INVALID_CODES = new Set([
+  'UNAUTHORIZED',
+  'SESSION_EXPIRED',
+  'SESSION_REVOKED',
+  'USER_DISABLED',
+]);
+
+export function isSessionInvalidError(err: unknown): boolean {
+  return err instanceof TrackerApiError && SESSION_INVALID_CODES.has(err.code);
+}
+
+export interface TrackerSyncMeta {
+  backendSynced: boolean;
+}
+
+export interface UpsertUserInput {
+  userId?: string;
+  name: string;
+  email: string;
+  role: TrackerRole;
+  status: UserStatus;
+}
+
+export interface UpsertRequirementInput {
+  requirementId?: string;
+  jobTitle: string;
+  department: string;
+  location: string;
+  openings: number;
+  assignedRecruiterIds: string[];
+  priority: RequirementPriority;
+  status: RequirementStatus;
+  companyName?: string;
+  experience?: string;
+  skills?: string;
+  jobDescription?: string;
+  jdSource?: JdSource;
+}
+
+export interface GenerateJdInput {
+  jobTitle: string;
+  companyName: string;
+  location: string;
+  experience: string;
+  skills: string;
+  department?: string;
+  previousJd?: string;
+}
+
+export interface SetDailyTargetInput {
+  targetDate: string;
+  recruiterId: string;
+  requirementId: string;
+  dailyTarget: number;
+  updatedBy: string;
+}
+
+export interface UpsertSubmissionInput {
+  submissionDate: string;
+  recruiterId: string;
+  requirementId: string;
+  profilesSubmitted: number;
+  notes: string;
+}
+
+export interface VerifyOtpResult {
+  token: string;
+  expiresAt: number;
+  user: AuthUser;
+}
+
+async function postAppsScriptTracker<T>(
+  action: string,
+  payload: Record<string, unknown> = {}
+): Promise<T> {
+  const endpointUrl = normalizeEndpointUrl(APPS_SCRIPT_ENDPOINT);
+  if (!endpointUrl) {
+    throw new TrackerApiError(
+      'BACKEND_UNCONFIGURED',
+      'Apps Script endpoint is not configured.'
+    );
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      redirect: 'follow',
+      body: JSON.stringify({ action, ...payload }),
+    });
+  } catch {
+    throw new TrackerApiError(
+      'NETWORK_ERROR',
+      'Unable to reach the authentication and tracker server. Check your connection and try again.'
+    );
+  }
+
+  const text = await response.text();
+  if (!text) {
+    throw new TrackerApiError(
+      'INVALID_RESPONSE',
+      'Tracker backend returned an empty response.'
+    );
+  }
+
+  let parsed: {
+    success?: boolean;
+    data?: T;
+    code?: string;
+    message?: string;
+  };
+
+  try {
+    parsed = JSON.parse(text) as {
+      success?: boolean;
+      data?: T;
+      code?: string;
+      message?: string;
+    };
+  } catch {
+    throw new TrackerApiError(
+      'BACKEND_UNAVAILABLE',
+      'Tracker backend returned an unexpected non-JSON response. Verify the updated Apps Script deployment.'
+    );
+  }
+
+  if (!response.ok || parsed.success !== true) {
+    throw new TrackerApiError(
+      parsed.code || 'TRACKER_ERROR',
+      parsed.message || 'Tracker request failed on Apps Script.'
+    );
+  }
+
+  return (parsed.data ?? (parsed as unknown as T)) as T;
+}
+
+function normalizeTrackerState(remote: Partial<TrackerState>): TrackerState {
+  return {
+    users: Array.isArray(remote.users) ? remote.users : [],
+    requirements: Array.isArray(remote.requirements) ? remote.requirements : [],
+    targets: dedupeTargets(Array.isArray(remote.targets) ? remote.targets : []),
+    submissions: dedupeSubmissions(
+      Array.isArray(remote.submissions) ? remote.submissions : []
+    ),
+  };
+}
+
+export async function requestTrackerOtp(email: string): Promise<OtpChallengeInfo> {
+  return postAppsScriptTracker<OtpChallengeInfo>('tracker.authRequestOtp', {
+    email: email.trim().toLowerCase(),
+  });
+}
+
+export async function verifyTrackerOtp(
+  email: string,
+  otp: string
+): Promise<VerifyOtpResult> {
+  return postAppsScriptTracker<VerifyOtpResult>('tracker.authVerifyOtp', {
+    email: email.trim().toLowerCase(),
+    otp: otp.trim(),
+  });
+}
+
+export async function fetchTrackerSession(
+  token: string
+): Promise<{ expiresAt: number; user: AuthUser }> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  return postAppsScriptTracker<{ expiresAt: number; user: AuthUser }>(
+    'tracker.authMe',
+    { token }
+  );
+}
+
+export async function logoutTrackerSession(
+  token: string
+): Promise<{ loggedOut: boolean }> {
+  if (!token) return { loggedOut: true };
+  return postAppsScriptTracker<{ loggedOut: boolean }>('tracker.authLogout', {
+    token,
+  });
+}
+
+export async function fetchTrackerState(token: string): Promise<{
+  state: TrackerState;
+  meta: TrackerSyncMeta;
+}> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<TrackerState>('tracker.getState', {
+    token,
+  });
+  return {
+    state: normalizeTrackerState(remote),
+    meta: { backendSynced: true },
+  };
+}
+
+export async function upsertTrackerUser(
+  token: string,
+  input: UpsertUserInput
+): Promise<{ state: TrackerState; user: TrackerUser; meta: TrackerSyncMeta }> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{
+    state: TrackerState;
+    user: TrackerUser;
+  }>('tracker.upsertUser', {
+    token,
+    user: {
+      userId: input.userId?.trim() || undefined,
+      name: input.name.trim(),
+      email: input.email.trim().toLowerCase(),
+      role: input.role,
+      status: input.status,
+    },
+  });
+
+  return {
+    state: normalizeTrackerState(remote.state),
+    user: remote.user,
+    meta: { backendSynced: true },
+  };
+}
+
+export async function upsertRequirement(
+  token: string,
+  input: UpsertRequirementInput
+): Promise<{
+  state: TrackerState;
+  requirement: HiringRequirement;
+  meta: TrackerSyncMeta;
+}> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+
+  const requirementPayload: Record<string, unknown> = {
+    requirementId: input.requirementId?.trim() || undefined,
+    jobTitle: input.jobTitle.trim(),
+    department: input.department.trim(),
+    location: input.location.trim(),
+    openings: Math.max(1, Math.floor(Number(input.openings) || 1)),
+    assignedRecruiterIds: Array.from(new Set(input.assignedRecruiterIds)),
+    priority: input.priority,
+    status: input.status,
+  };
+
+  if (input.companyName !== undefined) {
+    requirementPayload.companyName = input.companyName.trim();
+  }
+  if (input.experience !== undefined) {
+    requirementPayload.experience = input.experience.trim();
+  }
+  if (input.skills !== undefined) {
+    requirementPayload.skills = input.skills.trim();
+  }
+  if (input.jobDescription !== undefined) {
+    requirementPayload.jobDescription = input.jobDescription.trim();
+  }
+  if (input.jdSource !== undefined) {
+    requirementPayload.jdSource = input.jdSource;
+  }
+
+  const remote = await postAppsScriptTracker<{
+    state: TrackerState;
+    requirement: HiringRequirement;
+  }>('tracker.upsertRequirement', {
+    token,
+    requirement: requirementPayload,
+  });
+
+  return {
+    state: normalizeTrackerState(remote.state),
+    requirement: remote.requirement,
+    meta: { backendSynced: true },
+  };
+}
+
+export async function generateRequirementJd(
+  token: string,
+  input: GenerateJdInput
+): Promise<string> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+
+  const payload = {
+    jobTitle: input.jobTitle.trim(),
+    companyName: input.companyName.trim(),
+    location: input.location.trim(),
+    experience: input.experience.trim(),
+    skills: input.skills.trim(),
+    department: input.department?.trim() || undefined,
+    previousJd: input.previousJd?.trim() || undefined,
+  };
+
+  try {
+    const response = await fetch('/api/tracker/generate-jd', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const contentType = response.headers.get('content-type') || '';
+    const isStaticSpaFallback =
+      response.status === 404 ||
+      response.status === 405 ||
+      !contentType.toLowerCase().includes('application/json');
+
+    if (!isStaticSpaFallback) {
+      const parsed = (await response.json()) as {
+        success?: boolean;
+        code?: string;
+        message?: string;
+        data?: { jobDescription?: string };
+      };
+
+      if (parsed.code === 'GEMINI_KEY_MISSING') {
+        // Express proxy has no local Gemini key; continue to Apps Script tracker.generateJd fallback
+      } else if (!response.ok || parsed.success !== true) {
+        throw new TrackerApiError(
+          parsed.code || 'AI_GENERATION_FAILED',
+          parsed.message || 'Unable to generate Job Description.'
+        );
+      } else {
+        const generated = (parsed.data?.jobDescription || '').trim();
+        if (!generated) {
+          throw new TrackerApiError(
+            'AI_EMPTY_RESPONSE',
+            'AI returned an empty Job Description. Please try again.'
+          );
+        }
+        return generated;
+      }
+    }
+  } catch (err) {
+    if (err instanceof TrackerApiError) {
+      throw err;
+    }
+    // Fall through to Apps Script fallback if Express server route is unavailable
+  }
+
+  const remote = await postAppsScriptTracker<{ jobDescription?: string }>(
+    'tracker.generateJd',
+    {
+      token,
+      input: payload,
+    }
+  );
+
+  const fallbackText = (remote.jobDescription || '').trim();
+  if (!fallbackText) {
+    throw new TrackerApiError(
+      'AI_EMPTY_RESPONSE',
+      'AI returned an empty Job Description. Please try again.'
+    );
+  }
+  return fallbackText;
+}
+
+export async function setDailyTarget(
+  token: string,
+  input: SetDailyTargetInput
+): Promise<{ state: TrackerState; target: DailyTarget; meta: TrackerSyncMeta }> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{
+    state: TrackerState;
+    target: DailyTarget;
+  }>('tracker.setDailyTarget', {
+    token,
+    target: {
+      targetDate: input.targetDate,
+      recruiterId: input.recruiterId,
+      requirementId: input.requirementId,
+      dailyTarget: Math.max(0, Math.floor(Number(input.dailyTarget) || 0)),
+      updatedBy: input.updatedBy,
+    },
+  });
+
+  return {
+    state: normalizeTrackerState(remote.state),
+    target: remote.target,
+    meta: { backendSynced: true },
+  };
+}
+
+export async function upsertDailySubmission(
+  token: string,
+  input: UpsertSubmissionInput
+): Promise<{
+  state: TrackerState;
+  submission: DailySubmission;
+  meta: TrackerSyncMeta;
+}> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{
+    state: TrackerState;
+    submission: DailySubmission;
+  }>('tracker.upsertSubmission', {
+    token,
+    submission: {
+      submissionDate: input.submissionDate,
+      recruiterId: input.recruiterId,
+      requirementId: input.requirementId,
+      profilesSubmitted: Math.max(0, Math.floor(Number(input.profilesSubmitted) || 0)),
+      notes: input.notes.trim(),
+    },
+  });
+
+  return {
+    state: normalizeTrackerState(remote.state),
+    submission: remote.submission,
+    meta: { backendSynced: true },
+  };
+}

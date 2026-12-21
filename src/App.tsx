@@ -1,0 +1,79 @@
+import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
+import { ProtectedRoute } from './components/auth/ProtectedRoute';
+import { AuthProvider } from './context/AuthContext';
+import { TrackerProvider } from './context/TrackerContext';
+import { AdminLayout } from './layouts/AdminLayout';
+import { PublicRegistrationLayout } from './layouts/PublicRegistrationLayout';
+import { RecruiterLayout } from './layouts/RecruiterLayout';
+import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+import { AdminTargetsPage } from './pages/admin/AdminTargetsPage';
+import { RecruitersPage } from './pages/admin/RecruitersPage';
+import { RequirementsPage } from './pages/admin/RequirementsPage';
+import { LoginPage } from './pages/LoginPage';
+import { PublicRegistrationPage } from './pages/PublicRegistrationPage';
+import { RecruiterDashboardPage } from './pages/recruiter/RecruiterDashboardPage';
+import { RecruiterRequirementsPage } from './pages/recruiter/RecruiterRequirementsPage';
+import { RecruiterTargetsPage } from './pages/recruiter/RecruiterTargetsPage';
+import { ReportsPage } from './pages/shared/ReportsPage';
+import { UnauthorizedPage } from './pages/UnauthorizedPage';
+
+function RootEntryRoute() {
+  const [searchParams] = useSearchParams();
+  const hasCompanyParam =
+    Boolean(searchParams.get('companyId')?.trim()) ||
+    Boolean(searchParams.get('companyid')?.trim());
+
+  if (hasCompanyParam) {
+    return <PublicRegistrationLayout />;
+  }
+
+  return <Navigate to="/login" replace />;
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <AuthProvider>
+        <TrackerProvider>
+          <Routes>
+            {/* Root redirects to /login unless legacy ?companyId=COMPANY_ID registration param is present */}
+            <Route element={<RootEntryRoute />}>
+              <Route path="/" element={<PublicRegistrationPage />} />
+            </Route>
+            <Route element={<PublicRegistrationLayout />}>
+              <Route path="/register" element={<PublicRegistrationPage />} />
+              <Route path="/register/:companyId" element={<PublicRegistrationPage />} />
+            </Route>
+
+            {/* Staff Sign-In & Role Access Feedback */}
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/unauthorized" element={<UnauthorizedPage />} />
+
+            {/* Admin Portal */}
+            <Route element={<ProtectedRoute allowedRoles={['Admin']} />}>
+              <Route path="/admin" element={<AdminLayout />}>
+                <Route index element={<AdminDashboardPage />} />
+                <Route path="requirements" element={<RequirementsPage />} />
+                <Route path="recruiters" element={<RecruitersPage />} />
+                <Route path="targets" element={<AdminTargetsPage />} />
+                <Route path="reports" element={<ReportsPage />} />
+              </Route>
+            </Route>
+
+            {/* Recruiter Portal */}
+            <Route element={<ProtectedRoute allowedRoles={['Recruiter']} />}>
+              <Route path="/recruiter" element={<RecruiterLayout />}>
+                <Route index element={<RecruiterDashboardPage />} />
+                <Route path="requirements" element={<RecruiterRequirementsPage />} />
+                <Route path="targets" element={<RecruiterTargetsPage />} />
+                <Route path="reports" element={<ReportsPage scopedToSelf />} />
+              </Route>
+            </Route>
+
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </TrackerProvider>
+      </AuthProvider>
+    </BrowserRouter>
+  );
+}

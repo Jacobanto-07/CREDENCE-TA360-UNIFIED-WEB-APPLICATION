@@ -1,0 +1,6 @@
+{
+  "name": "Credence TA360 Candidate Registration",
+  "description": "Mobile-friendly standalone candidate registration portal for Credence TA360 connected to Google Apps Script.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
