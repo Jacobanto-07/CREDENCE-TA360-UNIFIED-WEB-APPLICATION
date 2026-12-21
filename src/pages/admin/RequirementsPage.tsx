@@ -11,9 +11,12 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
+import { DeleteConfirmModal } from '../../components/tracker/DeleteConfirmModal';
 import { JobDescriptionModal } from '../../components/tracker/JobDescriptionModal';
+import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import type {
   HiringRequirement,
@@ -27,6 +30,8 @@ type FilterStatus = 'All' | RequirementStatus;
 type JdEditorMode = 'Manual' | 'AI';
 
 export function RequirementsPage() {
+  const { hasRole } = useAuth();
+  const isAdmin = hasRole(['Admin']);
   const { state, saveRequirement, generateJd } = useTracker();
   const activeRecruiters = useMemo(
     () => getActiveRecruiters(state.users),
@@ -60,6 +65,7 @@ export function RequirementsPage() {
   } | null>(null);
 
   const [viewingJdReq, setViewingJdReq] = useState<HiringRequirement | null>(null);
+  const [deletingReq, setDeletingReq] = useState<HiringRequirement | null>(null);
   const [filterStatus, setFilterStatus] = useState<FilterStatus>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [saving, setSaving] = useState(false);
@@ -892,7 +898,7 @@ export function RequirementsPage() {
                         )}
                       </td>
                       <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">
                           <button
                             type="button"
                             onClick={() => startEdit(req)}
@@ -908,6 +914,16 @@ export function RequirementsPage() {
                           >
                             {req.status === 'Closed' ? 'Reopen' : 'Close'}
                           </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setDeletingReq(req)}
+                              className="min-h-[34px] px-2.5 py-1 rounded-md border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Delete</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -922,6 +938,14 @@ export function RequirementsPage() {
       <JobDescriptionModal
         requirement={viewingJdReq}
         onClose={() => setViewingJdReq(null)}
+      />
+
+      <DeleteConfirmModal
+        isOpen={Boolean(deletingReq && isAdmin)}
+        title="Delete Requirement"
+        itemLabel={deletingReq?.jobTitle ?? ''}
+        itemMeta={deletingReq ? `Requirement ID: ${deletingReq.requirementId}` : undefined}
+        onClose={() => setDeletingReq(null)}
       />
     </div>
   );

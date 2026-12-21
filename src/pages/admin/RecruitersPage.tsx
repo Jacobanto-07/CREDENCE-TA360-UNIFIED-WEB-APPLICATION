@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { AlertCircle, CheckCircle2, Edit3, Plus, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Edit3, Plus, Trash2, X } from 'lucide-react';
+import { DeleteConfirmModal } from '../../components/tracker/DeleteConfirmModal';
+import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import type { TrackerRole, TrackerUser, UserStatus } from '../../types/tracker';
 
 export function RecruitersPage() {
+  const { hasRole } = useAuth();
+  const isAdmin = hasRole(['Admin']);
   const { state, saveUser } = useTracker();
 
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -12,6 +16,7 @@ export function RecruitersPage() {
   const [role, setRole] = useState<TrackerRole>('Recruiter');
   const [status, setStatus] = useState<UserStatus>('Active');
   const [saving, setSaving] = useState(false);
+  const [deletingUser, setDeletingUser] = useState<TrackerUser | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -257,7 +262,7 @@ export function RecruitersPage() {
                     {u.role === 'Recruiter' ? (assignedCounts.get(u.userId) ?? 0) : '—'}
                   </td>
                   <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-2">
+                    <div className="inline-flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => startEdit(u)}
@@ -273,6 +278,16 @@ export function RecruitersPage() {
                       >
                         {u.status === 'Active' ? 'Deactivate' : 'Activate'}
                       </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setDeletingUser(u)}
+                          className="min-h-[34px] px-2.5 py-1 rounded-md border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Delete</span>
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -281,6 +296,14 @@ export function RecruitersPage() {
           </table>
         </div>
       </section>
+
+      <DeleteConfirmModal
+        isOpen={Boolean(deletingUser && isAdmin)}
+        title="Delete Recruiter"
+        itemLabel={deletingUser?.name ?? ''}
+        itemMeta={deletingUser?.email}
+        onClose={() => setDeletingUser(null)}
+      />
     </div>
   );
 }
