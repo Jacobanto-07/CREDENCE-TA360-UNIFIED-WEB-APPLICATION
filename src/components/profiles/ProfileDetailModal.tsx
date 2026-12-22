@@ -25,7 +25,9 @@ import {
   SELECTION_STATUS_OPTIONS,
   SHORTLIST_STATUS_OPTIONS,
   STAGE_FIELD_LABELS,
+  displayOrDash,
   formatSubmissionDateTime,
+  getDriveDownloadUrl,
   getStageStatusClass,
   isSafeHttpUrl,
 } from '../../utils/profileSubmissionUtils';
@@ -97,6 +99,7 @@ export function ProfileDetailModal({
   if (!profile) return null;
 
   const hasSafeResume = isSafeHttpUrl(profile.resumeUrl);
+  const downloadResumeUrl = getDriveDownloadUrl(profile.resumeUrl, profile.resumeFileId);
 
   async function handleSaveStage(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -198,7 +201,11 @@ export function ProfileDetailModal({
             </div>
             <div>
               <dt className="text-xs font-medium text-slate-500">Notice Period</dt>
-              <dd className="text-slate-900 mt-0.5">{profile.noticePeriod}</dd>
+              <dd className="text-slate-900 mt-0.5">{displayOrDash(profile.noticePeriod)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-500">Location</dt>
+              <dd className="text-slate-900 mt-0.5">{displayOrDash(profile.location)}</dd>
             </div>
             <div>
               <dt className="text-xs font-medium text-slate-500">Submitted By</dt>
@@ -213,15 +220,15 @@ export function ProfileDetailModal({
             <div>
               <dt className="text-xs font-medium text-slate-500">Resume</dt>
               <dd className="mt-0.5">
-                {hasSafeResume ? (
+                {hasSafeResume || downloadResumeUrl ? (
                   <a
-                    href={profile.resumeUrl}
+                    href={downloadResumeUrl || profile.resumeUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline"
                   >
                     <span className="truncate max-w-[180px]">
-                      {profile.resumeFileName || 'Open Resume'}
+                      {profile.resumeFileName || 'Download Resume'}
                     </span>
                     <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   </a>

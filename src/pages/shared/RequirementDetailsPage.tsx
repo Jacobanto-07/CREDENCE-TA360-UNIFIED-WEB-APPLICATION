@@ -6,11 +6,14 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  Loader2,
   Pencil,
   Plus,
+  Sparkles,
 } from 'lucide-react';
 import { ProfileDetailModal } from '../../components/profiles/ProfileDetailModal';
 import { ProfileFormModal } from '../../components/profiles/ProfileFormModal';
+import { RequirementMatchModal } from '../../components/profiles/RequirementMatchModal';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
@@ -41,7 +44,12 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
   const { requirementId = '' } = useParams();
   const decodedReqId = decodeURIComponent(requirementId);
   const { token, user, handleAuthFailure } = useAuth();
-  const { state } = useTracker();
+  const {
+    state,
+    loading: trackerLoading,
+    error: trackerError,
+    backendSynced,
+  } = useTracker();
 
   const [activeTab, setActiveTab] = useState<'overview' | 'profiles'>('profiles');
   const [profiles, setProfiles] = useState<ProfileSubmission[]>([]);
@@ -52,6 +60,7 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
   const [formOpen, setFormOpen] = useState(false);
   const [editingProfile, setEditingProfile] = useState<ProfileSubmission | null>(null);
   const [detailProfile, setDetailProfile] = useState<ProfileSubmission | null>(null);
+  const [matchOpen, setMatchOpen] = useState(false);
 
   const requirement = useMemo(
     () => state.requirements.find((r) => r.requirementId === decodedReqId) ?? null,
@@ -61,6 +70,11 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
   const userNameMap = useMemo(
     () => new Map(state.users.map((u) => [u.userId, u.name])),
     [state.users]
+  );
+
+  const requirementTitleMap = useMemo(
+    () => new Map(state.requirements.map((r) => [r.requirementId, r.jobTitle])),
+    [state.requirements]
   );
 
   useEffect(() => {
@@ -140,6 +154,7 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
   }
 
   if (!requirement) {
+    const isStillLoading = trackerLoading || (!backendSynced && !trackerError);
     return (
       <div className="space-y-4">
         <Link
@@ -149,9 +164,21 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Back to Requirements</span>
         </Link>
-        <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-600">
-          Requirement <span className="font-mono">{decodedReqId}</span> was not found or is not assigned to your account.
-        </div>
+        {isStillLoading ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-8 flex flex-col items-center justify-center gap-2 text-sm text-slate-600">
+            <Loader2 className="h-5 w-5 animate-spin text-blue-700" aria-hidden="true" />
+            <span>Loading requirement {decodedReqId}...</span>
+          </div>
+        ) : (
+          <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-600 space-y-1">
+            <p>
+              Requirement <span className="font-mono">{decodedReqId}</span> was not found or is not assigned to your account.
+            </p>
+            {trackerError && (
+              <p className="text-xs text-red-700">{trackerError}</p>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -210,6 +237,18 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
               Profile Submissions ({counts.totalSubmitted})
             </button>
           </div>
+
+          {!scopedToSelf && (
+            <button
+              type="button"
+              disabled={moduleMissing}
+              onClick={() => setMatchOpen(true)}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50/70 hover:bg-blue-100/80 text-blue-800 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Find Matching Candidates</span>
+            </button>
+          )}
 
           {canSubmitForReq && (
             <button
@@ -491,6 +530,21 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
         }}
         onUpdateStage={handleStageUpdate}
       />
+
+      {!scopedToSelf && (
+        <RequirementMatchModal
+          requirement={matchOpen ? requirement : null}
+          recruiterNameMap={userNameMap}
+          requirementTitleMap={requirementTitleMap}
+          onClose={() => setMatchOpen(false)}
+          onEditProfile={(prof) => {
+            setMatchOpen(false);
+            setEditingProfile(prof);
+            setFormOpen(true);
+          }}
+          onUpdateStage={handleStageUpdate}
+        />
+      )}
     </div>
   );
 }

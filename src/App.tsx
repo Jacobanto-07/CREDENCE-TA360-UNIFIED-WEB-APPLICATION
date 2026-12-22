@@ -10,6 +10,7 @@ import { AdminMonthlyTargetsPage } from './pages/admin/AdminMonthlyTargetsPage';
 import { AdminTargetsPage } from './pages/admin/AdminTargetsPage';
 import { JobDistributionPage } from './pages/admin/JobDistributionPage';
 import { RecruitersPage } from './pages/admin/RecruitersPage';
+import { RequirementFormPage } from './pages/admin/RequirementFormPage';
 import { RequirementsPage } from './pages/admin/RequirementsPage';
 import { LoginPage } from './pages/LoginPage';
 import { PublicJobPage } from './pages/PublicJobPage';
@@ -62,6 +63,8 @@ export default function App() {
               <Route path="/admin" element={<AdminLayout />}>
                 <Route index element={<AdminDashboardPage />} />
                 <Route path="requirements" element={<RequirementsPage />} />
+                <Route path="requirements/new" element={<RequirementFormPage />} />
+                <Route path="requirements/:requirementId/edit" element={<RequirementFormPage />} />
                 <Route path="requirements/:requirementId" element={<RequirementDetailsPage />} />
                 <Route path="job-distribution" element={<JobDistributionPage />} />
                 <Route path="profiles" element={<ProfileSubmissionsPage mode="admin" />} />

@@ -178,3 +178,93 @@ export function getStageFilterValueOptions(
       return [];
   }
 }
+
+export function displayOrDash(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return '-';
+  const text = String(value).trim();
+  return text ? text : '-';
+}
+
+export function formatCompactDate(iso: string | null | undefined): string {
+  if (!iso) return '-';
+  const trimmed = String(iso).trim();
+  if (!trimmed) return '-';
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return '-';
+  return parsed.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+  });
+}
+
+export function formatExperienceCompact(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return '-';
+  const text = String(value).trim();
+  if (!text) return '-';
+  if (/yrs?|years?/i.test(text)) return text;
+  const num = Number(text);
+  if (Number.isFinite(num)) {
+    return `${num} yrs`;
+  }
+  return text;
+}
+
+export function parseNumericValue(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const cleaned = String(raw).replace(/,/g, '').trim();
+  if (!cleaned) return null;
+  const match = cleaned.match(/(\d+(?:\.\d+)?)/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function parseNoticeDays(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const text = String(raw).trim().toLowerCase();
+  if (!text) return null;
+  if (text.includes('immediate') || text.includes('available now')) return 0;
+  const num = parseNumericValue(text);
+  if (num === null) return null;
+  if (text.includes('month')) return Math.round(num * 30);
+  if (text.includes('week')) return Math.round(num * 7);
+  return Math.round(num);
+}
+
+export function getDriveDownloadUrl(
+  resumeUrl: string | null | undefined,
+  resumeFileId?: string | null
+): string | null {
+  const safeId = String(resumeFileId || '').trim();
+  if (safeId && /^[A-Za-z0-9_-]{10,120}$/.test(safeId)) {
+    return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(safeId)}`;
+  }
+  const url = String(resumeUrl || '').trim();
+  if (!isSafeHttpUrl(url)) return null;
+  const fileMatch = url.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{10,120})/);
+  if (fileMatch && fileMatch[1]) {
+    return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileMatch[1])}`;
+  }
+  return url;
+}
+
+export function sortCandidateMatches<
+  T extends { matchScore: number; totalExperience: string }
+>(matches: T[], sortBy: 'relevance' | 'experience'): T[] {
+  const copy = [...matches];
+  copy.sort((a, b) => {
+    if (sortBy === 'experience') {
+      const expA = parseNumericValue(a.totalExperience) ?? -1;
+      const expB = parseNumericValue(b.totalExperience) ?? -1;
+      if (expB !== expA) return expB - expA;
+      return b.matchScore - a.matchScore;
+    }
+    if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+    const expA = parseNumericValue(a.totalExperience) ?? -1;
+    const expB = parseNumericValue(b.totalExperience) ?? -1;
+    return expB - expA;
+  });
+  return copy;
+}
+

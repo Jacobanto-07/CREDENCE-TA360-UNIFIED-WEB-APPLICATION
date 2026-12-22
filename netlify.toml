@@ -6,6 +6,8 @@
   NODE_VERSION = "22"
   VITE_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxXvuqMmpMlAhP-O9aExip-CBJyAfeu3L0edTyl1ICqd00cxLDIIM3PYyvEUOopuN9v8w/exec"
   VITE_COMPANY_DETAILS_URL = "https://script.google.com/macros/s/AKfycbxXvuqMmpMlAhP-O9aExip-CBJyAfeu3L0edTyl1ICqd00cxLDIIM3PYyvEUOopuN9v8w/exec"
+  VITE_DEFAULT_COMPANY_ID = "6ceb9f13-e0a2-441c-928a-4adb21ad7b60"
+  VITE_JOB_DISTRIBUTION_API_URL = ""
 
 [[redirects]]
   from = "/*"

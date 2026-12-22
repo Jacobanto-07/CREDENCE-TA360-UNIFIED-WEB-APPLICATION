@@ -37,6 +37,7 @@ export interface ProfileSubmission {
   createdAt: string;
   updatedAt: string;
   updatedBy: string;
+  location?: string;
 }
 
 export interface ProfileStageHistoryEntry {
@@ -94,6 +95,7 @@ export interface CreateProfileSubmissionInput {
   currentCtc: string;
   expectedCtc: string;
   noticePeriod: string;
+  location?: string;
   remarks?: string;
   sourceRegistrationId?: string;
   resume?: ResumeAttachment;
@@ -109,6 +111,7 @@ export interface UpdateProfileSubmissionInput {
   currentCtc?: string;
   expectedCtc?: string;
   noticePeriod?: string;
+  location?: string;
   remarks?: string;
   resume?: ResumeAttachment;
 }
@@ -128,7 +131,72 @@ export interface ProfileListFilters {
   requirementId?: string;
   dateFrom?: string;
   dateTo?: string;
+  location?: string;
   stageField?: ProfileStageField;
   stageValue?: string;
   search?: string;
+}
+
+export type CandidateMatchMode = 'keyword' | 'jd';
+
+export type CandidateMatchSortBy = 'relevance' | 'experience';
+
+export type ResumeExtractionStatus =
+  | 'ok'
+  | 'missing'
+  | 'unreadable'
+  | 'unsupported'
+  | 'needs_drive_api';
+
+export interface ResumeExtractionSummary {
+  totalCandidates: number;
+  extractedOk: number;
+  cachedHits: number;
+  reprocessed: number;
+  missingResume: number;
+  unreadable: number;
+  unsupported: number;
+  needsDriveApi: number;
+}
+
+export interface CandidateMatchResultItem {
+  submissionId: string;
+  requirementId: string;
+  requirementTitle: string;
+  candidateName: string;
+  email: string;
+  mobile: string;
+  location: string;
+  totalExperience: string;
+  currentCompany: string;
+  currentCtc: string;
+  expectedCtc: string;
+  noticePeriod: string;
+  resumeFileName: string;
+  resumeFileId: string;
+  resumeUrl: string;
+  extractionStatus: ResumeExtractionStatus | string;
+  matchScore: number;
+  matchingSkills: string[];
+  missingOrUnverifiedSkills: string[];
+  explanation: string;
+  supportingEvidence: string[];
+}
+
+export interface CandidateMatchRequest {
+  mode: CandidateMatchMode;
+  query: string;
+  requirementId?: string;
+  refreshCache?: boolean;
+  limit?: number;
+}
+
+export interface CandidateMatchResponse {
+  mode: CandidateMatchMode;
+  query: string;
+  requirementId: string | null;
+  matches: CandidateMatchResultItem[];
+  extractionSummary: ResumeExtractionSummary;
+  totalEvaluated: number;
+  disclaimer: string;
 }

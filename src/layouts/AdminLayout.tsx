@@ -82,6 +82,9 @@ export function AdminLayout() {
 
   const currentNav =
     ADMIN_NAV_ITEMS.find((item) => item.path === location.pathname) ??
+    ADMIN_NAV_ITEMS.filter(
+      (item) => item.path !== '/admin' && location.pathname.startsWith(`${item.path}/`)
+    ).sort((a, b) => b.path.length - a.path.length)[0] ??
     ADMIN_NAV_ITEMS[0];
 
   function handleSignOut() {

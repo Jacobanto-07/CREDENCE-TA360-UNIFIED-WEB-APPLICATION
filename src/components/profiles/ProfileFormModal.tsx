@@ -64,6 +64,7 @@ export function ProfileFormModal({
   const [currentCtc, setCurrentCtc] = useState('');
   const [expectedCtc, setExpectedCtc] = useState('');
   const [noticePeriod, setNoticePeriod] = useState('');
+  const [location, setLocation] = useState('');
   const [remarks, setRemarks] = useState('');
   const [resume, setResume] = useState<ResumeAttachment | null>(null);
   const [resumeError, setResumeError] = useState<string | null>(null);
@@ -88,6 +89,7 @@ export function ProfileFormModal({
       setCurrentCtc(editingProfile.currentCtc);
       setExpectedCtc(editingProfile.expectedCtc);
       setNoticePeriod(editingProfile.noticePeriod);
+      setLocation(editingProfile.location ?? '');
       setRemarks(editingProfile.remarks);
     } else {
       const initialReq =
@@ -107,6 +109,7 @@ export function ProfileFormModal({
       setCurrentCtc('');
       setExpectedCtc('');
       setNoticePeriod('');
+      setLocation('');
       setRemarks('');
     }
   }, [
@@ -194,6 +197,7 @@ export function ProfileFormModal({
           currentCtc: currentCtc.trim(),
           expectedCtc: expectedCtc.trim(),
           noticePeriod: noticePeriod.trim(),
+          location: location.trim(),
           remarks: remarks.trim(),
           resume: resume ?? undefined,
         });
@@ -209,6 +213,7 @@ export function ProfileFormModal({
           currentCtc: currentCtc.trim(),
           expectedCtc: expectedCtc.trim(),
           noticePeriod: noticePeriod.trim(),
+          location: location.trim() || undefined,
           remarks: remarks.trim(),
           resume: resume ?? undefined,
         });
@@ -469,6 +474,23 @@ export function ProfileFormModal({
                 value={expectedCtc}
                 onChange={(e) => setExpectedCtc(e.target.value)}
                 placeholder="e.g. 12 LPA"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="profile-location"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Current Location (Optional)
+              </label>
+              <input
+                id="profile-location"
+                type="text"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder="e.g. Bengaluru, Chennai, Hyderabad"
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
               />
             </div>

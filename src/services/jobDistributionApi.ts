@@ -1,5 +1,5 @@
 import { JOB_DISTRIBUTION_API_URL } from '../config/jobDistributionConfig';
-import { normalizeEndpointUrl } from '../utils/endpointUrl';
+import { APPS_SCRIPT_ENDPOINT } from '../config/registrationSchema';
 import type {
   CreateJobDistributionInput,
   JobDistributionRecord,
@@ -18,10 +18,6 @@ export class JobDistributionApiError extends Error {
   }
 }
 
-const EXISTING_TA360_ENDPOINT = normalizeEndpointUrl(
-  import.meta.env?.VITE_APPS_SCRIPT_URL
-);
-
 async function postJobDistributionApi<T>(
   action: string,
   payload: Record<string, unknown> = {}
@@ -32,7 +28,7 @@ async function postJobDistributionApi<T>(
       'Job Distribution endpoint is not configured. Set VITE_JOB_DISTRIBUTION_API_URL to your standalone Job Distribution Web App URL.'
     );
   }
-  if (EXISTING_TA360_ENDPOINT && JOB_DISTRIBUTION_API_URL === EXISTING_TA360_ENDPOINT) {
+  if (APPS_SCRIPT_ENDPOINT && JOB_DISTRIBUTION_API_URL === APPS_SCRIPT_ENDPOINT) {
     throw new JobDistributionApiError(
       'CONFIG_ERROR',
       'VITE_JOB_DISTRIBUTION_API_URL must point to the independent Job Distribution Apps Script Web App, not the existing TA360 endpoint.'

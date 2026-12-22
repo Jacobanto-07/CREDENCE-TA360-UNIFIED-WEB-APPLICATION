@@ -87,6 +87,7 @@ var JOB_DIST_FORBIDDEN_TRACKER_TABS = [
   'Daily_Submissions',
   'Profile_Submissions',
   'Profile_Stage_History',
+  'Resume_Text_Cache',
 ];
 
 function assertNotTrackerSpreadsheet_(ss) {
