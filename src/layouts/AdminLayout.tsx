@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Globe,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -25,6 +26,7 @@ import {
 const ADMIN_ICONS: Record<string, typeof LayoutDashboard> = {
   dashboard: LayoutDashboard,
   requirements: Briefcase,
+  'job-distribution': Globe,
   profiles: UserCheck,
   recruiters: Users,
   targets: Target,

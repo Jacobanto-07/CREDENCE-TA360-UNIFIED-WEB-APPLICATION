@@ -105,3 +105,15 @@ Optional Script Property: `PROFILE_RESUMES_DRIVE_FOLDER_ID` (reuses `RESUME_FOLD
 | `tracker.profile.getStageHistory` | `Admin`, `Recruiter` | Returns chronological stage change history for a submission (owner-only for `Recruiter`) |
 | `tracker.profile.getSummary` | `Admin`, `Recruiter` | Returns aggregated stage totals, recruiter-wise counts, requirement-wise counts, and compact date+recruiter tracking rows |
 
+---
+
+## 6. Job Distribution Module (Independent Apps Script Project)
+
+The **Job Distribution** module does **not** live inside the existing TA360 Apps Script project and does **not** touch the existing tracker spreadsheet.
+
+- **Separate backend source files:** `docs/job-distribution-apps-script/` (`Code.gs`, `Spreadsheet.gs`, `Auth.gs`, `appsscript.json`)
+- **Separate Google Sheet:** `Credence TA360 - Job Distribution` (`JOB_DISTRIBUTION_SHEET_ID`)
+- **Separate frontend endpoint env var:** `VITE_JOB_DISTRIBUTION_API_URL`
+- **Deployment instructions:** See `docs/job-distribution-apps-script/DEPLOYMENT.md`
+
+Admin authorization on the standalone Job Distribution backend verifies the signed-in TA360 Admin token via a read-only server-to-server call to this project's existing `tracker.authMe` endpoint — no modifications to `Code.gs` or `Tracker.gs` are required.

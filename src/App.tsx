@@ -8,9 +8,11 @@ import { RecruiterLayout } from './layouts/RecruiterLayout';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { AdminMonthlyTargetsPage } from './pages/admin/AdminMonthlyTargetsPage';
 import { AdminTargetsPage } from './pages/admin/AdminTargetsPage';
+import { JobDistributionPage } from './pages/admin/JobDistributionPage';
 import { RecruitersPage } from './pages/admin/RecruitersPage';
 import { RequirementsPage } from './pages/admin/RequirementsPage';
 import { LoginPage } from './pages/LoginPage';
+import { PublicJobPage } from './pages/PublicJobPage';
 import { PublicRegistrationPage } from './pages/PublicRegistrationPage';
 import { RecruiterDashboardPage } from './pages/recruiter/RecruiterDashboardPage';
 import { RecruiterRequirementsPage } from './pages/recruiter/RecruiterRequirementsPage';
@@ -48,6 +50,9 @@ export default function App() {
               <Route path="/register/:companyId" element={<PublicRegistrationPage />} />
             </Route>
 
+            {/* Public SEO Job Distribution Page */}
+            <Route path="/jobs/:slug" element={<PublicJobPage />} />
+
             {/* Staff Sign-In & Role Access Feedback */}
             <Route path="/login" element={<LoginPage />} />
             <Route path="/unauthorized" element={<UnauthorizedPage />} />
@@ -58,6 +63,7 @@ export default function App() {
                 <Route index element={<AdminDashboardPage />} />
                 <Route path="requirements" element={<RequirementsPage />} />
                 <Route path="requirements/:requirementId" element={<RequirementDetailsPage />} />
+                <Route path="job-distribution" element={<JobDistributionPage />} />
                 <Route path="profiles" element={<ProfileSubmissionsPage mode="admin" />} />
                 <Route path="recruiters" element={<RecruitersPage />} />
                 <Route path="targets" element={<AdminTargetsPage />} />

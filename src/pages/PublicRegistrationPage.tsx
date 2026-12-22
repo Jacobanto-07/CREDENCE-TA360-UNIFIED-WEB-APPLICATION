@@ -10,6 +10,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
+  Briefcase,
   Calendar,
   ExternalLink,
   Globe,
@@ -288,6 +289,9 @@ export function PublicRegistrationPage() {
     return null;
   }, [company?.companyWebsite, searchParams]);
 
+  const appliedJobTitle = searchParams.get('jobTitle')?.trim() || null;
+  const appliedJobId = searchParams.get('jobId')?.trim() || null;
+
   const organizationTitle = company?.companyName || 'Candidate Registration';
   const websiteInfo = useMemo(
     () => formatWebUrl(effectiveWebsite),
@@ -358,6 +362,25 @@ export function PublicRegistrationPage() {
           Complete your candidate profile and attach your current resume to
           register directly with the hiring team.
         </p>
+
+        {appliedJobTitle && (
+          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5 flex items-start sm:items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-white border border-slate-200 text-slate-700 flex items-center justify-center shrink-0">
+              <Briefcase className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-slate-500">Applying for</p>
+              <p className="text-sm font-semibold text-slate-900 mt-0.5 break-words">
+                {appliedJobTitle}
+                {appliedJobId && (
+                  <span className="ml-2 text-xs font-mono font-normal text-slate-500">
+                    ({appliedJobId})
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Dynamic Interview Schedule (hidden when not configured) */}
         {effectiveInterview && (
