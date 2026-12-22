@@ -11,7 +11,6 @@ import {
   Copy,
   ExternalLink,
   MapPin,
-  ShieldCheck,
 } from 'lucide-react';
 import {
   fetchPublicJobListing,
@@ -263,7 +262,7 @@ export function PublicJobPage() {
               </button>
               <Link
                 to={applyPath}
-                className="hidden sm:inline-flex min-h-[34px] px-3.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold items-center gap-1.5 whitespace-nowrap"
+                className="inline-flex min-h-[34px] px-3.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold items-center gap-1.5 whitespace-nowrap"
               >
                 <span>Apply Now</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -273,7 +272,7 @@ export function PublicJobPage() {
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-10 pb-28 sm:pb-12">
+      <main className="flex-1 w-full max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-10 pb-12">
         {loading ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
             <p className="text-sm font-medium text-slate-700">Loading job details...</p>
@@ -359,21 +358,6 @@ export function PublicJobPage() {
                 )}
                 <span className="font-mono text-slate-400">Ref: {job.jobId}</span>
               </div>
-
-              {/* Desktop Primary Apply CTA */}
-              <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-3">
-                <Link
-                  to={applyPath}
-                  className="w-full sm:w-auto min-h-[46px] px-7 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                >
-                  <span>Apply for this Role</span>
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </Link>
-                <p className="text-xs text-slate-500 inline-flex items-center gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-                  <span>Applies via the official Credence TA360 registration form.</span>
-                </p>
-              </div>
             </section>
 
             {/* Skills */}
@@ -403,36 +387,10 @@ export function PublicJobPage() {
               <div className="space-y-3 text-sm sm:text-[15px]">
                 {renderDescriptionBlocks(job.jobDescription)}
               </div>
-
-              <div className="pt-5 mt-5 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <p className="text-xs text-slate-500">
-                  Interested in this position at {job.companyName}?
-                </p>
-                <Link
-                  to={applyPath}
-                  className="w-full sm:w-auto min-h-[44px] px-6 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                >
-                  <span>Apply Now</span>
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </Link>
-              </div>
             </section>
           </article>
         )}
       </main>
-
-      {/* Sticky Mobile Apply Bar */}
-      {job && (
-        <div className="sm:hidden fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur border-t border-slate-200 p-3 z-20">
-          <Link
-            to={applyPath}
-            className="w-full min-h-[46px] px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
-          >
-            <span>Apply Now</span>
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </Link>
-        </div>
-      )}
 
       <footer className="border-t border-slate-200 bg-white mt-auto">
         <div className="max-w-3xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
