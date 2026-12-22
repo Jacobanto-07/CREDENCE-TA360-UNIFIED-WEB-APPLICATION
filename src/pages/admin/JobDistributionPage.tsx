@@ -14,8 +14,10 @@ import {
   Search,
   Share2,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
+import { JobApplicationsView } from '../../components/jobs/JobApplicationsView';
 import { JobDistributionShareModal } from '../../components/jobs/JobDistributionShareModal';
 import { JobListingDeleteModal } from '../../components/jobs/JobListingDeleteModal';
 import { DEFAULT_COMPANY_ID } from '../../config/registrationSchema';
@@ -23,12 +25,14 @@ import { useAuth } from '../../context/AuthContext';
 import {
   createJobListing,
   deleteJobListing,
-  fetchJobListings,
+  fetchJobApplications,
+  fetchJobListingsWithCounts,
   isJobDistributionNotDeployedError,
   setJobListingStatus,
   updateJobListing,
 } from '../../services/jobDistributionApi';
 import type {
+  JobApplicationRecord,
   JobDistributionRecord,
   JobDistributionStatus,
   JobEmploymentType,
@@ -51,6 +55,12 @@ export function JobDistributionPage() {
   const { token } = useAuth();
 
   const [jobs, setJobs] = useState<JobDistributionRecord[]>([]);
+  const [applicationCounts, setApplicationCounts] = useState<Record<string, number>>({});
+  const [activeView, setActiveView] = useState<'listings' | 'applications'>('listings');
+  const [applications, setApplications] = useState<JobApplicationRecord[]>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appsError, setAppsError] = useState<string | null>(null);
+  const [selectedAppJobId, setSelectedAppJobId] = useState<string>('All');
   const [loading, setLoading] = useState(true);
   const [moduleNotDeployed, setModuleNotDeployed] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -106,8 +116,9 @@ export function JobDistributionPage() {
     setLoadError(null);
     setModuleNotDeployed(false);
     try {
-      const list = await fetchJobListings(token);
-      setJobs(list);
+      const res = await fetchJobListingsWithCounts(token);
+      setJobs(res.jobs);
+      setApplicationCounts(res.applicationCounts);
     } catch (err) {
       if (isJobDistributionNotDeployedError(err)) {
         setModuleNotDeployed(true);
@@ -121,9 +132,51 @@ export function JobDistributionPage() {
     }
   }, [token]);
 
+  const loadApplications = useCallback(async () => {
+    if (!token || moduleNotDeployed) return;
+    setAppsLoading(true);
+    setAppsError(null);
+    try {
+      const list = await fetchJobApplications(token);
+      setApplications(list);
+      const nextCounts: Record<string, number> = {};
+      for (const app of list) {
+        if (!app.jobId) continue;
+        nextCounts[app.jobId] = (nextCounts[app.jobId] || 0) + 1;
+      }
+      setApplicationCounts(nextCounts);
+    } catch (err) {
+      if (isJobDistributionNotDeployedError(err)) {
+        setModuleNotDeployed(true);
+      }
+      setAppsError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to load job applications.'
+      );
+    } finally {
+      setAppsLoading(false);
+    }
+  }, [token, moduleNotDeployed]);
+
   useEffect(() => {
     void loadJobs();
   }, [loadJobs]);
+
+  useEffect(() => {
+    if (activeView === 'applications' && token && !moduleNotDeployed) {
+      void loadApplications();
+    }
+  }, [activeView, token, moduleNotDeployed, loadApplications]);
+
+  const totalApplications = useMemo(
+    () =>
+      Object.values(applicationCounts).reduce(
+        (sum, count) => sum + (Number.isFinite(count) ? count : 0),
+        0
+      ),
+    [applicationCounts]
+  );
 
   const counts = useMemo(() => {
     let published = 0;
@@ -399,7 +452,7 @@ export function JobDistributionPage() {
       </div>
 
       {/* Summary Counts */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <p className="text-xs font-medium text-slate-500">Total Listings</p>
           <p className="font-mono text-2xl font-semibold text-slate-900 tabular-nums mt-1">
@@ -424,6 +477,19 @@ export function JobDistributionPage() {
             {counts.unpublished}
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedAppJobId('All');
+            setActiveView('applications');
+          }}
+          className="col-span-2 lg:col-span-1 text-left bg-white rounded-xl border border-slate-200 hover:border-blue-300 p-4 transition-colors"
+        >
+          <p className="text-xs font-medium text-slate-500">Applications</p>
+          <p className="font-mono text-2xl font-semibold text-blue-700 tabular-nums mt-1">
+            {totalApplications}
+          </p>
+        </button>
       </div>
 
       {/* Backend Not Deployed Banner */}
@@ -494,7 +560,7 @@ export function JobDistributionPage() {
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Independent from recruiter requirements. Published listings receive a
-                unique public link connected to the TA360 candidate registration form.
+                unique public link with a built-in direct application form.
               </p>
             </div>
             <button
@@ -768,8 +834,46 @@ export function JobDistributionPage() {
         </section>
       )}
 
-      {/* Search & Filter */}
+      {/* View Switcher + Content */}
       <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <div className="px-4 sm:px-6 pt-3 border-b border-slate-200 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveView('listings')}
+            className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+              activeView === 'listings'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            Job Listings ({jobs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('applications')}
+            className={`px-3 py-2.5 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+              activeView === 'applications'
+                ? 'border-blue-700 text-blue-700'
+                : 'border-transparent text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Applications ({totalApplications})</span>
+          </button>
+        </div>
+
+        {activeView === 'applications' ? (
+          <JobApplicationsView
+            applications={applications}
+            jobs={jobs}
+            selectedJobId={selectedAppJobId}
+            onSelectedJobIdChange={setSelectedAppJobId}
+            loading={appsLoading}
+            error={appsError}
+            onRefresh={() => void loadApplications()}
+          />
+        ) : (
+        <>
         <div className="p-4 sm:px-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="relative flex-1 max-w-md">
             <Search
@@ -939,6 +1043,21 @@ export function JobDistributionPage() {
                             </>
                           )}
 
+                          {(job.status === 'Published' || (applicationCounts[job.jobId] ?? 0) > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedAppJobId(job.jobId);
+                                setActiveView('applications');
+                              }}
+                              title="View direct applications for this job"
+                              className="min-h-[32px] px-2.5 rounded-md border border-blue-200 bg-blue-50/70 hover:bg-blue-100/80 text-xs font-medium text-blue-800 inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Applications ({applicationCounts[job.jobId] ?? 0})</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => setShareJob(job)}
@@ -975,6 +1094,8 @@ export function JobDistributionPage() {
               </tbody>
             </table>
           </div>
+        )}
+        </>
         )}
       </section>
 

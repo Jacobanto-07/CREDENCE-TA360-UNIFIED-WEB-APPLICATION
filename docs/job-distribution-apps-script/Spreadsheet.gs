@@ -19,6 +19,9 @@
 var JOB_DIST_SPREADSHEET_PROP = 'JOB_DISTRIBUTION_SHEET_ID';
 var JOB_DIST_SPREADSHEET_NAME = 'Credence TA360 - Job Distribution';
 var JOB_DIST_SHEET_NAME = 'Job_Distribution';
+var JOB_DIST_APPS_SHEET_NAME = 'Job_Applications';
+var JOB_DIST_RESUME_FOLDER_PROP = 'JOB_DISTRIBUTION_RESUME_FOLDER_ID';
+var JOB_DIST_RESUME_FOLDER_NAME = 'Credence TA360 - Job Distribution Resumes';
 
 var JOB_DIST_HEADERS = [
   'jobId',
@@ -42,6 +45,27 @@ var JOB_DIST_HEADERS = [
   'updatedBy',
 ];
 
+var JOB_DIST_APP_HEADERS = [
+  'applicationId',
+  'jobId',
+  'jobTitle',
+  'companyId',
+  'companyName',
+  'fullName',
+  'email',
+  'mobile',
+  'currentLocation',
+  'totalExperience',
+  'currentCtc',
+  'expectedCtc',
+  'noticePeriod',
+  'resumeFileName',
+  'resumeFileId',
+  'resumeUrl',
+  'appliedAt',
+  'clientRequestId',
+];
+
 var JOB_DIST_STATUSES = ['Draft', 'Published', 'Unpublished'];
 var JOB_DIST_WORK_MODES = ['On-site', 'Hybrid', 'Remote'];
 var JOB_DIST_EMPLOYMENT_TYPES = [
@@ -57,16 +81,23 @@ var JOB_DIST_EMPLOYMENT_TYPES = [
  * One-time manual setup function. Run from the Apps Script editor to:
  * 1. Reuse an existing "Credence TA360 - Job Distribution" Google Sheet (or create it once).
  * 2. Store its ID in Script Property `JOB_DISTRIBUTION_SHEET_ID`.
- * 3. Create/verify the `Job_Distribution` tab (A1:S1) with frozen header row.
- * 4. Trigger Google Drive & Spreadsheet authorization prompts.
+ * 3. Create/verify the `Job_Distribution` (A1:S1) and `Job_Applications` (A1:R1) tabs with frozen header rows.
+ * 4. Reuse or create the dedicated "Credence TA360 - Job Distribution Resumes" Drive folder
+ *    and store its ID in `JOB_DISTRIBUTION_RESUME_FOLDER_ID`.
+ * 5. Trigger Google Drive & Spreadsheet authorization prompts.
  */
 function setupJobDistributionSpreadsheet() {
   var ss = getJobDistributionSpreadsheet_(false);
   ensureJobDistSheet_(ss);
+  ensureJobDistAppsSheet_(ss);
+  var folder = getOrCreateJobDistResumeFolder_(false);
   var info = {
     name: ss.getName(),
     spreadsheetId: ss.getId(),
     url: ss.getUrl(),
+    resumeFolderName: folder.getName(),
+    resumeFolderId: folder.getId(),
+    resumeFolderUrl: folder.getUrl(),
   };
   Logger.log(
     'Job Distribution spreadsheet ready: ' +
@@ -74,7 +105,12 @@ function setupJobDistributionSpreadsheet() {
       ' (ID: ' +
       info.spreadsheetId +
       ') — ' +
-      info.url
+      info.url +
+      ' | Resume folder: ' +
+      info.resumeFolderName +
+      ' (ID: ' +
+      info.resumeFolderId +
+      ')'
   );
   return info;
 }

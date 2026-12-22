@@ -10,7 +10,9 @@
  * - GET  ?action=health                         -> Service status JSON
  * - GET  ?action=job.getPublic&slug=<slug>      -> Public Published job JSON
  * - POST { action: "job.getPublic", slug }      -> Public Published job JSON
- * - POST { action: "job.list", token }          -> Admin only
+ * - POST { action: "job.apply", application }   -> Public direct application (Published jobs only)
+ * - POST { action: "job.list", token }          -> Admin only (includes applicationCounts)
+ * - POST { action: "job.listApplications", token, jobId? } -> Admin only
  * - POST { action: "job.create", token, job }   -> Admin only
  * - POST { action: "job.update", token, job }   -> Admin only
  * - POST { action: "job.setStatus", token, jobId, status } -> Admin only
@@ -74,11 +76,26 @@ function doPost(e) {
       });
     }
 
+    if (action === 'job.apply') {
+      return jobDistJsonResponse_({
+        success: true,
+        data: handleJobDistApply_(body),
+      });
+    }
+
     if (action === 'job.list') {
       verifyJobDistAdmin_(body);
       return jobDistJsonResponse_({
         success: true,
         data: handleJobDistList_(),
+      });
+    }
+
+    if (action === 'job.listApplications') {
+      verifyJobDistAdmin_(body);
+      return jobDistJsonResponse_({
+        success: true,
+        data: handleJobDistListApplications_(body),
       });
     }
 
@@ -136,12 +153,13 @@ function handleJobDistList_() {
   var ss = getJobDistributionSpreadsheet_(false);
   var sheet = ensureJobDistSheet_(ss);
   var rows = readJobDistRows_(sheet);
+  var applicationCounts = getJobDistApplicationCounts_(ss);
   rows.sort(function (a, b) {
     var ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
     var tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
     return tb - ta;
   });
-  return { jobs: rows };
+  return { jobs: rows, applicationCounts: applicationCounts };
 }
 
 function handleJobDistGetPublic_(body) {

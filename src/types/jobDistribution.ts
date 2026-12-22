@@ -54,3 +54,53 @@ export interface CreateJobDistributionInput {
 export interface UpdateJobDistributionInput extends CreateJobDistributionInput {
   jobId: string;
 }
+
+export interface JobApplicationResumePayload {
+  fileName: string;
+  mimeType: string;
+  base64Data: string;
+  sizeBytes: number;
+}
+
+export interface SubmitJobApplicationInput {
+  jobId: string;
+  companyId: string;
+  fullName: string;
+  email: string;
+  mobile: string;
+  currentLocation: string;
+  totalExperience: string;
+  currentCtc: string;
+  expectedCtc: string;
+  noticePeriod: string;
+  clientRequestId: string;
+  resume?: JobApplicationResumePayload;
+}
+
+export interface SubmitJobApplicationResult {
+  applicationId: string;
+  jobId: string;
+  jobTitle: string;
+  appliedAt: string;
+  duplicate?: boolean;
+}
+
+export interface JobApplicationRecord {
+  applicationId: string;
+  jobId: string;
+  jobTitle: string;
+  companyId: string;
+  companyName: string;
+  fullName: string;
+  email: string;
+  mobile: string;
+  currentLocation: string;
+  totalExperience: string;
+  currentCtc: string;
+  expectedCtc: string;
+  noticePeriod: string;
+  resumeFileName: string;
+  resumeFileId: string;
+  resumeUrl: string;
+  appliedAt: string;
+}

@@ -54,6 +54,17 @@ export function isSafePublicUrl(url: string | null | undefined): boolean {
   }
 }
 
+export function getJobResumeDownloadUrl(
+  resumeUrl: string | null | undefined,
+  resumeFileId: string | null | undefined
+): string {
+  const id = (resumeFileId || '').trim();
+  if (id && /^[A-Za-z0-9_-]{10,80}$/.test(id)) {
+    return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(id)}`;
+  }
+  return isSafePublicUrl(resumeUrl) ? (resumeUrl as string).trim() : '';
+}
+
 export function getPublicJobPath(slug: string): string {
   return `/jobs/${encodeURIComponent(slug.trim())}`;
 }

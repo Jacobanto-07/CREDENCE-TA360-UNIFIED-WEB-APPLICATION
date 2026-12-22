@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import {
   ArrowRight,
   Banknote,
@@ -12,6 +12,7 @@ import {
   ExternalLink,
   MapPin,
 } from 'lucide-react';
+import { JobApplicationModal } from '../components/jobs/JobApplicationModal';
 import {
   fetchPublicJobListing,
   isJobDistributionNotDeployedError,
@@ -23,7 +24,6 @@ import {
   copyTextToClipboard,
   formatJobDate,
   getEmploymentTypeLabel,
-  getJobApplyPath,
   getPublicJobUrl,
   isSafePublicUrl,
   parseSkillsList,
@@ -128,6 +128,7 @@ export function PublicJobPage() {
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [applyOpen, setApplyOpen] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -217,7 +218,6 @@ export function PublicJobPage() {
   }, [job, loading]);
 
   const skillsList = useMemo(() => (job ? parseSkillsList(job.skills) : []), [job]);
-  const applyPath = useMemo(() => (job ? getJobApplyPath(job) : ''), [job]);
 
   async function handleCopyLink() {
     if (!job) return;
@@ -260,13 +260,14 @@ export function PublicJobPage() {
                   </>
                 )}
               </button>
-              <Link
-                to={applyPath}
+              <button
+                type="button"
+                onClick={() => setApplyOpen(true)}
                 className="inline-flex min-h-[34px] px-3.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold items-center gap-1.5 whitespace-nowrap"
               >
                 <span>Apply Now</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
+              </button>
             </div>
           )}
         </div>
@@ -398,6 +399,11 @@ export function PublicJobPage() {
           <span>Secure Candidate Application</span>
         </div>
       </footer>
+
+      <JobApplicationModal
+        job={applyOpen ? job : null}
+        onClose={() => setApplyOpen(false)}
+      />
     </div>
   );
 }
