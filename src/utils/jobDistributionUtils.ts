@@ -5,6 +5,7 @@ import type {
   JobWorkMode,
   PublicJobListing,
 } from '../types/jobDistribution';
+import { getCanonicalJobUrl } from './sitemapUtils';
 
 export const JOB_EMPLOYMENT_TYPE_OPTIONS: Array<{
   value: JobEmploymentType;
@@ -71,7 +72,7 @@ export function getPublicJobPath(slug: string): string {
 
 export function getPublicJobUrl(slug: string): string {
   const path = getPublicJobPath(slug);
-  if (typeof window === 'undefined') return path;
+  if (typeof window === 'undefined') return getCanonicalJobUrl(slug);
   return new URL(path, window.location.origin).toString();
 }
 

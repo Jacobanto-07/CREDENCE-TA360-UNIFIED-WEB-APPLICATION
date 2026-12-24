@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
+import { RouteSeoManager } from './components/seo/RouteSeoManager';
 import { AuthProvider } from './context/AuthContext';
 import { TrackerProvider } from './context/TrackerContext';
 import { AdminLayout } from './layouts/AdminLayout';
@@ -39,6 +40,7 @@ function RootEntryRoute() {
 export default function App() {
   return (
     <BrowserRouter>
+      <RouteSeoManager />
       <AuthProvider>
         <TrackerProvider>
           <Routes>

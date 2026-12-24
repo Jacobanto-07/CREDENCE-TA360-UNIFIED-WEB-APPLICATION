@@ -2,9 +2,16 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
+import {normalizeEndpointUrl} from './src/utils/endpointUrl';
+import {WORKER_BUILD_CONFIG_PATH} from './src/utils/sitemapUtils';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
+  const buildJobDistributionUrl = normalizeEndpointUrl(
+    env.VITE_JOB_DISTRIBUTION_API_URL || process.env.VITE_JOB_DISTRIBUTION_API_URL
+  );
+
   return {
     plugins: [
       react(),
@@ -24,6 +31,17 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            const configTarget = path.join(
+              distDir,
+              WORKER_BUILD_CONFIG_PATH.replace(/^\/+/, '')
+            );
+            fs.writeFileSync(
+              configTarget,
+              JSON.stringify({jobDistributionApiUrl: buildJobDistributionUrl}),
+              'utf-8'
+            );
           }
         },
       },

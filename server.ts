@@ -6,6 +6,16 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
 import { normalizeEndpointUrl } from './src/utils/endpointUrl.ts';
+import {
+  buildJobSitemapXml,
+  CANONICAL_SITE_ORIGIN,
+  extractPublicJobSlug,
+  isPublicJobPath,
+  isStaticAssetPath,
+  type PublicJobSitemapEntry,
+  rewriteHtmlForPublicJob,
+  ROBOTS_TXT_CONTENT,
+} from './src/utils/sitemapUtils.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,7 +27,55 @@ const APPS_SCRIPT_ENDPOINT =
   normalizeEndpointUrl(process.env.APPS_SCRIPT_URL || process.env.VITE_APPS_SCRIPT_URL) ||
   DEFAULT_APPS_SCRIPT_ENDPOINT;
 
+const JOB_DISTRIBUTION_ENDPOINT = normalizeEndpointUrl(
+  process.env.JOB_DISTRIBUTION_API_URL || process.env.VITE_JOB_DISTRIBUTION_API_URL
+);
+
 const PORT = Number(process.env.PORT) || 3000;
+
+interface PublicJobsFeedPayload {
+  success?: boolean;
+  data?: {
+    jobs?: PublicJobSitemapEntry[];
+  };
+}
+
+async function fetchPublicJobsForSitemap(): Promise<PublicJobSitemapEntry[]> {
+  if (!JOB_DISTRIBUTION_ENDPOINT) {
+    return [];
+  }
+
+  let endpointUrl: URL;
+  try {
+    endpointUrl = new URL(JOB_DISTRIBUTION_ENDPOINT);
+    endpointUrl.searchParams.set('action', 'job.listPublic');
+  } catch {
+    return [];
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const response = await fetch(endpointUrl.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      return [];
+    }
+    const parsed = (await response.json()) as PublicJobsFeedPayload;
+    if (parsed?.success !== true || !Array.isArray(parsed?.data?.jobs)) {
+      return [];
+    }
+    return parsed.data.jobs;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
 
 interface AuthMePayload {
   success?: boolean;
@@ -626,12 +684,48 @@ async function startServer() {
     }
   });
 
+  app.get('/robots.txt', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(ROBOTS_TXT_CONTENT);
+  });
+
+  app.get('/sitemap.xml', async (_req: Request, res: Response) => {
+    try {
+      const jobs = await fetchPublicJobsForSitemap();
+      const xml = buildJobSitemapXml(jobs, CANONICAL_SITE_ORIGIN);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=300');
+      res.status(200).send(xml);
+    } catch {
+      const fallbackXml = buildJobSitemapXml([], CANONICAL_SITE_ORIGIN);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).send(fallbackXml);
+    }
+  });
+
   app.all('/api/*', (_req: Request, res: Response) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     res.status(404).json({
       success: false,
       code: 'NOT_FOUND',
       message: 'API route not found.',
     });
+  });
+
+  app.use((req: Request, res: Response, next) => {
+    if (
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      !req.path.startsWith('/api/') &&
+      req.path !== '/sitemap.xml' &&
+      req.path !== '/robots.txt' &&
+      !isStaticAssetPath(req.path) &&
+      !isPublicJobPath(req.path)
+    ) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
+    next();
   });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -644,9 +738,17 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req: Request, res: Response) => {
+    app.get('*', (req: Request, res: Response) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        const slug = extractPublicJobSlug(req.path);
+        if (slug) {
+          const html = fs.readFileSync(indexFile, 'utf-8');
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.status(200).send(rewriteHtmlForPublicJob(html, slug));
+          return;
+        }
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Production build not found. Run npm run build.');

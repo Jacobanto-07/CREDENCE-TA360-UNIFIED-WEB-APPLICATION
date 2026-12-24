@@ -1,0 +1,13 @@
+User-agent: *
+Allow: /jobs/
+Disallow: /admin
+Disallow: /admin/
+Disallow: /recruiter
+Disallow: /recruiter/
+Disallow: /login
+Disallow: /unauthorized
+Disallow: /register
+Disallow: /register/
+Disallow: /api/
+
+Sitemap: https://ta360.credencebrightlabs.in/sitemap.xml

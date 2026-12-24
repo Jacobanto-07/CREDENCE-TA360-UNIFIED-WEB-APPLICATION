@@ -29,50 +29,14 @@ import {
   parseSkillsList,
   serializeJsonLdSafely,
 } from '../utils/jobDistributionUtils';
-
-const JSON_LD_SCRIPT_ID = 'ta360-jobposting-jsonld';
-const DEFAULT_TITLE = 'Candidate Registration | Credence TA360';
-const DEFAULT_DESCRIPTION =
-  'Mobile-friendly standalone candidate registration portal for Credence TA360.';
-
-function upsertMetaTag(
-  attr: 'name' | 'property',
-  key: string,
-  content: string
-): void {
-  let el = document.querySelector(`meta[${attr}="${key}"]`) as HTMLMetaElement | null;
-  if (!el) {
-    el = document.createElement('meta');
-    el.setAttribute(attr, key);
-    document.head.appendChild(el);
-  }
-  el.setAttribute('content', content);
-}
-
-function upsertCanonicalLink(href: string): void {
-  let el = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
-  if (!el) {
-    el = document.createElement('link');
-    el.setAttribute('rel', 'canonical');
-    document.head.appendChild(el);
-  }
-  el.setAttribute('href', href);
-}
-
-function removeDynamicSeoNodes(): void {
-  document.getElementById(JSON_LD_SCRIPT_ID)?.remove();
-  document.querySelector('link[rel="canonical"]')?.remove();
-  document.querySelector('meta[name="robots"]')?.remove();
-  document.querySelector('meta[property="og:url"]')?.remove();
-  document.querySelector('meta[property="og:site_name"]')?.remove();
-  document.querySelector('meta[name="twitter:title"]')?.remove();
-  document.querySelector('meta[name="twitter:description"]')?.remove();
-  document.title = DEFAULT_TITLE;
-  upsertMetaTag('name', 'description', DEFAULT_DESCRIPTION);
-  upsertMetaTag('property', 'og:title', DEFAULT_TITLE);
-  upsertMetaTag('property', 'og:description', DEFAULT_DESCRIPTION);
-  upsertMetaTag('property', 'og:type', 'website');
-}
+import {
+  applyNoindexSeo,
+  JSON_LD_SCRIPT_ID,
+  removeCanonicalAndStructuredSeo,
+  upsertCanonicalLink,
+  upsertMetaTag,
+} from '../utils/seoUtils';
+import { getCanonicalJobUrl, isJobExpired } from '../utils/sitemapUtils';
 
 function renderDescriptionBlocks(description: string) {
   const blocks = description
@@ -136,7 +100,7 @@ export function PublicJobPage() {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
-      removeDynamicSeoNodes();
+      applyNoindexSeo();
     };
   }, []);
 
@@ -180,18 +144,26 @@ export function PublicJobPage() {
   }, [slug]);
 
   useEffect(() => {
-    if (!job) {
-      if (!loading) {
-        document.title = 'Job Not Available | Credence TA360';
-        upsertMetaTag('name', 'robots', 'noindex, nofollow');
-        document.getElementById(JSON_LD_SCRIPT_ID)?.remove();
-      }
+    if (loading) {
+      removeCanonicalAndStructuredSeo();
+      upsertMetaTag('name', 'robots', 'noindex, nofollow');
       return;
     }
 
-    const canonicalUrl = getPublicJobUrl(job.slug);
+    if (!job) {
+      applyNoindexSeo('Job Not Available | Credence TA360');
+      return;
+    }
+
     const pageTitle = `${job.jobTitle} at ${job.companyName} — ${job.location} | Credence TA360`;
     const metaDescription = buildJobMetaDescription(job);
+
+    if (isJobExpired(job.validThrough)) {
+      applyNoindexSeo(pageTitle, metaDescription);
+      return;
+    }
+
+    const canonicalUrl = getCanonicalJobUrl(job.slug);
 
     document.title = pageTitle;
     upsertMetaTag('name', 'description', metaDescription);

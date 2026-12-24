@@ -8,7 +8,9 @@
  *
  * Endpoints:
  * - GET  ?action=health                         -> Service status JSON
+ * - GET  ?action=job.listPublic                 -> Public active Published jobs (minimal SEO fields)
  * - GET  ?action=job.getPublic&slug=<slug>      -> Public Published job JSON
+ * - POST { action: "job.listPublic" }           -> Public active Published jobs (minimal SEO fields)
  * - POST { action: "job.getPublic", slug }      -> Public Published job JSON
  * - POST { action: "job.apply", application }   -> Public direct application (Published jobs only)
  * - POST { action: "job.list", token }          -> Admin only (includes applicationCounts)
@@ -29,6 +31,13 @@ function doGet(e) {
         success: true,
         service: 'Credence TA360 - Job Distribution',
         status: 'ok',
+      });
+    }
+
+    if (action === 'job.listPublic') {
+      return jobDistJsonResponse_({
+        success: true,
+        data: handleJobDistListPublic_(),
       });
     }
 
@@ -68,6 +77,13 @@ function doPost(e) {
     }
 
     var action = body && body.action ? String(body.action).trim() : '';
+
+    if (action === 'job.listPublic') {
+      return jobDistJsonResponse_({
+        success: true,
+        data: handleJobDistListPublic_(),
+      });
+    }
 
     if (action === 'job.getPublic') {
       return jobDistJsonResponse_({
@@ -160,6 +176,42 @@ function handleJobDistList_() {
     return tb - ta;
   });
   return { jobs: rows, applicationCounts: applicationCounts };
+}
+
+function handleJobDistListPublic_() {
+  var ss = getJobDistributionSpreadsheet_(false);
+  var sheet = ensureJobDistSheet_(ss);
+  var rows = readJobDistRows_(sheet);
+  var publicJobs = [];
+
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    if (!row || row.status !== 'Published') {
+      continue;
+    }
+    var slug = cleanJobDistSlug_(row.slug);
+    if (!slug) {
+      continue;
+    }
+    if (isJobDistExpired_(row.validThrough)) {
+      continue;
+    }
+    publicJobs.push({
+      slug: slug,
+      status: 'Published',
+      publishedAt: row.publishedAt || '',
+      updatedAt: row.updatedAt || '',
+      validThrough: row.validThrough || '',
+    });
+  }
+
+  publicJobs.sort(function (a, b) {
+    var ta = Date.parse(a.updatedAt || a.publishedAt || '') || 0;
+    var tb = Date.parse(b.updatedAt || b.publishedAt || '') || 0;
+    return tb - ta;
+  });
+
+  return { jobs: publicJobs };
 }
 
 function handleJobDistGetPublic_(body) {
@@ -576,6 +628,23 @@ function cleanJobDistDate_(val) {
     return '';
   }
   return str;
+}
+
+function getTodayIsoDateInIst_() {
+  if (
+    typeof Utilities !== 'undefined' &&
+    Utilities &&
+    typeof Utilities.formatDate === 'function'
+  ) {
+    return Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+function isJobDistExpired_(validThrough) {
+  var cleaned = cleanJobDistDate_(validThrough);
+  if (!cleaned) return false;
+  return cleaned < getTodayIsoDateInIst_();
 }
 
 function normalizeJobDistHttpUrl_(val) {

@@ -90,6 +90,7 @@ Set the new environment variable (separate from `VITE_APPS_SCRIPT_URL`):
 | Action | Method | Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `health` | `GET` | Public | Returns service health JSON |
+| `job.listPublic` | `GET` / `POST` | Public | Returns minimal SEO metadata (`slug`, `publishedAt`, `updatedAt`, `validThrough`) for active, non-expired `Published` jobs only |
 | `job.getPublic` | `GET` / `POST` | Public | Returns a single `Published` job by `slug` or `jobId` (`updatedBy` stripped; Draft/Unpublished return `NOT_FOUND`) |
 | `job.apply` | `POST` | Public | Submits a direct job application (PDF/DOC/DOCX resume ≤ 5 MB) into `Job_Applications` and the dedicated Drive folder; enforces idempotency via `clientRequestId` |
 | `job.list` | `POST` | Admin | Lists all Draft, Published, and Unpublished listings along with per-job `applicationCounts` |
