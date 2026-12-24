@@ -1,27 +1,16 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "credence-ta360",
-  "compatibility_date": "2025-04-01",
+  "compatibility_date": "2025-10-01",
   "main": "./src/worker.ts",
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": [
-      "/sitemap.xml",
-      "/robots.txt",
-      "/__ta360_worker_env.json",
-      "/",
-      "/login",
-      "/unauthorized",
-      "/register",
-      "/register/*",
-      "/admin",
-      "/admin/*",
-      "/recruiter",
-      "/recruiter/*",
-      "/jobs/*",
-      "/api/*"
+      "/*",
+      "!/assets/*",
+      "!/src/assets/*"
     ]
   }
 }

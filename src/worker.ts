@@ -45,7 +45,8 @@ async function resolveJobDistributionEndpoint(
   try {
     const configUrl = new URL(WORKER_BUILD_CONFIG_PATH, requestUrl).toString();
     const assetResponse = await env.ASSETS.fetch(new Request(configUrl, { method: 'GET' }));
-    if (assetResponse.ok) {
+    const contentType = (assetResponse.headers.get('content-type') || '').toLowerCase();
+    if (assetResponse.ok && contentType.includes('application/json')) {
       const parsed = (await assetResponse.json()) as BuildConfigPayload;
       const buildTimeUrl = normalizeEndpointUrl(parsed?.jobDistributionApiUrl);
       if (buildTimeUrl) {
@@ -69,6 +70,9 @@ async function fetchPublicJobsForSitemap(
   let endpointUrl: URL;
   try {
     endpointUrl = new URL(endpoint);
+    if (endpointUrl.protocol !== 'https:' && endpointUrl.protocol !== 'http:') {
+      return { ok: false, jobs: [] };
+    }
     endpointUrl.searchParams.set('action', 'job.listPublic');
   } catch {
     return { ok: false, jobs: [] };
@@ -86,7 +90,8 @@ async function fetchPublicJobsForSitemap(
     if (!response.ok) {
       return { ok: false, jobs: [] };
     }
-    const parsed = (await response.json()) as PublicJobsFeedPayload;
+    const rawBody = await response.text();
+    const parsed = JSON.parse(rawBody) as PublicJobsFeedPayload;
     if (parsed?.success !== true || !Array.isArray(parsed?.data?.jobs)) {
       return { ok: false, jobs: [] };
     }
@@ -102,34 +107,51 @@ export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
+    const normalizedPath = pathname.toLowerCase().replace(/\/+$/, '') || '/';
 
-    if (pathname === WORKER_BUILD_CONFIG_PATH) {
+    if (normalizedPath === WORKER_BUILD_CONFIG_PATH.toLowerCase()) {
       return new Response('Not Found', {
         status: 404,
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
           'X-Robots-Tag': 'noindex, nofollow',
         },
       });
     }
 
-    if (
-      (request.method === 'GET' || request.method === 'HEAD') &&
-      pathname === '/robots.txt'
-    ) {
+    if (normalizedPath === '/robots.txt') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response('Method Not Allowed', {
+          status: 405,
+          headers: {
+            Allow: 'GET, HEAD',
+            'Content-Type': 'text/plain; charset=utf-8',
+            'X-Robots-Tag': 'noindex, nofollow',
+          },
+        });
+      }
       return new Response(request.method === 'HEAD' ? null : ROBOTS_TXT_CONTENT, {
         status: 200,
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'public, max-age=3600',
         },
       });
     }
 
-    if (
-      (request.method === 'GET' || request.method === 'HEAD') &&
-      pathname === '/sitemap.xml'
-    ) {
+    if (normalizedPath === '/sitemap.xml') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response('Method Not Allowed', {
+          status: 405,
+          headers: {
+            Allow: 'GET, HEAD',
+            'Content-Type': 'text/plain; charset=utf-8',
+            'X-Robots-Tag': 'noindex, nofollow',
+          },
+        });
+      }
       try {
         const endpoint = await resolveJobDistributionEndpoint(env, request.url);
         const result = await fetchPublicJobsForSitemap(endpoint);
@@ -138,6 +160,7 @@ export default {
           status: 200,
           headers: {
             'Content-Type': 'application/xml; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff',
             'Cache-Control': result.ok
               ? 'public, max-age=300, s-maxage=300'
               : 'no-store',
@@ -149,6 +172,7 @@ export default {
           status: 200,
           headers: {
             'Content-Type': 'application/xml; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff',
             'Cache-Control': 'no-store',
           },
         });
