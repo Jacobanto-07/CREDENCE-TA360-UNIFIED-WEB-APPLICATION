@@ -112,6 +112,13 @@ function dispatchTrackerAction_(body) {
     }
   }
 
+  if (typeof dispatchOffersOnboardingAction_ === 'function') {
+    var offersOnboardingResponse = dispatchOffersOnboardingAction_(action, body);
+    if (offersOnboardingResponse !== null) {
+      return offersOnboardingResponse;
+    }
+  }
+
   try {
     if (action === 'tracker.authRequestOtp') {
       return trackerJsonResponse_({
@@ -239,6 +246,9 @@ function setupTrackerSheets() {
   ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.SUBMISSIONS, TRACKER_HEADERS.SUBMISSIONS);
   if (typeof setupProfileSubmissionSheets_ === 'function') {
     setupProfileSubmissionSheets_(ss);
+  }
+  if (typeof setupOffersOnboardingSheets_ === 'function') {
+    setupOffersOnboardingSheets_(ss);
   }
   ensureDefaultAdminSeed_(ss);
   getAuthHmacSecret_();

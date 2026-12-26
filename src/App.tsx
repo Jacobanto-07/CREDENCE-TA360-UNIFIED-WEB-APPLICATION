@@ -19,6 +19,7 @@ import { PublicRegistrationPage } from './pages/PublicRegistrationPage';
 import { RecruiterDashboardPage } from './pages/recruiter/RecruiterDashboardPage';
 import { RecruiterRequirementsPage } from './pages/recruiter/RecruiterRequirementsPage';
 import { RecruiterTargetsPage } from './pages/recruiter/RecruiterTargetsPage';
+import { OffersOnboardingPage } from './pages/shared/OffersOnboardingPage';
 import { ProfileSubmissionsPage } from './pages/shared/ProfileSubmissionsPage';
 import { ReportsPage } from './pages/shared/ReportsPage';
 import { RequirementDetailsPage } from './pages/shared/RequirementDetailsPage';
@@ -74,6 +75,7 @@ export default function App() {
                 <Route path="targets" element={<AdminTargetsPage />} />
                 <Route path="monthly-targets" element={<AdminMonthlyTargetsPage />} />
                 <Route path="reports" element={<ReportsPage />} />
+                <Route path="offers-onboarding" element={<OffersOnboardingPage mode="admin" />} />
               </Route>
             </Route>
 
@@ -86,6 +88,7 @@ export default function App() {
                 <Route path="profiles" element={<ProfileSubmissionsPage mode="recruiter" />} />
                 <Route path="targets" element={<RecruiterTargetsPage />} />
                 <Route path="reports" element={<ReportsPage scopedToSelf />} />
+                <Route path="offers-onboarding" element={<OffersOnboardingPage mode="recruiter" />} />
               </Route>
             </Route>
 

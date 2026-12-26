@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  FileSignature,
   Globe,
   LayoutDashboard,
   LogOut,
@@ -32,6 +33,7 @@ const ADMIN_ICONS: Record<string, typeof LayoutDashboard> = {
   targets: Target,
   'monthly-targets': CalendarRange,
   reports: BarChart3,
+  'offers-onboarding': FileSignature,
 };
 
 async function copyTextToClipboard(text: string): Promise<boolean> {

@@ -13,6 +13,7 @@ export const ADMIN_NAV_ITEMS: PortalNavItem[] = [
   { id: 'monthly-targets', label: 'Monthly Targets', path: '/admin/monthly-targets' },
   { id: 'reports', label: 'Performance Reports', path: '/admin/reports' },
   { id: 'job-distribution', label: 'Job Distribution', path: '/admin/job-distribution' },
+  { id: 'offers-onboarding', label: 'Offers & Onboarding', path: '/admin/offers-onboarding' },
 ];
 
 export const RECRUITER_NAV_ITEMS: PortalNavItem[] = [
