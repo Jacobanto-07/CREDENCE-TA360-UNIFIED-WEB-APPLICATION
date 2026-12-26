@@ -35,7 +35,7 @@ export function WorkflowStepper({ currentStage, compact = false }: WorkflowStepp
   }
 
   return (
-    <ol className="flex items-center overflow-x-auto gap-1 pb-1" aria-label="Offer and onboarding progress">
+    <ol className="flex flex-wrap items-center gap-x-1 gap-y-1.5" aria-label="Offer and onboarding progress">
       {WORKFLOW_STAGES.map((stage, idx) => {
         const isCompleted = idx < activeIdx || (currentStage === 'joined' && idx === activeIdx);
         const isCurrent = idx === activeIdx && currentStage !== 'joined';

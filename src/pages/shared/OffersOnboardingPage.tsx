@@ -617,13 +617,13 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
         <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2">
           Hiring to Joining Workflow
         </p>
-        <div className="flex items-center overflow-x-auto gap-2 pb-1 text-xs text-slate-700">
+        <div className="flex flex-wrap items-center gap-x-1 gap-y-2 text-[11px] text-slate-700">
           {WORKFLOW_STAGES.map((stage, idx) => (
-            <div key={stage.key} className="flex items-center gap-2 shrink-0">
+            <div key={stage.key} className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => setStageFilter((prev) => (prev === stage.key ? 'all' : stage.key))}
-                className={`px-2.5 py-1 rounded-md border font-medium whitespace-nowrap transition-colors ${
+                className={`px-2 py-1 rounded-md border font-medium leading-tight whitespace-nowrap transition-colors ${
                   stageFilter === stage.key
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -632,7 +632,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
                 {idx + 1}. {stage.label}
               </button>
               {idx < WORKFLOW_STAGES.length - 1 && (
-                <span className="text-slate-300 select-none" aria-hidden="true">
+                <span className="text-slate-300 select-none text-[10px] leading-none" aria-hidden="true">
                   →
                 </span>
               )}
