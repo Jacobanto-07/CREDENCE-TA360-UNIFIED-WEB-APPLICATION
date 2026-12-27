@@ -3,6 +3,22 @@ import type { ResumeAttachment } from '../types/registration';
 
 const EXTENSION_MIME_MAP: Record<string, string> = {
   '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+};
+
+export const PROFILE_RESUME_RULES = {
+  maxSizeBytes: 1 * 1024 * 1024, // 1 MB (matches Apps Script storage limit)
+  maxSizeLabel: '1 MB',
+  allowedExtensions: ['.pdf', '.doc', '.docx'] as const,
+  allowedMimeTypes: [
+    'application/pdf',
+    'application/msword',
+    'application/x-msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ] as const,
+  acceptAttribute:
+    '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
 
 export function getFileExtension(fileName: string): string {
@@ -48,6 +64,35 @@ export function validateResumeFile(file: File): string | null {
   return null;
 }
 
+export function validateProfileResumeFile(file: File): string | null {
+  const ext = getFileExtension(file.name);
+  const allowedExtensions: readonly string[] = PROFILE_RESUME_RULES.allowedExtensions;
+  const allowedMimes: readonly string[] = PROFILE_RESUME_RULES.allowedMimeTypes;
+
+  if (!allowedExtensions.includes(ext)) {
+    return 'Unsupported file format. Please upload a PDF, DOC, or DOCX resume.';
+  }
+
+  const normalizedType = file.type.toLowerCase();
+  if (
+    normalizedType &&
+    normalizedType !== 'application/octet-stream' &&
+    !allowedMimes.includes(normalizedType)
+  ) {
+    return 'Invalid file type. Only PDF, DOC, or DOCX resumes are accepted.';
+  }
+
+  if (file.size === 0) {
+    return 'The selected file is empty. Please choose a valid resume document.';
+  }
+
+  if (file.size > PROFILE_RESUME_RULES.maxSizeBytes) {
+    return `Resume exceeds the ${PROFILE_RESUME_RULES.maxSizeLabel} limit (${formatFileSize(file.size)} selected).`;
+  }
+
+  return null;
+}
+
 export function readResumeAsAttachment(file: File): Promise<ResumeAttachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -69,7 +114,9 @@ export function readResumeAsAttachment(file: File): Promise<ResumeAttachment> {
 
       const ext = getFileExtension(file.name);
       const normalizedMime =
-        file.type && file.type !== 'application/octet-stream'
+        file.type &&
+        file.type !== 'application/octet-stream' &&
+        file.type.toLowerCase() !== 'application/x-msword'
           ? file.type
           : EXTENSION_MIME_MAP[ext] ?? 'application/octet-stream';
 

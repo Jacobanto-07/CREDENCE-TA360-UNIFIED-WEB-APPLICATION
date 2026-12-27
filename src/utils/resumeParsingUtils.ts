@@ -202,3 +202,69 @@ export function mergeParsedFieldsIntoForm(
 
   return { nextValues, populatedFields };
 }
+
+export const PROFILE_AUTOFILL_FIELDS = [
+  'candidateName',
+  'mobile',
+  'email',
+  'totalExperience',
+  'currentCompany',
+  'location',
+] as const;
+
+export type ProfileAutofillField = (typeof PROFILE_AUTOFILL_FIELDS)[number];
+
+export interface ProfileFormAutofillState {
+  candidateName: string;
+  mobile: string;
+  email: string;
+  totalExperience: string;
+  currentCompany: string;
+  location: string;
+  currentCtc: string;
+  expectedCtc: string;
+  noticePeriod: string;
+}
+
+/**
+ * Merges sanitized parsed resume details into Profile Submission form fields.
+ * Strictly preserves manual-only fields (`currentCtc`, `expectedCtc`, `noticePeriod`).
+ */
+export function mergeParsedResumeIntoProfileForm(
+  currentValues: ProfileFormAutofillState,
+  rawParsed: Partial<ParsedResumeResult> | null | undefined
+): {
+  nextValues: ProfileFormAutofillState;
+  populatedFields: ProfileAutofillField[];
+} {
+  const fields = sanitizeParsedResumeFields(rawParsed?.fields);
+  const summary = sanitizeParsedResumeSummary(rawParsed?.summary);
+
+  const extractedMap: Partial<Record<ProfileAutofillField, string>> = {
+    candidateName: fields.fullName,
+    mobile: fields.phone,
+    email: fields.email,
+    totalExperience: fields.totalExperience,
+    currentCompany: fields.currentCompany,
+    location: summary.location,
+  };
+
+  const nextValues: ProfileFormAutofillState = { ...currentValues };
+  const populatedFields: ProfileAutofillField[] = [];
+
+  for (const field of PROFILE_AUTOFILL_FIELDS) {
+    const val = extractedMap[field];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      nextValues[field] = val.trim();
+      populatedFields.push(field);
+    }
+  }
+
+  // Hard guard: never overwrite or auto-fill manual-only fields
+  for (const manualField of MANUAL_ONLY_REGISTRATION_FIELDS) {
+    nextValues[manualField] = currentValues[manualField] ?? '';
+  }
+
+  return { nextValues, populatedFields };
+}
+

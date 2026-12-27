@@ -886,13 +886,24 @@ function assertNoDuplicateProfile_(existingProfiles, requirementId, email, mobil
 
 function saveProfileResumeToDrive_(resumeObj, candidateName, requirementId) {
   var rawName = String(resumeObj.fileName || 'resume.pdf').trim();
-  if (!/\.pdf$/i.test(rawName)) {
-    throw trackerError_('VALIDATION_ERROR', 'Only PDF resumes (.pdf) are accepted.');
+  var lowerName = rawName.toLowerCase();
+  var isPdf = /\.pdf$/i.test(lowerName);
+  var isDocx = /\.docx$/i.test(lowerName);
+  var isDoc = /\.doc$/i.test(lowerName) && !isDocx;
+
+  if (!isPdf && !isDocx && !isDoc) {
+    throw trackerError_('VALIDATION_ERROR', 'Only PDF, DOC, or DOCX resumes are accepted.');
   }
 
-  var mimeType = String(resumeObj.mimeType || 'application/pdf').trim().toLowerCase();
-  if (mimeType && mimeType !== 'application/octet-stream' && mimeType !== 'application/pdf') {
-    throw trackerError_('VALIDATION_ERROR', 'Invalid resume MIME type. Only PDF documents are accepted.');
+  var mimeType = String(resumeObj.mimeType || '').trim().toLowerCase();
+  var allowedMimes = [
+    'application/pdf',
+    'application/msword',
+    'application/x-msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ];
+  if (mimeType && mimeType !== 'application/octet-stream' && allowedMimes.indexOf(mimeType) === -1) {
+    throw trackerError_('VALIDATION_ERROR', 'Invalid resume MIME type. Only PDF, DOC, or DOCX documents are accepted.');
   }
 
   var base64 = String(resumeObj.base64Content || '').trim();
@@ -908,16 +919,52 @@ function saveProfileResumeToDrive_(resumeObj, candidateName, requirementId) {
     throw trackerError_('VALIDATION_ERROR', 'Resume file exceeds the 1 MB limit.');
   }
 
-  // Verify PDF magic header (%PDF-)
-  if (
-    decodedBytes.length < 5 ||
-    decodedBytes[0] !== 37 || // %
-    decodedBytes[1] !== 80 || // P
-    decodedBytes[2] !== 68 || // D
-    decodedBytes[3] !== 70 || // F
-    decodedBytes[4] !== 45    // -
-  ) {
-    throw trackerError_('VALIDATION_ERROR', 'Uploaded file is not a valid PDF document.');
+  var targetMime = 'application/pdf';
+  if (isPdf) {
+    // Verify PDF magic header (%PDF-)
+    if (
+      decodedBytes.length < 5 ||
+      (decodedBytes[0] & 0xff) !== 37 || // %
+      (decodedBytes[1] & 0xff) !== 80 || // P
+      (decodedBytes[2] & 0xff) !== 68 || // D
+      (decodedBytes[3] & 0xff) !== 70 || // F
+      (decodedBytes[4] & 0xff) !== 45    // -
+    ) {
+      throw trackerError_('VALIDATION_ERROR', 'Uploaded file is not a valid PDF document.');
+    }
+    targetMime = 'application/pdf';
+  } else if (isDocx) {
+    // Verify ZIP/DOCX magic header (PK\x03\x04)
+    if (
+      decodedBytes.length < 4 ||
+      (decodedBytes[0] & 0xff) !== 80 || // P
+      (decodedBytes[1] & 0xff) !== 75 || // K
+      (decodedBytes[2] & 0xff) !== 3 ||
+      (decodedBytes[3] & 0xff) !== 4
+    ) {
+      throw trackerError_('VALIDATION_ERROR', 'Uploaded file is not a valid DOCX document.');
+    }
+    targetMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  } else {
+    // Verify legacy DOC (OLE2 D0 CF 11 E0), RTF ({\rtf), or XML/HTML Word export
+    var isOle2 =
+      decodedBytes.length >= 4 &&
+      (decodedBytes[0] & 0xff) === 0xd0 &&
+      (decodedBytes[1] & 0xff) === 0xcf &&
+      (decodedBytes[2] & 0xff) === 0x11 &&
+      (decodedBytes[3] & 0xff) === 0xe0;
+    var isRtf =
+      decodedBytes.length >= 5 &&
+      (decodedBytes[0] & 0xff) === 123 && // {
+      (decodedBytes[1] & 0xff) === 92 &&  // \
+      (decodedBytes[2] & 0xff) === 114 && // r
+      (decodedBytes[3] & 0xff) === 116 && // t
+      (decodedBytes[4] & 0xff) === 102;   // f
+    var isLt = decodedBytes.length >= 4 && (decodedBytes[0] & 0xff) === 60; // <
+    if (!isOle2 && !isRtf && !isLt) {
+      throw trackerError_('VALIDATION_ERROR', 'Uploaded file is not a valid DOC document.');
+    }
+    targetMime = 'application/msword';
   }
 
   var safeFileName = (
@@ -929,7 +976,7 @@ function saveProfileResumeToDrive_(resumeObj, candidateName, requirementId) {
   );
 
   var folder = getOrCreateProfileResumesFolder_();
-  var blob = Utilities.newBlob(decodedBytes, 'application/pdf', safeFileName);
+  var blob = Utilities.newBlob(decodedBytes, targetMime, safeFileName);
   var file = folder.createFile(blob);
 
   return {

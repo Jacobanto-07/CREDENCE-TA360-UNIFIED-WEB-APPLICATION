@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
   MANUAL_ONLY_REGISTRATION_FIELDS,
   mergeParsedFieldsIntoForm,
+  mergeParsedResumeIntoProfileForm,
   sanitizeParsedResumeFields,
   sanitizeParsedResumeSummary,
 } from '../src/utils/resumeParsingUtils.ts';
@@ -231,5 +232,87 @@ test('Auto resume parsing supports PDFs up to 1 MB without 256kb limit errors an
   assert.match(registrationPage, /ALLOWED_AUTOFILL_FIELDS\.filter/);
   assert.doesNotMatch(registrationPage, /populatedList = merged\.populatedFields/);
 });
+
+test('mergeParsedResumeIntoProfileForm populates Profile Submission fields and never overwrites CTC or Notice Period', () => {
+  const existing = {
+    candidateName: '',
+    mobile: '',
+    email: '',
+    totalExperience: '',
+    currentCompany: '',
+    location: '',
+    currentCtc: '12 LPA',
+    expectedCtc: '',
+    noticePeriod: '30 Days',
+  };
+
+  const { nextValues, populatedFields } = mergeParsedResumeIntoProfileForm(existing, {
+    fields: {
+      fullName: 'Neha Verma',
+      phone: '+91 98111 22334',
+      email: 'neha.verma@example.com',
+      totalExperience: '5.5',
+      currentDesignation: 'Backend Developer',
+      currentCompany: 'Wipro',
+    },
+    summary: {
+      location: 'Bengaluru',
+      education: 'B.E. CS',
+      skills: ['Java', 'Spring Boot'],
+      previousCompanies: ['TCS'],
+    },
+  });
+
+  assert.deepEqual(populatedFields, [
+    'candidateName',
+    'mobile',
+    'email',
+    'totalExperience',
+    'currentCompany',
+    'location',
+  ]);
+  assert.equal(nextValues.candidateName, 'Neha Verma');
+  assert.equal(nextValues.mobile, '+91 98111 22334');
+  assert.equal(nextValues.email, 'neha.verma@example.com');
+  assert.equal(nextValues.totalExperience, '5.5');
+  assert.equal(nextValues.currentCompany, 'Wipro');
+  assert.equal(nextValues.location, 'Bengaluru');
+  assert.equal(nextValues.currentCtc, '12 LPA');
+  assert.equal(nextValues.expectedCtc, '');
+  assert.equal(nextValues.noticePeriod, '30 Days');
+});
+
+test('ProfileFormModal parses PDF/DOC/DOCX resumes automatically while keeping fields editable and CTC/Notice manual', () => {
+  const modalSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/profiles/ProfileFormModal.tsx'),
+    'utf8'
+  );
+  const gsSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'docs/Code.profileSubmissions.gs'),
+    'utf8'
+  );
+
+  assert.match(modalSource, /PROFILE_RESUME_RULES/);
+  assert.match(modalSource, /validateProfileResumeFile/);
+  assert.match(modalSource, /parseResumeForRegistration/);
+  assert.match(modalSource, /mergeParsedResumeIntoProfileForm/);
+  assert.match(modalSource, /Manual entry/);
+  assert.match(modalSource, /prevOpenKeyRef/);
+  assert.match(modalSource, /editedDuringParseRef/);
+  assert.match(modalSource, /handleResumeDrop/);
+
+  assert.match(gsSource, /Only PDF, DOC, or DOCX resumes are accepted\./);
+  assert.match(gsSource, /application\/msword/);
+  assert.match(gsSource, /application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/);
+
+  const serverSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'server.ts'),
+    'utf8'
+  );
+  assert.match(serverSource, /utf16le/);
+  assert.match(serverSource, /\{\\\\rtf/);
+});
+
+
 
 

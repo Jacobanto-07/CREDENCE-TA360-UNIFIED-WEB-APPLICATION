@@ -1,8 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { AlertCircle, FileUp, Loader2, X } from 'lucide-react';
-import { RESUME_RULES } from '../../config/registrationSchema';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  FileUp,
+  Loader2,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
+import { parseResumeForRegistration } from '../../services/resumeParsingApi';
 import type { ResumeAttachment } from '../../types/registration';
 import type {
   CreateProfileSubmissionInput,
@@ -10,11 +18,16 @@ import type {
   UpdateProfileSubmissionInput,
 } from '../../types/profileSubmission';
 import {
+  PROFILE_RESUME_RULES,
   formatFileSize,
   readResumeAsAttachment,
-  validateResumeFile,
+  validateProfileResumeFile,
 } from '../../utils/fileValidation';
 import { NOTICE_PERIOD_OPTIONS } from '../../utils/profileSubmissionUtils';
+import {
+  mergeParsedResumeIntoProfileForm,
+  type ProfileAutofillField,
+} from '../../utils/resumeParsingUtils';
 import { getActiveRecruiters } from '../../utils/trackerCalculations';
 
 interface ProfileFormModalProps {
@@ -38,6 +51,9 @@ export function ProfileFormModal({
   const isAdmin = hasRole(['Admin']);
   const { state } = useTracker();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const parseAbortRef = useRef<AbortController | null>(null);
+  const prevOpenKeyRef = useRef<string | null>(null);
+  const editedDuringParseRef = useRef<Set<ProfileAutofillField>>(new Set());
 
   const selectableRequirements = useMemo(() => {
     if (isAdmin) {
@@ -68,14 +84,65 @@ export function ProfileFormModal({
   const [remarks, setRemarks] = useState('');
   const [resume, setResume] = useState<ResumeAttachment | null>(null);
   const [resumeError, setResumeError] = useState<string | null>(null);
+  const [parseState, setParseState] = useState<{
+    status: 'idle' | 'parsing' | 'success' | 'error';
+    message: string | null;
+  }>({ status: 'idle', message: null });
+  const [autoFilledFields, setAutoFilledFields] = useState<
+    Partial<Record<ProfileAutofillField, boolean>>
+  >({});
+  const [isDraggingResume, setIsDraggingResume] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const latestValuesRef = useRef({
+    candidateName,
+    mobile,
+    email,
+    totalExperience,
+    currentCompany,
+    location,
+    currentCtc,
+    expectedCtc,
+    noticePeriod,
+  });
+  latestValuesRef.current = {
+    candidateName,
+    mobile,
+    email,
+    totalExperience,
+    currentCompany,
+    location,
+    currentCtc,
+    expectedCtc,
+    noticePeriod,
+  };
+
   useEffect(() => {
-    if (!isOpen) return;
+    return () => {
+      parseAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      parseAbortRef.current?.abort();
+      prevOpenKeyRef.current = null;
+      return;
+    }
+    const openKey = editingProfile ? `edit:${editingProfile.submissionId}` : `new:${defaultRequirementId ?? ''}`;
+    if (prevOpenKeyRef.current === openKey) {
+      return;
+    }
+    prevOpenKeyRef.current = openKey;
+    editedDuringParseRef.current.clear();
+    parseAbortRef.current?.abort();
     setFormError(null);
     setResumeError(null);
     setResume(null);
+    setIsDraggingResume(false);
+    setParseState({ status: 'idle', message: null });
+    setAutoFilledFields({});
     if (fileInputRef.current) fileInputRef.current.value = '';
 
     if (editingProfile) {
@@ -124,27 +191,131 @@ export function ProfileFormModal({
 
   if (!isOpen) return null;
 
-  async function handleFileChange(file: File | null) {
+  function clearAutoFilledFlag(field: ProfileAutofillField) {
+    editedDuringParseRef.current.add(field);
+    setAutoFilledFields((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  }
+
+  function handleResumeDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setIsDraggingResume(false);
+    if (submitting) return;
+    const file = e.dataTransfer.files?.[0] ?? null;
+    void handleFileChange(file);
+  }
+
+  function handleRemoveResume() {
+    parseAbortRef.current?.abort();
+    editedDuringParseRef.current.clear();
+    setResume(null);
     setResumeError(null);
+    setParseState({ status: 'idle', message: null });
+    setAutoFilledFields({});
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  }
+
+  async function handleFileChange(file: File | null) {
+    parseAbortRef.current?.abort();
+    setResumeError(null);
+    setAutoFilledFields({});
+
     if (!file) {
       setResume(null);
+      setParseState({ status: 'idle', message: null });
       return;
     }
-    const validationError = validateResumeFile(file);
+
+    const validationError = validateProfileResumeFile(file);
     if (validationError) {
       setResume(null);
       setResumeError(validationError);
+      setParseState({ status: 'idle', message: null });
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
+
+    let attachment: ResumeAttachment;
     try {
-      const attachment = await readResumeAsAttachment(file);
-      setResume(attachment);
+      attachment = await readResumeAsAttachment(file);
     } catch (err) {
       setResume(null);
       setResumeError(
         err instanceof Error ? err.message : 'Unable to read resume file.'
       );
+      setParseState({ status: 'idle', message: null });
+      return;
+    }
+
+    const controller = new AbortController();
+    parseAbortRef.current = controller;
+    editedDuringParseRef.current.clear();
+
+    setResume(attachment);
+    setParseState({
+      status: 'parsing',
+      message: 'Extracting candidate details from resume...',
+    });
+
+    try {
+      const parsed = await parseResumeForRegistration(attachment, controller.signal);
+      if (controller.signal.aborted) return;
+
+      const merged = mergeParsedResumeIntoProfileForm(latestValuesRef.current, parsed);
+      const editedDuringParse = editedDuringParseRef.current;
+      const appliedFields = merged.populatedFields.filter(
+        (key) => !editedDuringParse.has(key)
+      );
+
+      if (merged.populatedFields.length > 0) {
+        if (appliedFields.includes('candidateName')) setCandidateName(merged.nextValues.candidateName);
+        if (appliedFields.includes('mobile')) setMobile(merged.nextValues.mobile);
+        if (appliedFields.includes('email')) setEmail(merged.nextValues.email);
+        if (appliedFields.includes('totalExperience')) setTotalExperience(merged.nextValues.totalExperience);
+        if (appliedFields.includes('currentCompany')) setCurrentCompany(merged.nextValues.currentCompany);
+        if (appliedFields.includes('location')) setLocation(merged.nextValues.location);
+
+        const nextFlags: Partial<Record<ProfileAutofillField, boolean>> = {};
+        for (const key of appliedFields) {
+          nextFlags[key] = true;
+        }
+        setAutoFilledFields(nextFlags);
+        setParseState({
+          status: 'success',
+          message:
+            appliedFields.length > 0
+              ? `Auto-filled ${appliedFields.length} ${
+                  appliedFields.length === 1 ? 'field' : 'fields'
+                } from the resume. Review and edit any details before saving. Current CTC, Expected CTC, and Notice Period remain manual.`
+              : 'Resume details were extracted, and your manual edits were preserved. Current CTC, Expected CTC, and Notice Period remain manual.',
+        });
+      } else {
+        setParseState({
+          status: 'error',
+          message:
+            'No matching candidate fields could be extracted from this resume. Please enter the details manually.',
+        });
+      }
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
+      setParseState({
+        status: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Unable to auto-fill from this resume. Please enter details manually.',
+      });
     }
   }
 
@@ -170,7 +341,12 @@ export function ProfileFormModal({
       return;
     }
     const expNum = Number(totalExperience);
-    if (totalExperience.trim() === '' || !Number.isFinite(expNum) || expNum < 0 || expNum > 50) {
+    if (
+      totalExperience.trim() === '' ||
+      !Number.isFinite(expNum) ||
+      expNum < 0 ||
+      expNum > 50
+    ) {
       setFormError('Enter valid total experience between 0 and 50 years.');
       return;
     }
@@ -325,68 +501,212 @@ export function ProfileFormModal({
             </div>
           )}
 
+          {/* Resume Upload + Automatic Resume Parsing */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!submitting) setIsDraggingResume(true);
+            }}
+            onDragLeave={() => setIsDraggingResume(false)}
+            onDrop={handleResumeDrop}
+            className={`rounded-xl border p-4 space-y-2.5 transition-colors ${
+              isDraggingResume
+                ? 'border-blue-600 bg-blue-50/60'
+                : 'border-slate-200 bg-slate-50/70'
+            }`}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <label
+                htmlFor="profile-resume"
+                className="block text-xs font-medium text-slate-800"
+              >
+                Resume Upload &amp; Auto-Fill (Optional, PDF / DOC / DOCX up to{' '}
+                {PROFILE_RESUME_RULES.maxSizeLabel})
+              </label>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Upload a candidate resume to extract details automatically. Current CTC, Expected CTC, and Notice Period must always be entered manually.
+            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-2 cursor-pointer">
+                <FileUp className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                <span>{resume ? 'Replace Resume' : 'Choose Resume (PDF / DOC / DOCX)'}</span>
+                <input
+                  ref={fileInputRef}
+                  id="profile-resume"
+                  type="file"
+                  accept={PROFILE_RESUME_RULES.acceptAttribute}
+                  disabled={submitting}
+                  className="sr-only"
+                  onChange={(e) => void handleFileChange(e.target.files?.[0] ?? null)}
+                />
+              </label>
+              {resume ? (
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-xs text-emerald-700 truncate max-w-[240px]">
+                    {resume.fileName} ({formatFileSize(resume.sizeBytes)})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleRemoveResume}
+                    disabled={submitting}
+                    aria-label="Remove uploaded resume"
+                    className="min-h-[32px] px-2 py-1 rounded-md border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Remove</span>
+                  </button>
+                </div>
+              ) : editingProfile?.resumeFileName ? (
+                <span className="text-xs text-slate-500 truncate">
+                  Current file: {editingProfile.resumeFileName}
+                </span>
+              ) : (
+                <span className="text-xs text-slate-400">No file selected</span>
+              )}
+            </div>
+
+            {resumeError && (
+              <p role="alert" className="text-xs text-red-700 flex items-center gap-1.5">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{resumeError}</span>
+              </p>
+            )}
+
+            {parseState.status === 'parsing' && (
+              <div
+                role="status"
+                className="rounded-lg border border-blue-200 bg-blue-50/80 px-3 py-2 text-xs text-blue-900 flex items-center gap-2"
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-700 shrink-0" aria-hidden="true" />
+                <span>{parseState.message}</span>
+              </div>
+            )}
+
+            {parseState.status === 'success' && parseState.message && (
+              <div
+                role="status"
+                className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-900 flex items-start gap-2"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{parseState.message}</span>
+              </div>
+            )}
+
+            {parseState.status === 'error' && parseState.message && (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-950 flex items-start gap-2"
+              >
+                <AlertCircle className="h-3.5 w-3.5 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{parseState.message}</span>
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label
-                htmlFor="profile-name"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Candidate Name <span className="text-red-600">*</span>
-              </label>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="profile-name"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Candidate Name <span className="text-red-600">*</span>
+                </label>
+                {autoFilledFields.candidateName && (
+                  <span className="text-[11px] font-medium text-blue-700 inline-flex items-center gap-1 shrink-0">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>Auto-filled</span>
+                  </span>
+                )}
+              </div>
               <input
                 id="profile-name"
                 type="text"
                 required
                 value={candidateName}
-                onChange={(e) => setCandidateName(e.target.value)}
+                onChange={(e) => {
+                  setCandidateName(e.target.value);
+                  clearAutoFilledFlag('candidateName');
+                }}
                 placeholder="e.g. Priya Sharma"
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
               />
             </div>
 
             <div>
-              <label
-                htmlFor="profile-mobile"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Mobile Number <span className="text-red-600">*</span>
-              </label>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="profile-mobile"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Mobile Number <span className="text-red-600">*</span>
+                </label>
+                {autoFilledFields.mobile && (
+                  <span className="text-[11px] font-medium text-blue-700 inline-flex items-center gap-1 shrink-0">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>Auto-filled</span>
+                  </span>
+                )}
+              </div>
               <input
                 id="profile-mobile"
                 type="tel"
                 required
                 value={mobile}
-                onChange={(e) => setMobile(e.target.value)}
+                onChange={(e) => {
+                  setMobile(e.target.value);
+                  clearAutoFilledFlag('mobile');
+                }}
                 placeholder="+91 98765 43210"
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
               />
             </div>
 
             <div>
-              <label
-                htmlFor="profile-email"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Email Address <span className="text-red-600">*</span>
-              </label>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="profile-email"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Email Address <span className="text-red-600">*</span>
+                </label>
+                {autoFilledFields.email && (
+                  <span className="text-[11px] font-medium text-blue-700 inline-flex items-center gap-1 shrink-0">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>Auto-filled</span>
+                  </span>
+                )}
+              </div>
               <input
                 id="profile-email"
                 type="email"
                 required
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  clearAutoFilledFlag('email');
+                }}
                 placeholder="candidate@example.com"
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
               />
             </div>
 
             <div>
-              <label
-                htmlFor="profile-exp"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Total Experience (Years) <span className="text-red-600">*</span>
-              </label>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="profile-exp"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Total Experience (Years) <span className="text-red-600">*</span>
+                </label>
+                {autoFilledFields.totalExperience && (
+                  <span className="text-[11px] font-medium text-blue-700 inline-flex items-center gap-1 shrink-0">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>Auto-filled</span>
+                  </span>
+                )}
+              </div>
               <input
                 id="profile-exp"
                 type="number"
@@ -395,37 +715,56 @@ export function ProfileFormModal({
                 max={50}
                 required
                 value={totalExperience}
-                onChange={(e) => setTotalExperience(e.target.value)}
+                onChange={(e) => {
+                  setTotalExperience(e.target.value);
+                  clearAutoFilledFlag('totalExperience');
+                }}
                 placeholder="e.g. 4.5"
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
               />
             </div>
 
             <div>
-              <label
-                htmlFor="profile-company"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Current Company <span className="text-red-600">*</span>
-              </label>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="profile-company"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Current Company <span className="text-red-600">*</span>
+                </label>
+                {autoFilledFields.currentCompany && (
+                  <span className="text-[11px] font-medium text-blue-700 inline-flex items-center gap-1 shrink-0">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>Auto-filled</span>
+                  </span>
+                )}
+              </div>
               <input
                 id="profile-company"
                 type="text"
                 required
                 value={currentCompany}
-                onChange={(e) => setCurrentCompany(e.target.value)}
+                onChange={(e) => {
+                  setCurrentCompany(e.target.value);
+                  clearAutoFilledFlag('currentCompany');
+                }}
                 placeholder="e.g. Acme Technologies"
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
               />
             </div>
 
             <div>
-              <label
-                htmlFor="profile-notice"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Notice Period <span className="text-red-600">*</span>
-              </label>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="profile-notice"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Notice Period <span className="text-red-600">*</span>
+                </label>
+                <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                  Manual entry
+                </span>
+              </div>
               <select
                 id="profile-notice"
                 required
@@ -443,12 +782,17 @@ export function ProfileFormModal({
             </div>
 
             <div>
-              <label
-                htmlFor="profile-current-ctc"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Current CTC <span className="text-red-600">*</span>
-              </label>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="profile-current-ctc"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Current CTC <span className="text-red-600">*</span>
+                </label>
+                <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                  Manual entry
+                </span>
+              </div>
               <input
                 id="profile-current-ctc"
                 type="text"
@@ -461,12 +805,17 @@ export function ProfileFormModal({
             </div>
 
             <div>
-              <label
-                htmlFor="profile-expected-ctc"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Expected CTC <span className="text-red-600">*</span>
-              </label>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="profile-expected-ctc"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Expected CTC <span className="text-red-600">*</span>
+                </label>
+                <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                  Manual entry
+                </span>
+              </div>
               <input
                 id="profile-expected-ctc"
                 type="text"
@@ -479,58 +828,32 @@ export function ProfileFormModal({
             </div>
 
             <div className="sm:col-span-2">
-              <label
-                htmlFor="profile-location"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Current Location (Optional)
-              </label>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="profile-location"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Current Location (Optional)
+                </label>
+                {autoFilledFields.location && (
+                  <span className="text-[11px] font-medium text-blue-700 inline-flex items-center gap-1 shrink-0">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>Auto-filled</span>
+                  </span>
+                )}
+              </div>
               <input
                 id="profile-location"
                 type="text"
                 value={location}
-                onChange={(e) => setLocation(e.target.value)}
+                onChange={(e) => {
+                  setLocation(e.target.value);
+                  clearAutoFilledFlag('location');
+                }}
                 placeholder="e.g. Bengaluru, Chennai, Hyderabad"
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
               />
             </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="profile-resume"
-              className="block text-xs font-medium text-slate-700 mb-1.5"
-            >
-              Resume Attachment (Optional, PDF up to {RESUME_RULES.maxSizeLabel})
-            </label>
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-              <label className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-2 cursor-pointer self-start">
-                <FileUp className="h-4 w-4 text-slate-500" aria-hidden="true" />
-                <span>{resume ? 'Replace PDF' : 'Choose PDF Resume'}</span>
-                <input
-                  ref={fileInputRef}
-                  id="profile-resume"
-                  type="file"
-                  accept={RESUME_RULES.acceptAttribute}
-                  className="sr-only"
-                  onChange={(e) => void handleFileChange(e.target.files?.[0] ?? null)}
-                />
-              </label>
-              {resume ? (
-                <span className="text-xs text-emerald-700 truncate">
-                  {resume.fileName} ({formatFileSize(resume.sizeBytes)})
-                </span>
-              ) : editingProfile?.resumeFileName ? (
-                <span className="text-xs text-slate-500 truncate">
-                  Current file: {editingProfile.resumeFileName}
-                </span>
-              ) : (
-                <span className="text-xs text-slate-400">No file selected</span>
-              )}
-            </div>
-            {resumeError && (
-              <p className="text-xs text-red-700 mt-1.5">{resumeError}</p>
-            )}
           </div>
 
           <div>

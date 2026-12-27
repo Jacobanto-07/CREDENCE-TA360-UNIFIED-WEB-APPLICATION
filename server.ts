@@ -408,9 +408,26 @@ function decodeXmlEntities(raw: string): string {
 }
 
 function extractTextFromDocxBuffer(buffer: Buffer): string {
-  // Parse ZIP local file headers to read word/document.xml (zero external dependencies)
+  // Parse ZIP local file headers to read word/document.xml and headers/footers (zero external dependencies)
   const MAX_DECOMPRESSED_BYTES = 5 * 1024 * 1024;
+  const headerChunks: string[] = [];
+  let documentChunk = '';
+  const footerChunks: string[] = [];
   let offset = 0;
+
+  const xmlToText = (xml: string): string =>
+    decodeXmlEntities(
+      xml
+        .replace(/<\/w:p>/gi, '\n')
+        .replace(/<w:tab[^>]*\/?>/gi, ' ')
+        .replace(/<w:br[^>]*\/?>/gi, '\n')
+        .replace(/<[^>]+>/g, '')
+    )
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+
   while (offset + 30 <= buffer.length) {
     const signature = buffer.readUInt32LE(offset);
     if (signature !== 0x04034b50) break;
@@ -434,7 +451,6 @@ function extractTextFromDocxBuffer(buffer: Buffer): string {
       const candidates = [nextHeader, nextCentral].filter((idx) => idx > dataStart);
       if (candidates.length > 0) {
         dataEnd = Math.min(...candidates);
-        // Strip optional 16-byte or 12-byte data descriptor signature if present
         const descPos = buffer.lastIndexOf(Buffer.from([0x50, 0x4b, 0x07, 0x08]), dataEnd);
         if (descPos >= dataStart && dataEnd - descPos <= 16) {
           dataEnd = descPos;
@@ -445,45 +461,99 @@ function extractTextFromDocxBuffer(buffer: Buffer): string {
       compressedSize = dataEnd - dataStart;
     }
 
-    if (entryName === 'word/document.xml' && dataEnd <= buffer.length) {
+    const isRelevantXml =
+      entryName === 'word/document.xml' ||
+      /^word\/header\d*\.xml$/.test(entryName) ||
+      /^word\/footer\d*\.xml$/.test(entryName);
+
+    if (isRelevantXml && dataEnd <= buffer.length) {
       const payload = buffer.subarray(dataStart, dataEnd);
-      let xmlBuf: Buffer;
-      if (compressionMethod === 0) {
-        xmlBuf = payload;
-      } else if (compressionMethod === 8) {
-        xmlBuf = zlib.inflateRawSync(payload, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
-      } else {
-        return '';
+      try {
+        let xmlBuf: Buffer | null = null;
+        if (compressionMethod === 0) {
+          xmlBuf = payload;
+        } else if (compressionMethod === 8) {
+          xmlBuf = zlib.inflateRawSync(payload, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+        }
+        if (xmlBuf) {
+          const text = xmlToText(xmlBuf.toString('utf8'));
+          if (text) {
+            if (entryName === 'word/document.xml') {
+              documentChunk = text;
+            } else if (entryName.startsWith('word/header')) {
+              headerChunks.push(text);
+            } else {
+              footerChunks.push(text);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed optional XML part and continue
       }
-      const xml = xmlBuf.toString('utf8');
-      return decodeXmlEntities(
-        xml
-          .replace(/<\/w:p>/gi, '\n')
-          .replace(/<w:tab[^>]*\/?>/gi, ' ')
-          .replace(/<w:br[^>]*\/?>/gi, '\n')
-          .replace(/<[^>]+>/g, '')
-      )
-        .replace(/[ \t]+\n/g, '\n')
-        .replace(/\n{3,}/g, '\n\n')
-        .replace(/[ \t]{2,}/g, ' ')
-        .trim()
-        .slice(0, 16000);
     }
 
     offset = dataEnd;
   }
-  return '';
+
+  return [...headerChunks, documentChunk, ...footerChunks]
+    .filter(Boolean)
+    .join('\n')
+    .trim()
+    .slice(0, 16000);
 }
 
 function extractTextFromLegacyDocBuffer(buffer: Buffer): string {
-  // Best-effort extraction of printable text runs from legacy binary .doc files
+  // Handle RTF files saved with a .doc extension
+  const head = buffer.subarray(0, 6).toString('latin1');
+  if (head.startsWith('{\\rtf')) {
+    const rtfText = buffer
+      .toString('latin1')
+      .replace(/\\par[d]?\b/gi, '\n')
+      .replace(/\\tab\b/gi, ' ')
+      .replace(/\\'([0-9a-fA-F]{2})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/\\\{|\\\}|\\\\/g, (m) => m[1])
+      .replace(/\\[a-z]+-?\d* ?/gi, '')
+      .replace(/[{}]/g, '')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+    if (rtfText.length >= 20) {
+      return rtfText.slice(0, 16000);
+    }
+  }
+
+  // Extract printable ASCII runs (latin1)
   const asciiMatches = buffer.toString('latin1').match(/[A-Za-z0-9@._+/:;,'"&()\- \t]{8,}/g) || [];
-  const joined = asciiMatches
+  const asciiChunks = asciiMatches
     .map((chunk) => chunk.replace(/\s+/g, ' ').trim())
-    .filter((chunk) => /[A-Za-z]{3,}/.test(chunk) && !/^Microsoft Word|^Normal\.dotm|^bjbj/i.test(chunk))
-    .join('\n')
-    .trim();
-  return joined.slice(0, 16000);
+    .filter(
+      (chunk) =>
+        /[A-Za-z]{3,}/.test(chunk) &&
+        !/^Microsoft Word|^Normal\.dotm|^bjbj|^Root Entry|^WordDocument|^SummaryInformation/i.test(chunk)
+    );
+
+  // Extract printable UTF-16LE runs (common in Word 97-2003 OLE2 .doc files)
+  const utf16Text = buffer.subarray(0, Math.min(buffer.length, 512 * 1024)).toString('utf16le');
+  const utf16Matches = utf16Text.match(/[A-Za-z0-9@._+/:;,'"&()\- \t\r\n]{10,}/g) || [];
+  const utf16Chunks = utf16Matches
+    .map((chunk) => chunk.replace(/[ \t]+/g, ' ').replace(/\r?\n/g, '\n').trim())
+    .filter(
+      (chunk) =>
+        /[A-Za-z]{3,}/.test(chunk) &&
+        !/^Microsoft Word|^Normal\.dotm|^Root Entry|^WordDocument|^SummaryInformation|^Times New Roman|^Calibri/i.test(chunk)
+    );
+
+  const seen = new Set<string>();
+  const combined: string[] = [];
+  for (const chunk of [...asciiChunks, ...utf16Chunks]) {
+    const key = chunk.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    combined.push(chunk);
+  }
+
+  return combined.join('\n').trim().slice(0, 16000);
 }
 
 function getGeminiClient(): GoogleGenAI | null {
