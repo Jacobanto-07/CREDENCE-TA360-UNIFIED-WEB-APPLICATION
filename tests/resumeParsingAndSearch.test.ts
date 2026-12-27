@@ -13,6 +13,7 @@ import {
   getDriveDownloadUrl,
   getDriveViewUrl,
 } from '../src/utils/profileSubmissionUtils.ts';
+import { parseResumeForRegistration } from '../src/services/resumeParsingApi.ts';
 
 test('sanitizeParsedResumeFields strictly strips Current CTC, Expected CTC, Notice Period, and aliases', () => {
   const tampered = {
@@ -311,7 +312,144 @@ test('ProfileFormModal parses PDF/DOC/DOCX resumes automatically while keeping f
   );
   assert.match(serverSource, /utf16le/);
   assert.match(serverSource, /\{\\\\rtf/);
+  assert.match(modalSource, /parseResumeForRegistration\(\s*attachment,\s*controller\.signal,\s*token\s*\)/);
+  assert.match(gsSource, /action === 'tracker\.profile\.parseResume'/);
+  assert.match(gsSource, /function handleProfileParseResume_/);
+  assert.match(gsSource, /inlineData:/);
+  assert.match(gsSource, /forbiddenPattern = \/\(ctc\|salary/);
 });
+
+test('parseResumeForRegistration falls back to Apps Script tracker.profile.parseResume when /api/registration/parse-resume returns 404 API route not found', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; body: string }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = typeof init?.body === 'string' ? init.body : '';
+    calls.push({ url, body });
+
+    if (url === '/api/registration/parse-resume') {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          code: 'NOT_FOUND',
+          message: 'API route not found.',
+        }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        success: true,
+        data: {
+          fields: {
+            fullName: 'Meera Iyer',
+            phone: '+91 98400 12345',
+            email: 'meera.iyer@example.com',
+            totalExperience: '6',
+            currentCompany: 'HCLTech',
+            currentCtc: '20 LPA',
+            expectedCtc: '28 LPA',
+            noticePeriod: '30 Days',
+          },
+          summary: {
+            location: 'Chennai',
+            skills: ['React', 'TypeScript'],
+          },
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const result = await parseResumeForRegistration(
+      {
+        fileName: 'meera.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1200,
+        base64Content: 'JVBERi0xLjQK',
+      },
+      undefined,
+      'session-token-123'
+    );
+
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].url, '/api/registration/parse-resume');
+    const gasPayload = JSON.parse(calls[1].body) as {
+      action: string;
+      token: string;
+      resume: { fileName: string };
+    };
+    assert.equal(gasPayload.action, 'tracker.profile.parseResume');
+    assert.equal(gasPayload.token, 'session-token-123');
+    assert.equal(gasPayload.resume.fileName, 'meera.pdf');
+
+    assert.deepEqual(result.fields, {
+      fullName: 'Meera Iyer',
+      phone: '+91 98400 12345',
+      email: 'meera.iyer@example.com',
+      totalExperience: '6',
+      currentCompany: 'HCLTech',
+    });
+    assert.deepEqual(result.summary, {
+      location: 'Chennai',
+      skills: ['React', 'TypeScript'],
+    });
+    assert.equal('currentCtc' in result.fields, false);
+    assert.equal('expectedCtc' in result.fields, false);
+    assert.equal('noticePeriod' in result.fields, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('parseResumeForRegistration returns actionable message instead of raw API route not found when Apps Script lacks handler', async () => {
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/registration/parse-resume') {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          code: 'NOT_FOUND',
+          message: 'API route not found.',
+        }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        success: false,
+        code: 'UNKNOWN_ACTION',
+        message: 'Unsupported profile submission action: tracker.profile.parseResume',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () =>
+        parseResumeForRegistration(
+          {
+            fileName: 'meera.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 1200,
+            base64Content: 'JVBERi0xLjQK',
+          },
+          undefined,
+          'session-token-123'
+        ),
+      /docs\/Code\.profileSubmissions\.gs/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 
 
 

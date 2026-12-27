@@ -47,7 +47,7 @@ export function ProfileFormModal({
   onSubmitCreate,
   onSubmitUpdate,
 }: ProfileFormModalProps) {
-  const { user, hasRole } = useAuth();
+  const { token, user, hasRole } = useAuth();
   const isAdmin = hasRole(['Admin']);
   const { state } = useTracker();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -264,7 +264,11 @@ export function ProfileFormModal({
     });
 
     try {
-      const parsed = await parseResumeForRegistration(attachment, controller.signal);
+      const parsed = await parseResumeForRegistration(
+        attachment,
+        controller.signal,
+        token
+      );
       if (controller.signal.aborted) return;
 
       const merged = mergeParsedResumeIntoProfileForm(latestValuesRef.current, parsed);

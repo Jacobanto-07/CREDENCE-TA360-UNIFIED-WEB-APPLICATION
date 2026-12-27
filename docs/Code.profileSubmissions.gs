@@ -178,6 +178,14 @@ function dispatchProfileSubmissionAction_(action, body) {
       });
     }
 
+    if (action === 'tracker.profile.parseResume') {
+      var parseAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileParseResume_(body.resume || body, parseAuth),
+      });
+    }
+
     return trackerJsonResponse_({
       success: false,
       code: 'UNKNOWN_ACTION',
@@ -1541,30 +1549,40 @@ function extractDocxTextFromBlob_(blob) {
   try {
     var zipBlob = blob.copyBlob().setContentType('application/zip');
     var entries = Utilities.unzip(zipBlob);
-    var xmlContent = '';
+    var headerParts = [];
+    var docPart = '';
+    var footerParts = [];
     for (var i = 0; i < entries.length; i++) {
       var entryName = String(entries[i].getName() || '').replace(/\\/g, '/').toLowerCase();
       if (entryName === 'word/document.xml') {
-        xmlContent = entries[i].getDataAsString('UTF-8');
-        break;
+        docPart = entries[i].getDataAsString('UTF-8');
+      } else if (/^word\/header\d*\.xml$/.test(entryName)) {
+        headerParts.push(entries[i].getDataAsString('UTF-8'));
+      } else if (/^word\/footer\d*\.xml$/.test(entryName)) {
+        footerParts.push(entries[i].getDataAsString('UTF-8'));
       }
     }
-    if (!xmlContent) {
+    var xmlParts = headerParts.concat(docPart ? [docPart] : [], footerParts);
+    if (xmlParts.length === 0) {
       return { text: '', status: 'unreadable', message: 'DOCX file is missing word/document.xml.' };
     }
-    var plain = xmlContent
-      .replace(/<\/w:p>/gi, '\n')
-      .replace(/<w:tab[^>]*\/?>/gi, ' ')
-      .replace(/<w:br[^>]*\/?>/gi, '\n')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&apos;/g, "'")
-      .replace(/&#(\d+);/g, function (_m, dec) {
-        return String.fromCharCode(Number(dec));
+    var plain = xmlParts
+      .map(function (xmlContent) {
+        return xmlContent
+          .replace(/<\/w:p>/gi, '\n')
+          .replace(/<w:tab[^>]*\/?>/gi, ' ')
+          .replace(/<w:br[^>]*\/?>/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&amp;/g, '&')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'")
+          .replace(/&#(\d+);/g, function (_m, dec) {
+            return String.fromCharCode(Number(dec));
+          });
       })
+      .join('\n')
       .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
       .replace(/[ \t]{2,}/g, ' ')
@@ -1876,3 +1894,234 @@ function normalizeStringArray_(val, maxLen) {
   }
   return out;
 }
+
+function handleProfileParseResume_(resumeObj, _auth) {
+  if (!resumeObj || typeof resumeObj !== 'object') {
+    throw trackerError_('VALIDATION_ERROR', 'A resume file is required for automatic parsing.');
+  }
+
+  var fileName = String(resumeObj.fileName || '').trim().slice(0, 180);
+  var mimeType = String(resumeObj.mimeType || '').trim().toLowerCase();
+  var base64Content = String(resumeObj.base64Content || '').trim();
+
+  if (!fileName || !base64Content) {
+    throw trackerError_('VALIDATION_ERROR', 'A resume file is required for automatic parsing.');
+  }
+
+  var lowerName = fileName.toLowerCase();
+  var isPdf = /\.pdf$/i.test(lowerName) || mimeType === 'application/pdf';
+  var isDocx =
+    /\.docx$/i.test(lowerName) ||
+    mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  var isDoc =
+    (/\.doc$/i.test(lowerName) && !/\.docx$/i.test(lowerName)) ||
+    mimeType === 'application/msword' ||
+    mimeType === 'application/x-msword';
+
+  if (!isPdf && !isDocx && !isDoc) {
+    throw trackerError_('VALIDATION_ERROR', 'Only PDF, DOC, and DOCX resumes can be parsed automatically.');
+  }
+
+  var decodedBytes;
+  try {
+    decodedBytes = Utilities.base64Decode(base64Content);
+  } catch (decodeErr) {
+    throw trackerError_('VALIDATION_ERROR', 'Unable to decode uploaded resume file.');
+  }
+
+  if (!decodedBytes || decodedBytes.length === 0 || decodedBytes.length > PROFILE_RESUME_MAX_BYTES) {
+    throw trackerError_('VALIDATION_ERROR', 'Resume must be a non-empty file up to 1 MB.');
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var apiKey = props.getProperty('GEMINI_API_KEY');
+  if (!apiKey || !String(apiKey).trim()) {
+    throw trackerError_(
+      'GEMINI_NOT_CONFIGURED',
+      'Automatic resume parsing is not configured. Add GEMINI_API_KEY in Apps Script Script Properties.'
+    );
+  }
+
+  var systemInstruction =
+    'You are an accurate resume parser for Credence TA360 candidate registration. ' +
+    'Extract ONLY facts explicitly written in the uploaded resume. ' +
+    'Return empty string "" for any field not clearly present—never guess or invent values. ' +
+    'IMPORTANT: Do NOT extract, estimate, or output Current CTC, Expected CTC, salary, compensation, or Notice Period under any circumstances. ' +
+    'For totalExperience, output numeric years as a plain number string (e.g. "4.5" or "0" if fresher). ' +
+    'For currentDesignation, extract the most recent role/job title. ' +
+    'For currentCompany, extract the most recent or current employer name. ' +
+    'Return valid JSON matching {"fullName":"","phone":"","email":"","totalExperience":"","currentDesignation":"","currentCompany":"","location":"","education":"","skills":[],"previousCompanies":[]}.';
+
+  var contentParts = [];
+  if (isPdf) {
+    contentParts.push({
+      inlineData: {
+        mimeType: 'application/pdf',
+        data: base64Content,
+      },
+    });
+    contentParts.push({
+      text: 'Extract candidate details from this resume PDF. Never include Current CTC, Expected CTC, salary, or Notice Period.',
+    });
+  } else {
+    var blobMime = isDocx
+      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      : 'application/msword';
+    var blob = Utilities.newBlob(decodedBytes, blobMime, fileName);
+    var extractedText = '';
+
+    if (isDocx) {
+      var docxRes = extractDocxTextFromBlob_(blob);
+      extractedText = docxRes && docxRes.text ? docxRes.text : '';
+    } else {
+      var docRes = extractPdfTextFromFile_(null, blob);
+      if (docRes && docRes.status === 'ok' && docRes.text) {
+        extractedText = docRes.text;
+      } else {
+        extractedText = extractDocTextFallbackFromBytes_(decodedBytes);
+      }
+    }
+
+    if (!extractedText) {
+      throw trackerError_(
+        'UNREADABLE_RESUME',
+        'Could not extract readable text from this document. Please fill in candidate details manually.'
+      );
+    }
+
+    contentParts.push({
+      text:
+        'Extract candidate details from the resume text below. Never include Current CTC, Expected CTC, salary, or Notice Period.\n\n' +
+        extractedText,
+    });
+  }
+
+  var model = String(props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash').trim();
+  var response = UrlFetchApp.fetch(
+    'https://generativelanguage.googleapis.com/v1beta/models/' +
+      encodeURIComponent(model) +
+      ':generateContent',
+    {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-goog-api-key': String(apiKey).trim() },
+      payload: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents: [{ role: 'user', parts: contentParts }],
+        generationConfig: { responseMimeType: 'application/json' },
+      }),
+      muteHttpExceptions: true,
+    }
+  );
+
+  var statusCode = response.getResponseCode();
+  var rawText = response.getContentText();
+  var parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (e) {
+    throw trackerError_('AI_PARSE_FAILED', 'Unexpected response from Gemini API.');
+  }
+
+  if (statusCode < 200 || statusCode >= 300) {
+    var apiErrMsg =
+      parsed && parsed.error && parsed.error.message
+        ? parsed.error.message
+        : 'Gemini API request failed (HTTP ' + statusCode + ').';
+    throw trackerError_('AI_PARSE_FAILED', apiErrMsg);
+  }
+
+  var textOut = '';
+  if (
+    parsed.candidates &&
+    parsed.candidates[0] &&
+    parsed.candidates[0].content &&
+    parsed.candidates[0].content.parts &&
+    parsed.candidates[0].content.parts[0]
+  ) {
+    textOut = String(parsed.candidates[0].content.parts[0].text || '').trim();
+  }
+
+  var jsonOut;
+  try {
+    jsonOut = JSON.parse(textOut);
+  } catch (parseErr) {
+    throw trackerError_('AI_PARSE_FAILED', 'Gemini returned invalid JSON for parsed resume details.');
+  }
+
+  // Strict server-side allowlist guaranteeing Current CTC, Expected CTC, and Notice Period are never returned
+  var safeFields = sanitizeParsedResumeFieldsGas_(jsonOut);
+  var safeSummary = sanitizeParsedResumeSummaryGas_(jsonOut);
+
+  return {
+    fields: safeFields,
+    summary: safeSummary,
+  };
+}
+
+function extractDocTextFallbackFromBytes_(bytes) {
+  var chars = [];
+  for (var i = 0; i < bytes.length && chars.length < RESUME_TEXT_MAX_CHARS; i++) {
+    var b = bytes[i] & 0xff;
+    if ((b >= 32 && b <= 126) || b === 9 || b === 10 || b === 13) {
+      chars.push(String.fromCharCode(b));
+    } else if (b === 0) {
+      // Skip NUL byte from UTF-16LE Word 97-2003 text runs
+      continue;
+    } else {
+      chars.push('\n');
+    }
+  }
+  var joined = chars.join('');
+  var matches = joined.match(/[A-Za-z0-9@._+\/:;,'"&()\- \t]{8,}/g) || [];
+  return matches
+    .map(function (c) {
+      return c.replace(/\s+/g, ' ').trim();
+    })
+    .filter(function (c) {
+      return /[A-Za-z]{3,}/.test(c) && !/^Microsoft Word|^Normal\.dotm|^Root Entry/i.test(c);
+    })
+    .join('\n')
+    .trim()
+    .slice(0, RESUME_TEXT_MAX_CHARS);
+}
+
+function sanitizeParsedResumeFieldsGas_(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  var allowed = [
+    'fullName',
+    'phone',
+    'email',
+    'totalExperience',
+    'currentDesignation',
+    'currentCompany',
+  ];
+  var forbiddenPattern = /(ctc|salary|compensation|remuneration|package|pay|expected|notice|availability|joining)/i;
+  var out = {};
+  for (var i = 0; i < allowed.length; i++) {
+    var key = allowed[i];
+    if (forbiddenPattern.test(key)) continue;
+    var val = raw[key];
+    if (val === null || val === undefined) continue;
+    var cleaned = String(val).replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (cleaned) {
+      out[key] = cleaned.slice(0, key === 'email' ? 160 : 120);
+    }
+  }
+  return out;
+}
+
+function sanitizeParsedResumeSummaryGas_(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  var out = {};
+  var location = String(raw.location || '').trim().slice(0, 120);
+  if (location) out.location = location;
+  var education = String(raw.education || '').trim().slice(0, 180);
+  if (education) out.education = education;
+  var skills = normalizeStringArray_(raw.skills, 12);
+  if (skills.length > 0) out.skills = skills;
+  var previousCompanies = normalizeStringArray_(raw.previousCompanies, 6);
+  if (previousCompanies.length > 0) out.previousCompanies = previousCompanies;
+  return out;
+}
+
