@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { RequirementMatchModal } from '../../components/profiles/RequirementMatchModal';
 import { DeleteConfirmModal } from '../../components/tracker/DeleteConfirmModal';
+import { EditRequirementModal } from '../../components/tracker/EditRequirementModal';
 import { JobDescriptionModal } from '../../components/tracker/JobDescriptionModal';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
@@ -46,6 +47,7 @@ export function RequirementsPage() {
   );
 
   const [viewingJdReq, setViewingJdReq] = useState<HiringRequirement | null>(null);
+  const [editingReq, setEditingReq] = useState<HiringRequirement | null>(null);
   const [matchingReq, setMatchingReq] = useState<HiringRequirement | null>(null);
   const [deletingReq, setDeletingReq] = useState<HiringRequirement | null>(null);
   const [filterStatus, setFilterStatus] = useState<FilterStatus>('All');
@@ -67,22 +69,11 @@ export function RequirementsPage() {
     }
   }, [location.state, location.pathname, navigate]);
 
-  function getStatusAction(status: RequirementStatus): {
-    label: string;
-    nextStatus: RequirementStatus;
-  } {
-    if (status === 'On Hold') {
-      return { label: 'Resume', nextStatus: 'Open' };
-    }
-    if (status === 'Closed') {
-      return { label: 'Reopen', nextStatus: 'Open' };
-    }
-    return { label: 'Close', nextStatus: 'Closed' };
-  }
-
-  async function handleToggleStatus(req: HiringRequirement) {
-    if (updatingStatusId === req.requirementId) return;
-    const { nextStatus } = getStatusAction(req.status);
+  async function handleStatusChange(
+    req: HiringRequirement,
+    nextStatus: RequirementStatus
+  ) {
+    if (nextStatus === req.status || updatingStatusId === req.requirementId) return;
     setFeedback(null);
     setUpdatingStatusId(req.requirementId);
     try {
@@ -321,21 +312,42 @@ export function RequirementsPage() {
                               <span>Find Matches</span>
                             </button>
                           )}
-                          <Link
-                            to={`/admin/requirements/${encodeURIComponent(req.requirementId)}/edit`}
-                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
+                          <div
+                            role="group"
+                            aria-label={`Status and edit for ${req.jobTitle}`}
+                            className="inline-flex items-stretch rounded-md border border-slate-300 bg-white overflow-hidden"
                           >
-                            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Edit</span>
-                          </Link>
-                          <button
-                            type="button"
-                            disabled={updatingStatusId === req.requirementId}
-                            onClick={() => void handleToggleStatus(req)}
-                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-medium text-slate-700"
-                          >
-                            {getStatusAction(req.status).label}
-                          </button>
+                            <select
+                              aria-label={`Status for ${req.jobTitle}`}
+                              value={req.status}
+                              disabled={updatingStatusId === req.requirementId}
+                              onChange={(e) =>
+                                void handleStatusChange(
+                                  req,
+                                  e.target.value as RequirementStatus
+                                )
+                              }
+                              className={`min-h-[34px] pl-2.5 pr-1.5 py-1 bg-white hover:bg-slate-50 text-xs font-medium focus:outline-none focus:bg-slate-50 disabled:opacity-50 cursor-pointer ${
+                                req.status === 'Open'
+                                  ? 'text-emerald-700'
+                                  : req.status === 'On Hold'
+                                    ? 'text-amber-700'
+                                    : 'text-slate-600'
+                              }`}
+                            >
+                              <option value="Open">Open</option>
+                              <option value="On Hold">On Hold</option>
+                              <option value="Closed">Closed</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => setEditingReq(req)}
+                              className="min-h-[34px] px-2.5 py-1 border-l border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Edit</span>
+                            </button>
+                          </div>
                           {isAdmin && (
                             <button
                               type="button"
@@ -360,6 +372,17 @@ export function RequirementsPage() {
       <JobDescriptionModal
         requirement={viewingJdReq}
         onClose={() => setViewingJdReq(null)}
+      />
+
+      <EditRequirementModal
+        requirement={editingReq}
+        onClose={() => setEditingReq(null)}
+        onSaved={(saved) =>
+          setFeedback({
+            type: 'success',
+            text: `Requirement ${saved.requirementId} updated successfully.`,
+          })
+        }
       />
 
       <RequirementMatchModal
