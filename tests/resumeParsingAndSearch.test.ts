@@ -189,3 +189,26 @@ test('ProfileSubmissions.gs allows RBAC-scoped Recruiter resume search and handl
   assert.match(gs, /matchedCompanies/);
   assert.match(gs, /Supported: PDF, DOC, DOCX\./);
 });
+
+test('AI Resume Search is removed from Profile Submissions and remains only on main dashboards', () => {
+  const profileSubmissionsPage = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/pages/shared/ProfileSubmissionsPage.tsx'),
+    'utf8'
+  );
+  const adminDash = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/pages/admin/AdminDashboardPage.tsx'),
+    'utf8'
+  );
+  const recruiterDash = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/pages/recruiter/RecruiterDashboardPage.tsx'),
+    'utf8'
+  );
+
+  assert.doesNotMatch(
+    profileSubmissionsPage,
+    /AI Resume Search|AI resume matching|CandidateMatchResultsPanel|matchCandidates|DashboardResumeSearchCard/
+  );
+  assert.match(adminDash, /DashboardResumeSearchCard/);
+  assert.match(recruiterDash, /DashboardResumeSearchCard/);
+});
+

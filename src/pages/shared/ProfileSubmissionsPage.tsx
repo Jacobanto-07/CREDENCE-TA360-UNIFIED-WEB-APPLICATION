@@ -1,40 +1,29 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Download,
   Eye,
-  Loader2,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
-  Sparkles,
   SlidersHorizontal,
 } from 'lucide-react';
-import { CandidateMatchResultsPanel } from '../../components/profiles/CandidateMatchResultsPanel';
 import { ProfileDetailModal } from '../../components/profiles/ProfileDetailModal';
 import { ProfileFormModal } from '../../components/profiles/ProfileFormModal';
 import { SubmissionTrackingTable } from '../../components/profiles/SubmissionTrackingTable';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
-import { matchCandidates } from '../../services/candidateMatchingApi';
 import {
   createProfileSubmission,
-  fetchProfileSubmissionById,
   fetchProfileSubmissions,
   isProfileModuleNotDeployedError,
   updateProfileStage,
   updateProfileSubmission,
 } from '../../services/profileSubmissionApi';
 import type {
-  CandidateMatchMode,
-  CandidateMatchResponse,
-  CandidateMatchResultItem,
   CreateProfileSubmissionInput,
   ProfileStageField,
   ProfileSubmission,
@@ -93,15 +82,6 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
   const [activeTab, setActiveTab] = useState<'profiles' | 'summary'>('profiles');
   const [pageSize, setPageSize] = useState(10);
   const [page, setPage] = useState(1);
-
-  // Admin-only AI Resume Search state
-  const [aiExpanded, setAiExpanded] = useState(true);
-  const [aiMode, setAiMode] = useState<CandidateMatchMode>('keyword');
-  const [aiQuery, setAiQuery] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [aiResult, setAiResult] = useState<CandidateMatchResponse | null>(null);
-  const [loadingMatchProfile, setLoadingMatchProfile] = useState(false);
 
   // Modals
   const [formOpen, setFormOpen] = useState(false);
@@ -373,73 +353,6 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
     setStageValue('');
   }
 
-  async function runAiSearch(refreshCache = false) {
-    if (!isAdmin || !token) return;
-    const trimmed = aiQuery.trim();
-    if (!trimmed) {
-      setAiError(
-        aiMode === 'jd'
-          ? 'Paste a complete Job Description before searching.'
-          : 'Enter skills or keywords (e.g., Java, Spring Boot, AWS, 5+ years).'
-      );
-      return;
-    }
-    setAiLoading(true);
-    setAiError(null);
-    try {
-      const response = await matchCandidates(token, {
-        mode: aiMode,
-        query: trimmed,
-        refreshCache,
-      });
-      setAiResult(response);
-    } catch (err) {
-      handleAuthFailure(err);
-      setAiError(
-        err instanceof Error ? err.message : 'Unable to execute AI Resume Search.'
-      );
-    } finally {
-      setAiLoading(false);
-    }
-  }
-
-  function handleAiFormSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    void runAiSearch(false);
-  }
-
-  async function handleViewMatchedProfile(match: CandidateMatchResultItem) {
-    const existing = profiles.find((p) => p.submissionId === match.submissionId);
-    if (existing) {
-      setDetailProfile(existing);
-      return;
-    }
-    if (!token) {
-      setBanner({
-        type: 'error',
-        text: 'Authentication required to open candidate profile details.',
-      });
-      return;
-    }
-    setLoadingMatchProfile(true);
-    setAiError(null);
-    try {
-      const res = await fetchProfileSubmissionById(token, match.submissionId);
-      setDetailProfile(res.profile);
-    } catch (err) {
-      handleAuthFailure(err);
-      setBanner({
-        type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : `Unable to load profile ${match.submissionId}.`,
-      });
-    } finally {
-      setLoadingMatchProfile(false);
-    }
-  }
-
   async function handleCreate(input: CreateProfileSubmissionInput) {
     if (!token) throw new Error('Authentication required.');
     const created = await createProfileSubmission(token, input);
@@ -493,7 +406,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             {isAdmin
-              ? 'Compact candidate pipeline across all submissions with combined filtering and AI resume matching.'
+              ? 'Compact candidate pipeline across all submissions with combined filtering.'
               : 'Submit candidate profiles for your assigned requirements and track recruitment stages.'}
           </p>
         </div>
@@ -613,180 +526,6 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
           </p>
         </div>
       </div>
-
-      {/* Admin-Only AI Resume Search Section (Above Candidate Table) */}
-      {isAdmin && (
-        <section
-          aria-label="AI Resume Search"
-          className="bg-white rounded-xl border border-slate-200 overflow-hidden"
-        >
-          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50/60">
-            <div className="flex items-center gap-2 min-w-0">
-              <Sparkles className="h-4 w-4 text-blue-700 shrink-0" aria-hidden="true" />
-              <div className="min-w-0">
-                <h2 className="font-display text-sm font-semibold text-slate-900">
-                  AI Resume Search
-                </h2>
-                <p className="text-[11px] text-slate-500">
-                  Admin-only semantic search across all submitted candidate resumes (ignores pagination).
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setAiExpanded((prev) => !prev)}
-              className="min-h-[32px] px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1 shrink-0"
-            >
-              <span>{aiExpanded ? 'Hide' : 'Open'}</span>
-              {aiExpanded ? (
-                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
-          </div>
-
-          {aiExpanded && (
-            <div className="p-5 space-y-4">
-              <form onSubmit={handleAiFormSubmit} className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAiMode('keyword');
-                        setAiError(null);
-                      }}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        aiMode === 'keyword'
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Keyword Search
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAiMode('jd');
-                        setAiError(null);
-                      }}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        aiMode === 'jd'
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Job Description Search
-                    </button>
-                  </div>
-
-                  {aiResult && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={aiLoading}
-                        onClick={() => void runAiSearch(true)}
-                        className="min-h-[32px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1 disabled:opacity-50"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${aiLoading ? 'animate-spin' : ''}`}
-                          aria-hidden="true"
-                        />
-                        <span>Re-scan Resumes</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAiResult(null);
-                          setAiError(null);
-                        }}
-                        className="min-h-[32px] px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
-                      >
-                        Clear Results
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {aiMode === 'keyword' ? (
-                  <div className="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="text"
-                      value={aiQuery}
-                      onChange={(e) => setAiQuery(e.target.value)}
-                      placeholder="e.g., Java, Spring Boot, AWS, Microservices, 5+ years"
-                      aria-label="AI resume keyword search"
-                      className="flex-1 min-h-[40px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-                    />
-                    <button
-                      type="submit"
-                      disabled={aiLoading || moduleMissing}
-                      className="min-h-[40px] px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-                    >
-                      {aiLoading ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>{aiLoading ? 'Matching...' : 'Find Matching Candidates'}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    <textarea
-                      rows={4}
-                      value={aiQuery}
-                      onChange={(e) => setAiQuery(e.target.value)}
-                      placeholder="Paste the complete Job Description here to rank matching candidates across all uploaded resumes..."
-                      aria-label="Job Description for AI resume search"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-                    />
-                    <div className="flex justify-end">
-                      <button
-                        type="submit"
-                        disabled={aiLoading || moduleMissing}
-                        className="min-h-[40px] px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-                      >
-                        {aiLoading ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                        ) : (
-                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        <span>{aiLoading ? 'Matching...' : 'Match Against JD'}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </form>
-
-              {aiError && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2"
-                >
-                  <AlertCircle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{aiError}</span>
-                </div>
-              )}
-
-              {aiResult && (
-                <div className="pt-3 border-t border-slate-200 space-y-2">
-                  <CandidateMatchResultsPanel
-                    result={aiResult}
-                    onViewProfile={(match) => void handleViewMatchedProfile(match)}
-                  />
-                  {loadingMatchProfile && (
-                    <p className="text-xs text-slate-500 text-center">
-                      Loading candidate profile...
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-      )}
 
       {/* Filters Card */}
       <section
