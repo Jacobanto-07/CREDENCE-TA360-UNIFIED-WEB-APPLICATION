@@ -233,18 +233,43 @@ export function AdminLayout() {
             <div
               role="group"
               aria-label="Candidate registration actions"
-              className="flex items-center gap-2"
+              className="inline-flex items-stretch rounded-lg border border-blue-200 bg-blue-50/70 overflow-hidden shrink-0"
             >
+              <Link
+                to={registrationPath}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Open public candidate registration form in a new tab"
+                className="min-h-[38px] px-2.5 sm:px-3 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-100/80 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-700"
+              >
+                <span className="hidden sm:inline">Registration Form</span>
+                <span className="sm:hidden">Registration</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </Link>
+
               <button
                 type="button"
                 onClick={() => void handleCopyRegistrationLink()}
-                title="Copy public candidate registration link"
-                className={`min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+                aria-label={
                   copyStatus === 'copied'
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    ? 'Registration link copied'
                     : copyStatus === 'error'
-                      ? 'border-red-300 bg-red-50 text-red-800'
-                      : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'
+                      ? 'Failed to copy registration link'
+                      : 'Copy public candidate registration link'
+                }
+                title={
+                  copyStatus === 'copied'
+                    ? 'Copied!'
+                    : copyStatus === 'error'
+                      ? 'Copy failed'
+                      : 'Copy registration link'
+                }
+                className={`min-h-[38px] min-w-[38px] px-2.5 border-l border-blue-200 inline-flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-700 ${
+                  copyStatus === 'copied'
+                    ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    : copyStatus === 'error'
+                      ? 'bg-red-50 text-red-700 hover:bg-red-100'
+                      : 'text-blue-800 hover:bg-blue-100/80'
                 }`}
               >
                 {copyStatus === 'copied' ? (
@@ -252,33 +277,7 @@ export function AdminLayout() {
                 ) : (
                   <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 )}
-                <span className="hidden sm:inline">
-                  {copyStatus === 'copied'
-                    ? 'Copied Link'
-                    : copyStatus === 'error'
-                      ? 'Copy Failed'
-                      : 'Copy Link'}
-                </span>
-                <span className="sm:hidden">
-                  {copyStatus === 'copied'
-                    ? 'Copied'
-                    : copyStatus === 'error'
-                      ? 'Failed'
-                      : 'Copy'}
-                </span>
               </button>
-
-              <Link
-                to={registrationPath}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="Open existing public candidate registration form in a new tab"
-                className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50/70 hover:bg-blue-100/80 text-xs font-medium text-blue-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
-              >
-                <span className="hidden md:inline">Open Registration Form</span>
-                <span className="md:hidden">Registration</span>
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              </Link>
             </div>
 
             <button
