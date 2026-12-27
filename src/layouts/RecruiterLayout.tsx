@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import {
   BarChart3,
   Briefcase,
+  Calendar,
   ExternalLink,
   LayoutDashboard,
   LogOut,
@@ -18,6 +19,7 @@ const RECRUITER_ICONS: Record<string, typeof LayoutDashboard> = {
   dashboard: LayoutDashboard,
   requirements: Briefcase,
   profiles: UserCheck,
+  interviews: Calendar,
   reports: BarChart3,
 };
 

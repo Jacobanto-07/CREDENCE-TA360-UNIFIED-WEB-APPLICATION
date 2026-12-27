@@ -354,6 +354,50 @@ export async function upsertRequirement(
   };
 }
 
+export async function deleteRequirement(
+  token: string,
+  requirementId: string
+): Promise<{
+  deleted: true;
+  requirementId: string;
+  state: TrackerState;
+  meta: TrackerSyncMeta;
+}> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const cleanId = String(requirementId || '').trim();
+  if (!cleanId) {
+    throw new TrackerApiError(
+      'VALIDATION_ERROR',
+      'Requirement ID is required.'
+    );
+  }
+
+  const remote = await postAppsScriptTracker<{
+    deleted?: boolean;
+    requirementId?: string;
+    state: TrackerState;
+  }>('tracker.deleteRequirement', {
+    token,
+    requirementId: cleanId,
+  });
+
+  if (!remote || remote.deleted !== true) {
+    throw new TrackerApiError(
+      'DELETE_NOT_CONFIRMED',
+      'The backend did not confirm deletion of this requirement.'
+    );
+  }
+
+  return {
+    deleted: true,
+    requirementId: remote.requirementId || cleanId,
+    state: normalizeTrackerState(remote.state),
+    meta: { backendSynced: true },
+  };
+}
+
 export async function generateRequirementJd(
   token: string,
   input: GenerateJdInput

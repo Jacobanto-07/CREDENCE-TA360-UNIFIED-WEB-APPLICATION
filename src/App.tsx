@@ -7,15 +7,14 @@ import { AdminLayout } from './layouts/AdminLayout';
 import { PublicRegistrationLayout } from './layouts/PublicRegistrationLayout';
 import { RecruiterLayout } from './layouts/RecruiterLayout';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
-import { JobDistributionPage } from './pages/admin/JobDistributionPage';
 import { RecruitersPage } from './pages/admin/RecruitersPage';
 import { RequirementFormPage } from './pages/admin/RequirementFormPage';
 import { RequirementsPage } from './pages/admin/RequirementsPage';
 import { LoginPage } from './pages/LoginPage';
-import { PublicJobPage } from './pages/PublicJobPage';
 import { PublicRegistrationPage } from './pages/PublicRegistrationPage';
 import { RecruiterDashboardPage } from './pages/recruiter/RecruiterDashboardPage';
 import { RecruiterRequirementsPage } from './pages/recruiter/RecruiterRequirementsPage';
+import { InterviewsAutomationPage } from './pages/shared/InterviewsAutomationPage';
 import { OffersOnboardingPage } from './pages/shared/OffersOnboardingPage';
 import { ProfileSubmissionsPage } from './pages/shared/ProfileSubmissionsPage';
 import { ReportsPage } from './pages/shared/ReportsPage';
@@ -51,9 +50,6 @@ export default function App() {
               <Route path="/register/:companyId" element={<PublicRegistrationPage />} />
             </Route>
 
-            {/* Public SEO Job Distribution Page */}
-            <Route path="/jobs/:slug" element={<PublicJobPage />} />
-
             {/* Staff Sign-In & Role Access Feedback */}
             <Route path="/login" element={<LoginPage />} />
             <Route path="/unauthorized" element={<UnauthorizedPage />} />
@@ -66,13 +62,14 @@ export default function App() {
                 <Route path="requirements/new" element={<RequirementFormPage />} />
                 <Route path="requirements/:requirementId/edit" element={<RequirementFormPage />} />
                 <Route path="requirements/:requirementId" element={<RequirementDetailsPage />} />
-                <Route path="job-distribution" element={<JobDistributionPage />} />
                 <Route path="profiles" element={<ProfileSubmissionsPage mode="admin" />} />
+                <Route path="interviews" element={<InterviewsAutomationPage mode="admin" />} />
                 <Route path="recruiters" element={<RecruitersPage />} />
                 <Route path="targets" element={<Navigate to="/admin" replace />} />
                 <Route path="monthly-targets" element={<Navigate to="/admin" replace />} />
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="offers-onboarding" element={<OffersOnboardingPage mode="admin" />} />
+                <Route path="*" element={<Navigate to="/admin" replace />} />
               </Route>
             </Route>
 
@@ -83,6 +80,7 @@ export default function App() {
                 <Route path="requirements" element={<RecruiterRequirementsPage />} />
                 <Route path="requirements/:requirementId" element={<RequirementDetailsPage scopedToSelf />} />
                 <Route path="profiles" element={<ProfileSubmissionsPage mode="recruiter" />} />
+                <Route path="interviews" element={<InterviewsAutomationPage mode="recruiter" />} />
                 <Route path="targets" element={<Navigate to="/recruiter" replace />} />
                 <Route path="reports" element={<ReportsPage scopedToSelf />} />
                 <Route path="offers-onboarding" element={<OffersOnboardingPage mode="recruiter" />} />

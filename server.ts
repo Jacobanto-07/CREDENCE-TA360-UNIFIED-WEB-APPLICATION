@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -11,16 +12,6 @@ import {
   sanitizeParsedResumeFields,
   sanitizeParsedResumeSummary,
 } from './src/utils/resumeParsingUtils.ts';
-import {
-  buildJobSitemapXml,
-  CANONICAL_SITE_ORIGIN,
-  extractPublicJobSlug,
-  isPublicJobPath,
-  isStaticAssetPath,
-  type PublicJobSitemapEntry,
-  rewriteHtmlForPublicJob,
-  ROBOTS_TXT_CONTENT,
-} from './src/utils/sitemapUtils.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,54 +23,27 @@ const APPS_SCRIPT_ENDPOINT =
   normalizeEndpointUrl(process.env.APPS_SCRIPT_URL || process.env.VITE_APPS_SCRIPT_URL) ||
   DEFAULT_APPS_SCRIPT_ENDPOINT;
 
-const JOB_DISTRIBUTION_ENDPOINT = normalizeEndpointUrl(
-  process.env.JOB_DISTRIBUTION_API_URL || process.env.VITE_JOB_DISTRIBUTION_API_URL
-);
-
 const PORT = Number(process.env.PORT) || 3000;
 
-interface PublicJobsFeedPayload {
-  success?: boolean;
-  data?: {
-    jobs?: PublicJobSitemapEntry[];
-  };
-}
+const ROBOTS_TXT_CONTENT = [
+  'User-agent: *',
+  'Disallow: /admin',
+  'Disallow: /admin/',
+  'Disallow: /recruiter',
+  'Disallow: /recruiter/',
+  'Disallow: /login',
+  'Disallow: /unauthorized',
+  'Disallow: /register',
+  'Disallow: /register/',
+  'Disallow: /api/',
+  '',
+].join('\n');
 
-async function fetchPublicJobsForSitemap(): Promise<PublicJobSitemapEntry[]> {
-  if (!JOB_DISTRIBUTION_ENDPOINT) {
-    return [];
-  }
+const STATIC_ASSET_EXT_REGEX =
+  /\.(?:js|mjs|cjs|css|map|json|xml|txt|ico|png|jpe?g|gif|svg|webp|avif|woff2?|ttf|eot|otf|pdf|zip|webmanifest)$/i;
 
-  let endpointUrl: URL;
-  try {
-    endpointUrl = new URL(JOB_DISTRIBUTION_ENDPOINT);
-    endpointUrl.searchParams.set('action', 'job.listPublic');
-  } catch {
-    return [];
-  }
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8000);
-
-  try {
-    const response = await fetch(endpointUrl.toString(), {
-      method: 'GET',
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      return [];
-    }
-    const parsed = (await response.json()) as PublicJobsFeedPayload;
-    if (parsed?.success !== true || !Array.isArray(parsed?.data?.jobs)) {
-      return [];
-    }
-    return parsed.data.jobs;
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timeoutId);
-  }
+function isStaticAssetPath(pathname: string): boolean {
+  return STATIC_ASSET_EXT_REGEX.test(pathname);
 }
 
 interface AuthMePayload {
@@ -567,8 +531,107 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+const OAUTH_STATE_SECRET =
+  process.env.OAUTH_STATE_SECRET ||
+  process.env.AUTH_HMAC_SECRET ||
+  crypto.randomBytes(32).toString('hex');
+
+interface PendingCalendarOAuth {
+  nonce: string;
+  userId: string;
+  provider: 'google' | 'microsoft';
+  trackerToken: string;
+  redirectUri: string;
+  expectedOrigin: string;
+  expiresAt: number;
+}
+
+const pendingCalendarOAuthMap = new Map<string, PendingCalendarOAuth>();
+
+function pruneExpiredOAuthStates() {
+  const now = Date.now();
+  for (const [key, entry] of pendingCalendarOAuthMap.entries()) {
+    if (entry.expiresAt < now) {
+      pendingCalendarOAuthMap.delete(key);
+    }
+  }
+}
+
+function resolveRequestBaseUrl(req: Request): string {
+  const configuredAppUrl = normalizeEndpointUrl(process.env.APP_URL);
+  if (configuredAppUrl) {
+    return configuredAppUrl.replace(/\/+$/, '');
+  }
+  const host = req.get('x-forwarded-host') || req.get('host') || `localhost:${PORT}`;
+  const proto = (req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+function escapeHtmlAttr(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderOAuthCallbackHtml(payload: {
+  success: boolean;
+  provider: string;
+  accountEmail?: string;
+  message: string;
+  expectedOrigin: string;
+}): string {
+  const serialized = JSON.stringify({
+    type: 'TA360_CALENDAR_OAUTH_RESULT',
+    success: payload.success,
+    provider: payload.provider,
+    accountEmail: payload.accountEmail || '',
+    message: payload.message,
+  });
+  const originJson = JSON.stringify(payload.expectedOrigin || '*');
+  return [
+    '<!DOCTYPE html>',
+    '<html lang="en"><head><meta charset="utf-8" /><title>Calendar Connection — Credence TA360</title>',
+    '<style>body{font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;}',
+    '.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;max-width:420px;width:100%;padding:24px;box-shadow:0 4px 16px rgba(15,23,42,0.06);}',
+    'h1{font-size:18px;margin:0 0 8px 0;}p{font-size:14px;color:#475569;margin:0 0 16px 0;}</style></head><body>',
+    '<div class="card">',
+    `<h1>${payload.success ? 'Calendar Connected' : 'Calendar Connection Failed'}</h1>`,
+    `<p>${escapeHtmlAttr(payload.message)}</p>`,
+    '<p style="font-size:12px;color:#64748b">You can close this window and return to Credence TA360.</p>',
+    '</div>',
+    '<script>',
+    `try { if (window.opener) { window.opener.postMessage(${serialized}, ${originJson}); } } catch (e) {}`,
+    'setTimeout(function(){ window.close(); }, 1200);',
+    '</script></body></html>',
+  ].join('');
+}
+
+async function callAppsScriptPost<T>(action: string, payload: Record<string, unknown>): Promise<{
+  success: boolean;
+  code?: string;
+  message?: string;
+  data?: T;
+}> {
+  const resp = await fetch(APPS_SCRIPT_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify({ action, ...payload }),
+  });
+  return (await resp.json()) as {
+    success: boolean;
+    code?: string;
+    message?: string;
+    data?: T;
+  };
+}
+
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   const standardJsonParser = express.json({ limit: '256kb' });
   const resumeJsonParser = express.json({ limit: '4mb' });
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -1134,25 +1197,453 @@ async function startServer() {
     }
   );
 
+  app.get('/api/calendar/oauth/config', (_req: Request, res: Response) => {
+    const googleClientId = (process.env.GOOGLE_CALENDAR_CLIENT_ID || '').trim();
+    const googleClientSecret = (process.env.GOOGLE_CALENDAR_CLIENT_SECRET || '').trim();
+    const msClientId = (process.env.MICROSOFT_OAUTH_CLIENT_ID || '').trim();
+    const msClientSecret = (process.env.MICROSOFT_OAUTH_CLIENT_SECRET || '').trim();
+    const waToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+    const waPhoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+
+    res.json({
+      success: true,
+      data: {
+        googleConfigured: Boolean(googleClientId && googleClientSecret),
+        microsoftConfigured: Boolean(msClientId && msClientSecret),
+        whatsappConfigured: Boolean(waToken && waPhoneId),
+        geminiConfigured: Boolean(getGeminiClient()),
+      },
+    });
+  });
+
+  app.post('/api/calendar/oauth/authorize-url', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    if (!token) {
+      res.status(401).json({ success: false, code: 'UNAUTHORIZED', message: 'Authentication required.' });
+      return;
+    }
+
+    const authCheck = await verifyTrackerSession(token, ['Admin', 'Recruiter']);
+    if (!authCheck.ok || !authCheck.userId) {
+      res.status(authCheck.status).json({ success: false, code: authCheck.code, message: authCheck.message });
+      return;
+    }
+
+    const body = (req.body || {}) as { provider?: unknown; returnOrigin?: unknown };
+    const provider = cleanInput(body.provider, 20).toLowerCase();
+    if (provider !== 'google' && provider !== 'microsoft') {
+      res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Supported calendar providers are "google" and "microsoft".',
+      });
+      return;
+    }
+
+    pruneExpiredOAuthStates();
+    const baseUrl = resolveRequestBaseUrl(req);
+    const redirectUri = `${baseUrl}/api/calendar/oauth/callback`;
+    const expectedOrigin = cleanInput(body.returnOrigin, 240) || baseUrl;
+    const nonce = crypto.randomBytes(18).toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', OAUTH_STATE_SECRET)
+      .update(`${nonce}.${authCheck.userId}.${provider}`)
+      .digest('base64url');
+    const state = `${nonce}.${sig}`;
+
+    if (provider === 'google') {
+      const clientId = (process.env.GOOGLE_CALENDAR_CLIENT_ID || '').trim();
+      const clientSecret = (process.env.GOOGLE_CALENDAR_CLIENT_SECRET || '').trim();
+      if (!clientId || !clientSecret) {
+        res.status(503).json({
+          success: false,
+          code: 'CALENDAR_OAUTH_UNCONFIGURED',
+          message:
+            'Google Calendar OAuth client credentials (GOOGLE_CALENDAR_CLIENT_ID / GOOGLE_CALENDAR_CLIENT_SECRET) are not configured on the server.',
+        });
+        return;
+      }
+
+      pendingCalendarOAuthMap.set(nonce, {
+        nonce,
+        userId: authCheck.userId,
+        provider: 'google',
+        trackerToken: token,
+        redirectUri,
+        expectedOrigin,
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      });
+
+      const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        access_type: 'offline',
+        prompt: 'consent select_account',
+        include_granted_scopes: 'true',
+        scope: [
+          'https://www.googleapis.com/auth/calendar.events',
+          'https://www.googleapis.com/auth/calendar.readonly',
+          'https://www.googleapis.com/auth/userinfo.email',
+          'https://www.googleapis.com/auth/userinfo.profile',
+        ].join(' '),
+        state,
+      });
+
+      res.json({
+        success: true,
+        data: {
+          provider: 'google',
+          authorizeUrl: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+        },
+      });
+      return;
+    }
+
+    const msClientId = (process.env.MICROSOFT_OAUTH_CLIENT_ID || '').trim();
+    const msClientSecret = (process.env.MICROSOFT_OAUTH_CLIENT_SECRET || '').trim();
+    const msTenant = (process.env.MICROSOFT_OAUTH_TENANT_ID || 'common').trim();
+    if (!msClientId || !msClientSecret) {
+      res.status(503).json({
+        success: false,
+        code: 'CALENDAR_OAUTH_UNCONFIGURED',
+        message:
+          'Microsoft Outlook OAuth credentials (MICROSOFT_OAUTH_CLIENT_ID / MICROSOFT_OAUTH_CLIENT_SECRET) are not configured on the server.',
+      });
+      return;
+    }
+
+    pendingCalendarOAuthMap.set(nonce, {
+      nonce,
+      userId: authCheck.userId,
+      provider: 'microsoft',
+      trackerToken: token,
+      redirectUri,
+      expectedOrigin,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+
+    const msParams = new URLSearchParams({
+      client_id: msClientId,
+      response_type: 'code',
+      redirect_uri: redirectUri,
+      response_mode: 'query',
+      prompt: 'select_account',
+      scope: 'offline_access User.Read Calendars.ReadWrite OnlineMeetings.ReadWrite',
+      state,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        provider: 'microsoft',
+        authorizeUrl: `https://login.microsoftonline.com/${encodeURIComponent(msTenant)}/oauth2/v2.0/authorize?${msParams.toString()}`,
+      },
+    });
+  });
+
+  app.get('/api/calendar/oauth/callback', async (req: Request, res: Response) => {
+    pruneExpiredOAuthStates();
+    const rawState = String(req.query.state || '');
+    const code = String(req.query.code || '');
+    const oauthErr = String(req.query.error_description || req.query.error || '');
+
+    const dotIdx = rawState.indexOf('.');
+    const nonce = dotIdx > 0 ? rawState.slice(0, dotIdx) : '';
+    const sig = dotIdx > 0 ? rawState.slice(dotIdx + 1) : '';
+    const pending = nonce ? pendingCalendarOAuthMap.get(nonce) : undefined;
+    if (nonce) pendingCalendarOAuthMap.delete(nonce);
+
+    if (!pending || pending.expiresAt < Date.now()) {
+      res.status(400).send(
+        renderOAuthCallbackHtml({
+          success: false,
+          provider: 'calendar',
+          message: 'Calendar authorization session expired or invalid. Please retry connecting from Credence TA360.',
+          expectedOrigin: '*',
+        })
+      );
+      return;
+    }
+
+    const expectedSig = crypto
+      .createHmac('sha256', OAUTH_STATE_SECRET)
+      .update(`${pending.nonce}.${pending.userId}.${pending.provider}`)
+      .digest('base64url');
+    if (!sig || sig !== expectedSig) {
+      res.status(403).send(
+        renderOAuthCallbackHtml({
+          success: false,
+          provider: pending.provider,
+          message: 'Invalid OAuth security state signature.',
+          expectedOrigin: pending.expectedOrigin,
+        })
+      );
+      return;
+    }
+
+    if (oauthErr || !code) {
+      res.status(400).send(
+        renderOAuthCallbackHtml({
+          success: false,
+          provider: pending.provider,
+          message: oauthErr || 'Calendar authorization was cancelled.',
+          expectedOrigin: pending.expectedOrigin,
+        })
+      );
+      return;
+    }
+
+    try {
+      let accessToken = '';
+      let refreshToken = '';
+      let expiresIn = 3600;
+      let scopes = '';
+      let accountEmail = '';
+      let displayName = '';
+
+      if (pending.provider === 'google') {
+        const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            code,
+            client_id: (process.env.GOOGLE_CALENDAR_CLIENT_ID || '').trim(),
+            client_secret: (process.env.GOOGLE_CALENDAR_CLIENT_SECRET || '').trim(),
+            redirect_uri: pending.redirectUri,
+            grant_type: 'authorization_code',
+          }),
+        });
+        const tokenJson = (await tokenResp.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+          expires_in?: number;
+          scope?: string;
+          error_description?: string;
+        };
+        if (!tokenResp.ok || !tokenJson.access_token) {
+          throw new Error(tokenJson.error_description || 'Google token exchange failed.');
+        }
+        accessToken = tokenJson.access_token;
+        refreshToken = tokenJson.refresh_token || '';
+        expiresIn = Number(tokenJson.expires_in) || 3600;
+        scopes = tokenJson.scope || 'calendar';
+
+        const profileResp = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const profileJson = (await profileResp.json()) as { email?: string; name?: string };
+        accountEmail = String(profileJson.email || '').trim().toLowerCase();
+        displayName = String(profileJson.name || '').trim();
+      } else {
+        const msTenant = (process.env.MICROSOFT_OAUTH_TENANT_ID || 'common').trim();
+        const tokenResp = await fetch(
+          `https://login.microsoftonline.com/${encodeURIComponent(msTenant)}/oauth2/v2.0/token`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              client_id: (process.env.MICROSOFT_OAUTH_CLIENT_ID || '').trim(),
+              client_secret: (process.env.MICROSOFT_OAUTH_CLIENT_SECRET || '').trim(),
+              code,
+              redirect_uri: pending.redirectUri,
+              grant_type: 'authorization_code',
+              scope: 'offline_access User.Read Calendars.ReadWrite OnlineMeetings.ReadWrite',
+            }),
+          }
+        );
+        const tokenJson = (await tokenResp.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+          expires_in?: number;
+          scope?: string;
+          error_description?: string;
+        };
+        if (!tokenResp.ok || !tokenJson.access_token) {
+          throw new Error(tokenJson.error_description || 'Microsoft token exchange failed.');
+        }
+        accessToken = tokenJson.access_token;
+        refreshToken = tokenJson.refresh_token || '';
+        expiresIn = Number(tokenJson.expires_in) || 3600;
+        scopes = tokenJson.scope || 'Calendars.ReadWrite';
+
+        const meResp = await fetch('https://graph.microsoft.com/v1.0/me', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const meJson = (await meResp.json()) as {
+          mail?: string;
+          userPrincipalName?: string;
+          displayName?: string;
+        };
+        accountEmail = String(meJson.mail || meJson.userPrincipalName || '').trim().toLowerCase();
+        displayName = String(meJson.displayName || '').trim();
+      }
+
+      if (!accountEmail) {
+        throw new Error('Could not determine connected calendar email address.');
+      }
+
+      const saveRes = await callAppsScriptPost('tracker.calendar.saveConnection', {
+        token: pending.trackerToken,
+        provider: pending.provider,
+        accountEmail,
+        displayName,
+        accessToken,
+        refreshToken,
+        expiresIn,
+        scopes,
+      });
+      if (!saveRes.success) {
+        throw new Error(saveRes.message || 'Unable to store calendar connection.');
+      }
+
+      res.send(
+        renderOAuthCallbackHtml({
+          success: true,
+          provider: pending.provider,
+          accountEmail,
+          message: `Connected ${pending.provider === 'google' ? 'Google Calendar' : 'Microsoft Outlook'} (${accountEmail}).`,
+          expectedOrigin: pending.expectedOrigin,
+        })
+      );
+    } catch (err) {
+      res.status(500).send(
+        renderOAuthCallbackHtml({
+          success: false,
+          provider: pending.provider,
+          message: err instanceof Error ? err.message : 'Unable to complete calendar connection.',
+          expectedOrigin: pending.expectedOrigin,
+        })
+      );
+    }
+  });
+
+  app.post('/api/chatbot/reply', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    if (!token) {
+      res.status(401).json({ success: false, code: 'UNAUTHORIZED', message: 'Authentication required.' });
+      return;
+    }
+
+    const authCheck = await verifyTrackerSession(token, ['Admin', 'Recruiter']);
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ success: false, code: authCheck.code, message: authCheck.message });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      submissionId?: unknown;
+      question?: unknown;
+      channel?: unknown;
+      sendToCandidate?: unknown;
+    };
+    const submissionId = cleanInput(body.submissionId, 80);
+    const question = cleanInput(body.question, 1500);
+    const channel = cleanInput(body.channel, 20).toLowerCase() || 'chatbot';
+    const sendToCandidate = Boolean(body.sendToCandidate);
+
+    if (!submissionId || !question) {
+      res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'submissionId and question are required.',
+      });
+      return;
+    }
+
+    try {
+      const ctxRes = await callAppsScriptPost<{
+        context?: Record<string, unknown>;
+        conversation?: { aiPaused?: boolean; takenOverBy?: string; escalated?: boolean };
+      }>('tracker.chatbot.getContext', { token, submissionId });
+
+      if (!ctxRes.success || !ctxRes.data?.context) {
+        res.status(404).json({
+          success: false,
+          code: ctxRes.code || 'NOT_FOUND',
+          message: ctxRes.message || 'Unable to load candidate record.',
+        });
+        return;
+      }
+
+      const conv = ctxRes.data.conversation || {};
+      let aiReplyOverride = '';
+      const ai = getGeminiClient();
+
+      if (!conv.aiPaused && !conv.takenOverBy && ai) {
+        try {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-helium',
+            system_instruction:
+              'You are the Credence TA360 recruitment follow-up assistant. ' +
+              'Answer strictly and ONLY from the VERIFIED_TA360_RECORD JSON provided. ' +
+              'CRITICAL RULES: Never invent, guess, or promise interview results, feedback, selection outcomes, dates, or offer updates. ' +
+              'Only state an offer as sent or accepted if publicOfferStatus is "Sent" or "Accepted". ' +
+              'If selectionStatus is "Pending" or information is missing, politely state it is currently under review and will be shared by the recruiter once finalized. ' +
+              'Keep replies concise (2-4 plain-text sentences).',
+            input: `VERIFIED_TA360_RECORD:\n${JSON.stringify(ctxRes.data.context)}\n\nCANDIDATE QUESTION:\n${question}`,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+          });
+          aiReplyOverride = (interaction.output_text ?? '').trim();
+        } catch {
+          // Fall back cleanly to Apps Script deterministic / Gemini handler below
+          aiReplyOverride = '';
+        }
+      }
+
+      const askRes = await callAppsScriptPost('tracker.chatbot.ask', {
+        token,
+        submissionId,
+        question,
+        channel,
+        sendToCandidate,
+        aiReplyOverride: aiReplyOverride || undefined,
+      });
+
+      if (!askRes.success) {
+        res.status(400).json({
+          success: false,
+          code: askRes.code || 'CHATBOT_ERROR',
+          message: askRes.message || 'Unable to process follow-up reply.',
+        });
+        return;
+      }
+
+      res.json({ success: true, data: askRes.data });
+    } catch (err) {
+      res.status(502).json({
+        success: false,
+        code: 'CHATBOT_FAILED',
+        message: err instanceof Error ? err.message : 'Unable to generate AI follow-up reply.',
+      });
+    }
+  });
+
+  app.get('/api/whatsapp/webhook', (req: Request, res: Response) => {
+    const mode = String(req.query['hub.mode'] || '');
+    const verifyToken = String(req.query['hub.verify_token'] || '');
+    const challenge = String(req.query['hub.challenge'] || '');
+    const configured = (process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim();
+
+    if (mode === 'subscribe' && configured && verifyToken === configured) {
+      res.status(200).send(challenge);
+      return;
+    }
+    res.sendStatus(403);
+  });
+
+  app.post('/api/whatsapp/webhook', (_req: Request, res: Response) => {
+    // Acknowledge Meta WhatsApp Cloud API delivery receipts/webhooks cleanly
+    res.sendStatus(200);
+  });
+
   app.get('/robots.txt', (_req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.status(200).send(ROBOTS_TXT_CONTENT);
-  });
-
-  app.get('/sitemap.xml', async (_req: Request, res: Response) => {
-    try {
-      const jobs = await fetchPublicJobsForSitemap();
-      const xml = buildJobSitemapXml(jobs, CANONICAL_SITE_ORIGIN);
-      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=300');
-      res.status(200).send(xml);
-    } catch {
-      const fallbackXml = buildJobSitemapXml([], CANONICAL_SITE_ORIGIN);
-      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store');
-      res.status(200).send(fallbackXml);
-    }
   });
 
   app.all('/api/*', (_req: Request, res: Response) => {
@@ -1168,10 +1659,8 @@ async function startServer() {
     if (
       (req.method === 'GET' || req.method === 'HEAD') &&
       !req.path.startsWith('/api/') &&
-      req.path !== '/sitemap.xml' &&
       req.path !== '/robots.txt' &&
-      !isStaticAssetPath(req.path) &&
-      !isPublicJobPath(req.path)
+      !isStaticAssetPath(req.path)
     ) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     }
@@ -1188,16 +1677,9 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (req: Request, res: Response) => {
+    app.get('*', (_req: Request, res: Response) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
-        const slug = extractPublicJobSlug(req.path);
-        if (slug) {
-          const html = fs.readFileSync(indexFile, 'utf-8');
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          res.status(200).send(rewriteHtmlForPublicJob(html, slug));
-          return;
-        }
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         res.sendFile(indexFile);
       } else {

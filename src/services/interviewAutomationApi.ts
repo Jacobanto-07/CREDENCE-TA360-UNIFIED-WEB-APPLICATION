@@ -1,0 +1,444 @@
+import { postAppsScriptTracker, TrackerApiError } from './trackerApi';
+import type {
+  AvailabilityCheckResult,
+  BackendAutomationCapabilities,
+  CalendarProvider,
+  CalendarStatusResponse,
+  CandidateConsent,
+  ChatbotAskResult,
+  ChatbotContextResponse,
+  CommunicationLogEntry,
+  FollowupConversation,
+  FollowupOverviewResponse,
+  FollowupRule,
+  InterviewScheduleRecord,
+  MessageChannel,
+  ScheduleListResponse,
+  UpsertInterviewScheduleInput,
+} from '../types/interviewAutomation';
+
+function requireToken(token: string | null): string {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  return token;
+}
+
+export async function fetchServerOAuthCapabilities(): Promise<Partial<BackendAutomationCapabilities> | null> {
+  try {
+    const resp = await fetch('/api/calendar/oauth/config', { method: 'GET' });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      success?: boolean;
+      data?: Partial<BackendAutomationCapabilities>;
+    };
+    return json.success && json.data ? json.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCalendarStatus(token: string): Promise<CalendarStatusResponse> {
+  requireToken(token);
+  const [gasStatus, serverCaps] = await Promise.all([
+    postAppsScriptTracker<CalendarStatusResponse>('tracker.calendar.getStatus', { token }),
+    fetchServerOAuthCapabilities(),
+  ]);
+  return {
+    ...gasStatus,
+    capabilities: {
+      googleConfigured: Boolean(
+        serverCaps?.googleConfigured || gasStatus.capabilities?.googleConfigured
+      ),
+      microsoftConfigured: Boolean(
+        serverCaps?.microsoftConfigured || gasStatus.capabilities?.microsoftConfigured
+      ),
+      whatsappConfigured: Boolean(
+        serverCaps?.whatsappConfigured || gasStatus.capabilities?.whatsappConfigured
+      ),
+      geminiConfigured: Boolean(
+        serverCaps?.geminiConfigured || gasStatus.capabilities?.geminiConfigured
+      ),
+    },
+  };
+}
+
+export async function startCalendarOAuthFlow(
+  token: string,
+  provider: CalendarProvider
+): Promise<{ accountEmail: string; provider: CalendarProvider }> {
+  requireToken(token);
+  const returnOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  let resp: Response;
+  try {
+    resp = await fetch('/api/calendar/oauth/authorize-url', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ provider, returnOrigin }),
+    });
+  } catch {
+    throw new TrackerApiError(
+      'OAUTH_SERVER_UNAVAILABLE',
+      'Interactive Calendar OAuth server is unavailable in static preview. You can still send universal .ics invitations from any email provider.'
+    );
+  }
+
+  const parsed = (await resp.json().catch(() => null)) as {
+    success?: boolean;
+    code?: string;
+    message?: string;
+    data?: { authorizeUrl?: string };
+  } | null;
+
+  if (!resp.ok || !parsed?.success || !parsed.data?.authorizeUrl) {
+    throw new TrackerApiError(
+      parsed?.code || 'CALENDAR_OAUTH_UNAVAILABLE',
+      parsed?.message ||
+        'Unable to initialize Calendar OAuth connection. Check server OAuth credentials.'
+    );
+  }
+
+  const authorizeUrl = parsed.data.authorizeUrl;
+  const popup = window.open(
+    authorizeUrl,
+    'ta360-calendar-oauth',
+    'width=540,height=680,menubar=no,toolbar=no,status=no'
+  );
+  if (!popup) {
+    throw new TrackerApiError(
+      'POPUP_BLOCKED',
+      'Popup window was blocked by your browser. Please allow popups and try again.'
+    );
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new TrackerApiError('OAUTH_TIMEOUT', 'Calendar connection timed out.'));
+    }, 180000);
+
+    const pollClosed = window.setInterval(() => {
+      if (popup.closed && !settled) {
+        window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            reject(
+              new TrackerApiError(
+                'OAUTH_CANCELLED',
+                'Calendar connection window was closed before completion.'
+              )
+            );
+          }
+        }, 400);
+      }
+    }, 500);
+
+    function onMessage(event: MessageEvent) {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as {
+        type?: string;
+        success?: boolean;
+        provider?: CalendarProvider;
+        accountEmail?: string;
+        message?: string;
+      } | null;
+      if (!data || data.type !== 'TA360_CALENDAR_OAUTH_RESULT') return;
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (data.success) {
+        resolve({
+          provider: data.provider || provider,
+          accountEmail: data.accountEmail || '',
+        });
+      } else {
+        reject(
+          new TrackerApiError(
+            'OAUTH_FAILED',
+            data.message || 'Calendar authorization failed.'
+          )
+        );
+      }
+    }
+
+    function cleanup() {
+      window.removeEventListener('message', onMessage);
+      window.clearTimeout(timeoutId);
+      window.clearInterval(pollClosed);
+    }
+
+    window.addEventListener('message', onMessage);
+  });
+}
+
+export async function disconnectCalendarProvider(
+  token: string,
+  provider?: CalendarProvider
+): Promise<void> {
+  requireToken(token);
+  await postAppsScriptTracker('tracker.calendar.disconnect', {
+    token,
+    provider,
+  });
+}
+
+export async function checkInterviewAvailability(
+  token: string,
+  input: {
+    startTimeIso: string;
+    endTimeIso: string;
+    timezone: string;
+    submissionId?: string;
+    interviewerEmail?: string;
+    excludeScheduleId?: string;
+  }
+): Promise<AvailabilityCheckResult> {
+  requireToken(token);
+  return postAppsScriptTracker<AvailabilityCheckResult>('tracker.calendar.checkAvailability', {
+    token,
+    ...input,
+  });
+}
+
+export async function fetchInterviewSchedules(
+  token: string,
+  submissionId?: string
+): Promise<ScheduleListResponse> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<ScheduleListResponse>('tracker.schedule.list', {
+    token,
+    submissionId,
+  });
+  return {
+    schedules: Array.isArray(res.schedules) ? res.schedules : [],
+    calendarConnection: res.calendarConnection ?? null,
+    capabilities: res.capabilities ?? {
+      googleConfigured: false,
+      microsoftConfigured: false,
+      whatsappConfigured: false,
+      geminiConfigured: false,
+    },
+  };
+}
+
+export async function createInterviewSchedule(
+  token: string,
+  input: UpsertInterviewScheduleInput
+): Promise<InterviewScheduleRecord> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ schedule: InterviewScheduleRecord }>(
+    'tracker.schedule.create',
+    { token, ...input }
+  );
+  return res.schedule;
+}
+
+export async function rescheduleInterviewSchedule(
+  token: string,
+  input: UpsertInterviewScheduleInput & { scheduleId: string }
+): Promise<InterviewScheduleRecord> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ schedule: InterviewScheduleRecord }>(
+    'tracker.schedule.reschedule',
+    { token, ...input }
+  );
+  return res.schedule;
+}
+
+export async function cancelInterviewSchedule(
+  token: string,
+  scheduleId: string,
+  reason: string
+): Promise<InterviewScheduleRecord> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ schedule: InterviewScheduleRecord }>(
+    'tracker.schedule.cancel',
+    { token, scheduleId, reason }
+  );
+  return res.schedule;
+}
+
+export async function completeInterviewSchedule(
+  token: string,
+  input: {
+    scheduleId: string;
+    interviewFeedback?: string;
+    interviewResult?: 'Pending' | 'Pass' | 'Fail' | 'On Hold';
+    overallSelectionStatus?: 'Pending' | 'Selected' | 'Not Selected' | 'On Hold';
+  }
+): Promise<InterviewScheduleRecord> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ schedule: InterviewScheduleRecord }>(
+    'tracker.schedule.complete',
+    { token, ...input }
+  );
+  return res.schedule;
+}
+
+export async function fetchFollowupOverview(
+  token: string,
+  submissionId?: string
+): Promise<FollowupOverviewResponse> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<FollowupOverviewResponse>('tracker.followup.overview', {
+    token,
+    submissionId,
+  });
+  return {
+    rules: Array.isArray(res.rules) ? res.rules : [],
+    consents: Array.isArray(res.consents) ? res.consents : [],
+    conversations: Array.isArray(res.conversations) ? res.conversations : [],
+    logs: Array.isArray(res.logs) ? res.logs : [],
+    capabilities: res.capabilities ?? {
+      googleConfigured: false,
+      microsoftConfigured: false,
+      whatsappConfigured: false,
+      geminiConfigured: false,
+    },
+  };
+}
+
+export async function updateFollowupRule(
+  token: string,
+  rule: {
+    ruleId: string;
+    delayMinutes: number;
+    channel: 'email' | 'whatsapp' | 'both';
+    enabled: boolean;
+    subjectTemplate: string;
+    templateText: string;
+  }
+): Promise<FollowupRule> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ rule: FollowupRule }>('tracker.followup.updateRule', {
+    token,
+    ...rule,
+  });
+  return res.rule;
+}
+
+export async function updateCandidateConsent(
+  token: string,
+  input: {
+    submissionId: string;
+    emailConsent?: boolean;
+    whatsappConsent?: boolean;
+    optOutReason?: string;
+  }
+): Promise<CandidateConsent> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ consent: CandidateConsent }>(
+    'tracker.followup.setConsent',
+    { token, ...input }
+  );
+  return res.consent;
+}
+
+export async function sendManualFollowupMessage(
+  token: string,
+  input: {
+    submissionId: string;
+    channel: 'email' | 'whatsapp';
+    subject?: string;
+    message: string;
+    stage?: string;
+  }
+): Promise<{ log: CommunicationLogEntry; conversation: FollowupConversation }> {
+  requireToken(token);
+  return postAppsScriptTracker<{ log: CommunicationLogEntry; conversation: FollowupConversation }>(
+    'tracker.followup.sendManual',
+    { token, ...input }
+  );
+}
+
+export async function runScheduledFollowupsNow(
+  token: string
+): Promise<{ evaluated: number; dispatched: number; executedAt: string }> {
+  requireToken(token);
+  return postAppsScriptTracker<{ evaluated: number; dispatched: number; executedAt: string }>(
+    'tracker.followup.runScheduler',
+    { token }
+  );
+}
+
+export async function fetchChatbotContext(
+  token: string,
+  submissionId: string
+): Promise<ChatbotContextResponse> {
+  requireToken(token);
+  return postAppsScriptTracker<ChatbotContextResponse>('tracker.chatbot.getContext', {
+    token,
+    submissionId,
+  });
+}
+
+export async function controlChatbotConversation(
+  token: string,
+  submissionId: string,
+  controlAction: 'pause' | 'resume' | 'takeover' | 'escalate' | 'resolve_escalation',
+  reason?: string
+): Promise<FollowupConversation> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ conversation: FollowupConversation }>(
+    'tracker.chatbot.control',
+    { token, submissionId, controlAction, reason }
+  );
+  return res.conversation;
+}
+
+export async function askChatbotGroundedReply(
+  token: string,
+  input: {
+    submissionId: string;
+    question: string;
+    channel: MessageChannel;
+    sendToCandidate?: boolean;
+  }
+): Promise<ChatbotAskResult> {
+  requireToken(token);
+
+  try {
+    const resp = await fetch('/api/chatbot/reply', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(input),
+    });
+
+    if (resp.status !== 404) {
+      const parsed = (await resp.json().catch(() => null)) as {
+        success?: boolean;
+        code?: string;
+        message?: string;
+        data?: ChatbotAskResult;
+      } | null;
+      if (!resp.ok || !parsed?.success || !parsed.data) {
+        throw new TrackerApiError(
+          parsed?.code || 'CHATBOT_FAILED',
+          parsed?.message || 'Unable to generate AI follow-up reply.'
+        );
+      }
+      return parsed.data;
+    }
+  } catch (err) {
+    if (err instanceof TrackerApiError) {
+      throw err;
+    }
+    // Fall through to Apps Script endpoint when Express /api/* is absent
+  }
+
+  return postAppsScriptTracker<ChatbotAskResult>('tracker.chatbot.ask', {
+    token,
+    ...input,
+  });
+}

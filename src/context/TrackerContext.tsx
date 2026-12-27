@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  deleteRequirement,
   fetchTrackerState,
   generateRequirementJd,
   setDailyTarget,
@@ -40,6 +41,7 @@ interface TrackerContextValue {
   refresh: () => Promise<void>;
   saveUser: (input: UpsertUserInput) => Promise<TrackerUser>;
   saveRequirement: (input: UpsertRequirementInput) => Promise<HiringRequirement>;
+  removeRequirement: (requirementId: string) => Promise<void>;
   generateJd: (input: GenerateJdInput) => Promise<string>;
   saveDailyTarget: (input: SetDailyTargetInput) => Promise<void>;
   saveMonthlyTarget: (input: SetMonthlyTargetInput) => Promise<MonthlyTarget>;
@@ -130,6 +132,23 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         setState(res.state);
         setBackendSynced(res.meta.backendSynced);
         return res.requirement;
+      } catch (err) {
+        handleAuthFailure(err);
+        throw err;
+      }
+    },
+    [token, handleAuthFailure]
+  );
+
+  const removeRequirement = useCallback(
+    async (requirementId: string) => {
+      if (!token) {
+        throw new Error('Authentication required.');
+      }
+      try {
+        const res = await deleteRequirement(token, requirementId);
+        setState(res.state);
+        setBackendSynced(res.meta.backendSynced);
       } catch (err) {
         handleAuthFailure(err);
         throw err;
@@ -232,6 +251,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       refresh,
       saveUser,
       saveRequirement,
+      removeRequirement,
       generateJd,
       saveDailyTarget,
       saveMonthlyTarget,
@@ -246,6 +266,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       refresh,
       saveUser,
       saveRequirement,
+      removeRequirement,
       generateJd,
       saveDailyTarget,
       saveMonthlyTarget,

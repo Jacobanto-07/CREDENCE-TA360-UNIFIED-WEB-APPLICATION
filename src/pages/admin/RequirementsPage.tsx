@@ -17,6 +17,7 @@ import { JobDescriptionModal } from '../../components/tracker/JobDescriptionModa
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import { updateProfileStage } from '../../services/profileSubmissionApi';
+import { TrackerApiError } from '../../services/trackerApi';
 import type { UpdateProfileStageInput } from '../../types/profileSubmission';
 import type { HiringRequirement, RequirementStatus } from '../../types/tracker';
 
@@ -32,7 +33,7 @@ interface RequirementsLocationState {
 export function RequirementsPage() {
   const { token, hasRole } = useAuth();
   const isAdmin = hasRole(['Admin']);
-  const { state } = useTracker();
+  const { state, removeRequirement, refresh } = useTracker();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -50,6 +51,8 @@ export function RequirementsPage() {
   const [editingReq, setEditingReq] = useState<HiringRequirement | null>(null);
   const [matchingReq, setMatchingReq] = useState<HiringRequirement | null>(null);
   const [deletingReq, setDeletingReq] = useState<HiringRequirement | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [filterStatus, setFilterStatus] = useState<FilterStatus>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -82,6 +85,62 @@ export function RequirementsPage() {
       );
     });
   }, [state.requirements, filterStatus, searchQuery]);
+
+  async function handleConfirmDelete() {
+    if (!deletingReq || deleting) return;
+    if (!isAdmin || !token) {
+      const msg = 'Only authenticated Admin users can delete job posts.';
+      setDeleteError(msg);
+      setFeedback({ type: 'error', text: msg });
+      return;
+    }
+
+    const target = deletingReq;
+    setDeleting(true);
+    setDeleteError(null);
+    setFeedback(null);
+    try {
+      await removeRequirement(target.requirementId);
+      if (viewingJdReq?.requirementId === target.requirementId) {
+        setViewingJdReq(null);
+      }
+      if (editingReq?.requirementId === target.requirementId) {
+        setEditingReq(null);
+      }
+      if (matchingReq?.requirementId === target.requirementId) {
+        setMatchingReq(null);
+      }
+      setDeletingReq(null);
+      setDeleteError(null);
+      try {
+        await refresh();
+      } catch {
+        // State was already updated from the delete response
+      }
+      setFeedback({
+        type: 'success',
+        text: `Permanently deleted "${target.jobTitle}" (${target.requirementId}).`,
+      });
+    } catch (err) {
+      const message =
+        err instanceof TrackerApiError && err.code === 'UNKNOWN_ACTION'
+          ? 'Delete API (tracker.deleteRequirement) is not yet deployed on your Google Apps Script Web App. Redeploy docs/Code.tracker.gs as a new version and try again.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to delete requirement.';
+      setDeleteError(message);
+      setFeedback({ type: 'error', text: message });
+      if (err instanceof TrackerApiError && err.code === 'NOT_FOUND') {
+        try {
+          await refresh();
+        } catch {
+          // Keep original NOT_FOUND error visible
+        }
+      }
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -285,8 +344,12 @@ export function RequirementsPage() {
                           {isAdmin && (
                             <button
                               type="button"
-                              onClick={() => setDeletingReq(req)}
-                              className="min-h-[34px] px-2.5 py-1 rounded-md border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1"
+                              disabled={deleting}
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeletingReq(req);
+                              }}
+                              className="min-h-[34px] px-2.5 py-1 rounded-md border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1 disabled:opacity-50"
                             >
                               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>Delete</span>
@@ -336,7 +399,17 @@ export function RequirementsPage() {
         title="Delete Requirement"
         itemLabel={deletingReq?.jobTitle ?? ''}
         itemMeta={deletingReq ? `Requirement ID: ${deletingReq.requirementId}` : undefined}
-        onClose={() => setDeletingReq(null)}
+        warningText="Only this requirement row will be permanently removed from Google Sheets. Existing candidate submissions, stage history, and uploaded resumes remain preserved."
+        confirmLabel="Delete Permanently"
+        deleting={deleting}
+        error={deleteError}
+        onConfirm={handleConfirmDelete}
+        onClose={() => {
+          if (!deleting) {
+            setDeletingReq(null);
+            setDeleteError(null);
+          }
+        }}
       />
     </div>
   );

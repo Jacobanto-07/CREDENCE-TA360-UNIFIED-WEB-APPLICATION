@@ -119,6 +119,13 @@ function dispatchTrackerAction_(body) {
     }
   }
 
+  if (typeof dispatchInterviewAutomationAction_ === 'function') {
+    var interviewAutoResponse = dispatchInterviewAutomationAction_(action, body);
+    if (interviewAutoResponse !== null) {
+      return interviewAutoResponse;
+    }
+  }
+
   try {
     if (action === 'tracker.authRequestOtp') {
       return trackerJsonResponse_({
@@ -163,6 +170,13 @@ function dispatchTrackerAction_(body) {
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerUpsertRequirement_(body.requirement),
+      });
+    }
+    if (action === 'tracker.deleteRequirement') {
+      authorizeTracker_(body, ['Admin']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerDeleteRequirement_(body),
       });
     }
     if (action === 'tracker.generateJd') {
@@ -249,6 +263,9 @@ function setupTrackerSheets() {
   }
   if (typeof setupOffersOnboardingSheets_ === 'function') {
     setupOffersOnboardingSheets_(ss);
+  }
+  if (typeof setupInterviewAutomationSheets_ === 'function') {
+    setupInterviewAutomationSheets_(ss);
   }
   ensureDefaultAdminSeed_(ss);
   getAuthHmacSecret_();
@@ -890,6 +907,68 @@ function handleTrackerUpsertRequirement_(input) {
 
     return {
       requirement: savedRequirement,
+      state: readAllTrackerState_(),
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleTrackerDeleteRequirement_(input) {
+  var reqId = '';
+  if (typeof input === 'string') {
+    reqId = input.trim();
+  } else if (input && typeof input === 'object') {
+    reqId = String(
+      input.requirementId != null
+        ? input.requirementId
+        : input.requirement && input.requirement.requirementId != null
+          ? input.requirement.requirementId
+          : ''
+    ).trim();
+  }
+
+  if (!reqId) {
+    throw trackerError_('VALIDATION_ERROR', 'requirementId is required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    var sheet = ensureTrackerSheet_(
+      ss,
+      TRACKER_SHEET_NAMES.REQUIREMENTS,
+      TRACKER_HEADERS.REQUIREMENTS
+    );
+
+    var values = sheet.getDataRange().getValues();
+    var targetRowIndex = -1;
+    for (var r = 1; r < values.length; r++) {
+      if (String(values[r][0] || '').trim() === reqId) {
+        targetRowIndex = r + 1;
+        break;
+      }
+    }
+
+    if (targetRowIndex < 2) {
+      throw trackerError_('NOT_FOUND', 'Requirement not found: ' + reqId);
+    }
+
+    // Delete only the targeted row in Requirements; preserve Profile_Submissions,
+    // Profile_Stage_History, Daily_Submissions, Targets, and Drive resumes intact.
+    sheet.deleteRow(targetRowIndex);
+    if (
+      typeof SpreadsheetApp !== 'undefined' &&
+      SpreadsheetApp &&
+      typeof SpreadsheetApp.flush === 'function'
+    ) {
+      SpreadsheetApp.flush();
+    }
+
+    return {
+      deleted: true,
+      requirementId: reqId,
       state: readAllTrackerState_(),
     };
   } finally {

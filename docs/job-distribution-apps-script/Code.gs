@@ -475,7 +475,18 @@ function handleJobDistDelete_(body) {
       throw jobDistError_('NOT_FOUND', 'Job listing not found.');
     }
 
+    if (found.rowNumber < 2) {
+      throw jobDistError_('NOT_FOUND', 'Job listing not found.');
+    }
+
     sheet.deleteRow(found.rowNumber);
+    if (
+      typeof SpreadsheetApp !== 'undefined' &&
+      SpreadsheetApp &&
+      typeof SpreadsheetApp.flush === 'function'
+    ) {
+      SpreadsheetApp.flush();
+    }
     return { deleted: true, jobId: jobId };
   } finally {
     lock.releaseLock();

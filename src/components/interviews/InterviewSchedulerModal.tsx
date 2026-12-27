@@ -1,0 +1,576 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CalendarClock,
+  CheckCircle2,
+  Loader2,
+  Video,
+  X,
+} from 'lucide-react';
+import type { ProfileSubmission } from '../../types/profileSubmission';
+import type { HiringRequirement } from '../../types/tracker';
+import type {
+  AvailabilityCheckResult,
+  CalendarConnectionMeta,
+  InterviewScheduleRecord,
+  UpsertInterviewScheduleInput,
+} from '../../types/interviewAutomation';
+
+interface InterviewSchedulerModalProps {
+  open: boolean;
+  candidates: ProfileSubmission[];
+  requirements: HiringRequirement[];
+  editingSchedule: InterviewScheduleRecord | null;
+  preselectedSubmissionId?: string;
+  calendarConnection: CalendarConnectionMeta | null;
+  onClose: () => void;
+  onCheckAvailability: (input: {
+    startTimeIso: string;
+    endTimeIso: string;
+    timezone: string;
+    submissionId?: string;
+    interviewerEmail?: string;
+    excludeScheduleId?: string;
+  }) => Promise<AvailabilityCheckResult>;
+  onSave: (
+    input: UpsertInterviewScheduleInput,
+    isReschedule: boolean
+  ) => Promise<void>;
+}
+
+const ROUND_PRESETS = [
+  'Screening',
+  'Technical Round 1',
+  'Technical Round 2',
+  'Managerial Round',
+  'HR Round',
+  'Final Round',
+];
+
+const TIMEZONES = [
+  'Asia/Kolkata',
+  'UTC',
+  'America/New_York',
+  'America/Los_Angeles',
+  'Europe/London',
+  'Asia/Dubai',
+  'Asia/Singapore',
+];
+
+function toLocalDateTimeInputValue(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function defaultStartLocal(): string {
+  const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  d.setMinutes(0, 0, 0);
+  return toLocalDateTimeInputValue(d.toISOString());
+}
+
+export function InterviewSchedulerModal({
+  open,
+  candidates,
+  requirements,
+  editingSchedule,
+  preselectedSubmissionId,
+  calendarConnection,
+  onClose,
+  onCheckAvailability,
+  onSave,
+}: InterviewSchedulerModalProps) {
+  const isReschedule = Boolean(editingSchedule);
+
+  const [submissionId, setSubmissionId] = useState('');
+  const [roundName, setRoundName] = useState('Technical Round 1');
+  const [roundNumber, setRoundNumber] = useState(1);
+  const [startLocal, setStartLocal] = useState(defaultStartLocal);
+  const [durationMinutes, setDurationMinutes] = useState(45);
+  const [timezone, setTimezone] = useState('Asia/Kolkata');
+  const [interviewerName, setInterviewerName] = useState('');
+  const [interviewerEmail, setInterviewerEmail] = useState('');
+  const [attendeeEmails, setAttendeeEmails] = useState('');
+  const [customMeetUrl, setCustomMeetUrl] = useState('');
+  const [notes, setNotes] = useState('');
+  const [sendInvites, setSendInvites] = useState(true);
+  const [overrideConflict, setOverrideConflict] = useState(false);
+
+  const [checkingAvail, setCheckingAvail] = useState(false);
+  const [availability, setAvailability] = useState<AvailabilityCheckResult | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reqTitleMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of requirements) {
+      map.set(r.requirementId, r.jobTitle);
+    }
+    return map;
+  }, [requirements]);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setAvailability(null);
+    setOverrideConflict(false);
+
+    if (editingSchedule) {
+      setSubmissionId(editingSchedule.submissionId);
+      setRoundName(editingSchedule.roundName);
+      setRoundNumber(editingSchedule.roundNumber || 1);
+      setStartLocal(toLocalDateTimeInputValue(editingSchedule.startTimeIso));
+      const sMs = Date.parse(editingSchedule.startTimeIso);
+      const eMs = Date.parse(editingSchedule.endTimeIso);
+      setDurationMinutes(
+        Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs
+          ? Math.max(15, Math.round((eMs - sMs) / 60000))
+          : 45
+      );
+      setTimezone(editingSchedule.timezone || 'Asia/Kolkata');
+      setInterviewerName(editingSchedule.interviewerName);
+      setInterviewerEmail(editingSchedule.interviewerEmail);
+      setAttendeeEmails(editingSchedule.attendeeEmails || '');
+      setCustomMeetUrl(
+        editingSchedule.meetingProvider === 'custom' ? editingSchedule.meetUrl : ''
+      );
+      setNotes(editingSchedule.notes || '');
+      setSendInvites(true);
+    } else {
+      setSubmissionId(preselectedSubmissionId || candidates[0]?.submissionId || '');
+      setRoundName('Technical Round 1');
+      setRoundNumber(1);
+      setStartLocal(defaultStartLocal());
+      setDurationMinutes(45);
+      setTimezone('Asia/Kolkata');
+      setInterviewerName('');
+      setInterviewerEmail('');
+      setAttendeeEmails('');
+      setCustomMeetUrl('');
+      setNotes('');
+      setSendInvites(true);
+    }
+  }, [open, editingSchedule, preselectedSubmissionId, candidates]);
+
+  if (!open) return null;
+
+  const selectedCandidate = candidates.find((c) => c.submissionId === submissionId) || null;
+
+  function computeIsoWindow(): { startTimeIso: string; endTimeIso: string } | null {
+    if (!startLocal) return null;
+    const start = new Date(startLocal);
+    if (Number.isNaN(start.getTime())) return null;
+    const end = new Date(start.getTime() + durationMinutes * 60000);
+    return { startTimeIso: start.toISOString(), endTimeIso: end.toISOString() };
+  }
+
+  async function handleRunAvailabilityCheck() {
+    setError(null);
+    const windowIso = computeIsoWindow();
+    if (!windowIso) {
+      setError('Select a valid start date and time first.');
+      return;
+    }
+
+    setCheckingAvail(true);
+    try {
+      const res = await onCheckAvailability({
+        ...windowIso,
+        timezone,
+        submissionId,
+        interviewerEmail: interviewerEmail.trim() || undefined,
+        excludeScheduleId: editingSchedule?.scheduleId,
+      });
+      setAvailability(res);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to check calendar availability.'
+      );
+    } finally {
+      setCheckingAvail(false);
+    }
+  }
+
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError(null);
+
+    if (!submissionId) {
+      setError('Please select a candidate.');
+      return;
+    }
+    const windowIso = computeIsoWindow();
+    if (!windowIso) {
+      setError('Valid interview start date and time are required.');
+      return;
+    }
+    if (!interviewerName.trim()) {
+      setError('Interviewer name is required.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(interviewerEmail.trim())) {
+      setError('Enter a valid interviewer email address (any email provider supported).');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSave(
+        {
+          scheduleId: editingSchedule?.scheduleId,
+          submissionId,
+          roundName: roundName.trim(),
+          roundNumber,
+          startTimeIso: windowIso.startTimeIso,
+          endTimeIso: windowIso.endTimeIso,
+          timezone,
+          interviewerName: interviewerName.trim(),
+          interviewerEmail: interviewerEmail.trim().toLowerCase(),
+          attendeeEmails: attendeeEmails.trim(),
+          customMeetUrl: customMeetUrl.trim() || undefined,
+          notes: notes.trim(),
+          ignoreConflicts: overrideConflict,
+          sendInvites,
+        },
+        isReschedule
+      );
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to save interview schedule.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const autoMeetNote =
+    calendarConnection?.status === 'Connected'
+      ? calendarConnection.provider === 'google'
+        ? `Connected Google Calendar (${calendarConnection.accountEmail}) will generate a unique Google Meet link automatically.`
+        : `Connected Microsoft Outlook (${calendarConnection.accountEmail}) will generate a unique Microsoft Teams link automatically.`
+      : 'No external calendar connected — TA360 will send a universal .ics calendar invitation via email. You can also paste an optional meeting URL below.';
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+      <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-xl">
+        <div className="sticky top-0 bg-white border-b border-slate-200 px-5 py-4 flex items-start justify-between gap-3 z-10">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-slate-900">
+              {isReschedule ? 'Reschedule Interview & Update Invite' : 'Schedule Interview'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Works with GoDaddy, Outlook, Yahoo, Gmail, and custom email domains.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close scheduler"
+            className="min-h-[36px] min-w-[36px] rounded-lg text-slate-500 hover:bg-slate-100 inline-flex items-center justify-center"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4">
+          {error && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 flex items-start gap-2"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900 flex items-start gap-2">
+            <Video className="h-4 w-4 text-blue-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{autoMeetNote}</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="sm:col-span-2">
+              <label htmlFor="sched-candidate" className="block text-xs font-medium text-slate-700 mb-1">
+                Candidate <span className="text-red-600">*</span>
+              </label>
+              <select
+                id="sched-candidate"
+                value={submissionId}
+                disabled={isReschedule}
+                onChange={(e) => setSubmissionId(e.target.value)}
+                className="w-full h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 disabled:bg-slate-100 focus:border-blue-700 focus:outline-none"
+              >
+                <option value="">Select candidate...</option>
+                {candidates.map((c) => (
+                  <option key={c.submissionId} value={c.submissionId}>
+                    {c.candidateName} ({c.email}) — {reqTitleMap.get(c.requirementId) || c.requirementId}
+                  </option>
+                ))}
+              </select>
+              {selectedCandidate && (
+                <p className="text-[11px] text-slate-500 mt-1 font-mono">
+                  Invite recipient: {selectedCandidate.email}
+                  {selectedCandidate.mobile ? ` · ${selectedCandidate.mobile}` : ''}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="sched-round" className="block text-xs font-medium text-slate-700 mb-1">
+                Interview Round <span className="text-red-600">*</span>
+              </label>
+              <select
+                id="sched-round"
+                value={roundName}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setRoundName(val);
+                  const idx = ROUND_PRESETS.indexOf(val);
+                  if (idx !== -1) setRoundNumber(idx + 1);
+                }}
+                className="w-full h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+              >
+                {ROUND_PRESETS.map((preset) => (
+                  <option key={preset} value={preset}>
+                    {preset}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="sched-tz" className="block text-xs font-medium text-slate-700 mb-1">
+                Timezone
+              </label>
+              <select
+                id="sched-tz"
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                className="w-full h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+              >
+                {TIMEZONES.map((tz) => (
+                  <option key={tz} value={tz}>
+                    {tz}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="sched-start" className="block text-xs font-medium text-slate-700 mb-1">
+                Start Date &amp; Time <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="sched-start"
+                type="datetime-local"
+                value={startLocal}
+                onChange={(e) => {
+                  setStartLocal(e.target.value);
+                  setAvailability(null);
+                }}
+                className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm font-mono text-slate-900 focus:border-blue-700 focus:outline-none"
+                required
+              />
+            </div>
+
+            <div>
+              <label htmlFor="sched-duration" className="block text-xs font-medium text-slate-700 mb-1">
+                Duration
+              </label>
+              <select
+                id="sched-duration"
+                value={durationMinutes}
+                onChange={(e) => {
+                  setDurationMinutes(Number(e.target.value));
+                  setAvailability(null);
+                }}
+                className="w-full h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+              >
+                <option value={30}>30 minutes</option>
+                <option value={45}>45 minutes</option>
+                <option value={60}>60 minutes</option>
+                <option value={90}>90 minutes</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="sched-int-name" className="block text-xs font-medium text-slate-700 mb-1">
+                Interviewer Name <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="sched-int-name"
+                type="text"
+                value={interviewerName}
+                onChange={(e) => setInterviewerName(e.target.value)}
+                placeholder="e.g. Priya Sharma"
+                className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                required
+              />
+            </div>
+
+            <div>
+              <label htmlFor="sched-int-email" className="block text-xs font-medium text-slate-700 mb-1">
+                Interviewer Email (Any Domain) <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="sched-int-email"
+                type="email"
+                value={interviewerEmail}
+                onChange={(e) => {
+                  setInterviewerEmail(e.target.value);
+                  setAvailability(null);
+                }}
+                placeholder="interviewer@company.com"
+                className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                required
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="sched-attendees" className="block text-xs font-medium text-slate-700 mb-1">
+                Additional Attendees (comma-separated emails, any provider)
+              </label>
+              <input
+                id="sched-attendees"
+                type="text"
+                value={attendeeEmails}
+                onChange={(e) => setAttendeeEmails(e.target.value)}
+                placeholder="panelist@outlook.com, hiring.lead@godaddy-domain.com"
+                className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="sched-meet-url" className="block text-xs font-medium text-slate-700 mb-1">
+                Custom Meeting Link (optional — overrides auto Meet/Teams link if filled)
+              </label>
+              <input
+                id="sched-meet-url"
+                type="url"
+                value={customMeetUrl}
+                onChange={(e) => setCustomMeetUrl(e.target.value)}
+                placeholder="https://..."
+                className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm font-mono text-slate-900 focus:border-blue-700 focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="sched-notes" className="block text-xs font-medium text-slate-700 mb-1">
+                Interview Instructions / Agenda
+              </label>
+              <textarea
+                id="sched-notes"
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Topics to cover, portfolio link, or joining instructions..."
+                className="w-full rounded-lg border border-slate-300 p-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Availability Check Section */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CalendarClock className="h-4 w-4 text-slate-700" aria-hidden="true" />
+                <span className="text-xs font-semibold text-slate-800">
+                  Calendar Availability Verification
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={checkingAvail}
+                onClick={() => void handleRunAvailabilityCheck()}
+                className="min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-800 inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {checkingAvail ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                <span>Check Availability</span>
+              </button>
+            </div>
+
+            {availability && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-xs space-y-1 ${
+                  availability.available
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 font-medium">
+                  {availability.available ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0" />
+                  )}
+                  <span>
+                    {availability.available
+                      ? `Slot is open (${availability.providerChecked === 'ta360_internal' ? 'TA360 internal schedule' : availability.providerChecked + ' + TA360'}).`
+                      : 'Scheduling conflict detected in selected time window.'}
+                  </span>
+                </div>
+                {availability.internalConflicts.map((c) => (
+                  <p key={c.scheduleId} className="text-[11px] pl-5">
+                    • {c.reason}: {c.candidateName} ({c.roundName})
+                  </p>
+                ))}
+                {availability.externalBusySlots.map((b, idx) => (
+                  <p key={`${b.start}-${idx}`} className="text-[11px] pl-5">
+                    • Connected calendar busy: {b.start} – {b.end} ({b.account})
+                  </p>
+                ))}
+                {availability.warning && (
+                  <p className="text-[11px] pl-5 text-amber-800">{availability.warning}</p>
+                )}
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={overrideConflict}
+                onChange={(e) => setOverrideConflict(e.target.checked)}
+                className="rounded border-slate-300 text-blue-700 focus:ring-blue-700"
+              />
+              <span>Proceed even if a calendar conflict is detected (double-book override)</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={sendInvites}
+                onChange={(e) => setSendInvites(e.target.checked)}
+                className="rounded border-slate-300 text-blue-700 focus:ring-blue-700"
+              />
+              <span>Send calendar (.ics) invitations to candidate, interviewer, and attendees</span>
+            </label>
+          </div>
+
+          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="min-h-[40px] px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+              <span>
+                {isReschedule ? 'Confirm Reschedule & Notify' : 'Schedule & Send Invites'}
+              </span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

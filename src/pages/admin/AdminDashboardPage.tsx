@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Plus } from 'lucide-react';
+import { UpcomingInterviewsWidget } from '../../components/interviews/UpcomingInterviewsWidget';
 import { DashboardResumeSearchCard } from '../../components/profiles/DashboardResumeSearchCard';
 import { ProfilePipelineSummaryCard } from '../../components/profiles/ProfilePipelineSummaryCard';
 import { useTracker } from '../../context/TrackerContext';
@@ -107,6 +108,9 @@ export function AdminDashboardPage() {
           </p>
         </div>
       </div>
+
+      {/* Upcoming Interviews */}
+      <UpcomingInterviewsWidget mode="admin" />
 
       {/* Recruiter-wise Performance Table */}
       <section

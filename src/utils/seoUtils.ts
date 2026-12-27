@@ -1,6 +1,7 @@
-import { DEFAULT_SEO_DESCRIPTION, DEFAULT_SEO_TITLE } from './sitemapUtils';
-
-export const JSON_LD_SCRIPT_ID = 'ta360-jobposting-jsonld';
+export const DEFAULT_SEO_TITLE = 'Candidate Registration | Credence TA360';
+export const DEFAULT_SEO_DESCRIPTION =
+  'Mobile-friendly standalone candidate registration portal for Credence TA360.';
+const JSON_LD_SCRIPT_ID = 'ta360-jobposting-jsonld';
 
 export function upsertMetaTag(
   attr: 'name' | 'property',

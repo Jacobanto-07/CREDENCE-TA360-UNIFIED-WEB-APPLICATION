@@ -3,11 +3,11 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import {
   BarChart3,
   Briefcase,
+  Calendar,
   Check,
   Copy,
   ExternalLink,
   FileSignature,
-  Globe,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -25,8 +25,8 @@ import {
 const ADMIN_ICONS: Record<string, typeof LayoutDashboard> = {
   dashboard: LayoutDashboard,
   requirements: Briefcase,
-  'job-distribution': Globe,
   profiles: UserCheck,
+  interviews: Calendar,
   recruiters: Users,
   reports: BarChart3,
   'offers-onboarding': FileSignature,

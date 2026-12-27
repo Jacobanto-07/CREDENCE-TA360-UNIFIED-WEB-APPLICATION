@@ -316,6 +316,9 @@ function handleProfileCreate_(input, auth) {
     };
 
     profileSheet.appendRow(profileRecordToRow_(record));
+    if (typeof triggerInterviewAutomationStageHook_ === 'function') {
+      triggerInterviewAutomationStageHook_(ss, record.submissionId, 'Profile Submission', record.submissionId, updatedBy);
+    }
     return { profile: record };
   } finally {
     lock.releaseLock();
@@ -671,6 +674,19 @@ function handleProfileUpdateStage_(input, auth) {
         sanitizeCell_(entry.changedBy),
         sanitizeCell_(entry.notes),
       ]);
+    }
+
+    if (typeof triggerInterviewAutomationStageHook_ === 'function') {
+      for (var k = 0; k < changedEntries.length; k++) {
+        var ch = changedEntries[k];
+        if (ch.field === 'interviewStatus' && ch.newValue === 'Interviewed') {
+          triggerInterviewAutomationStageHook_(ss, updated.submissionId, 'Interview Completion', ch.historyId, actor);
+        } else if (ch.field === 'offerStatus' && ch.newValue === 'Offered') {
+          triggerInterviewAutomationStageHook_(ss, updated.submissionId, 'Offer', 'OFFER-' + updated.submissionId, actor);
+        } else if (ch.field === 'doj' && ch.newValue) {
+          triggerInterviewAutomationStageHook_(ss, updated.submissionId, 'Joining', 'JOIN-' + updated.submissionId + '-' + ch.newValue, actor);
+        }
+      }
     }
 
     var fullHistory = readStageHistoryRows_(historySheet).filter(function (h) {

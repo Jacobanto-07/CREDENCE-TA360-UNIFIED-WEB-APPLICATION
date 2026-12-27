@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, ArrowRight, Check, CheckCircle2, Copy, FileText } from 'lucide-react';
+import { UpcomingInterviewsWidget } from '../../components/interviews/UpcomingInterviewsWidget';
 import { DashboardResumeSearchCard } from '../../components/profiles/DashboardResumeSearchCard';
 import { ProfilePipelineSummaryCard } from '../../components/profiles/ProfilePipelineSummaryCard';
 import { JobDescriptionModal } from '../../components/tracker/JobDescriptionModal';
@@ -137,6 +138,9 @@ export function RecruiterDashboardPage() {
           </p>
         </div>
       </div>
+
+      {/* Upcoming Interviews */}
+      <UpcomingInterviewsWidget mode="recruiter" />
 
       {savedBanner && (
         <div

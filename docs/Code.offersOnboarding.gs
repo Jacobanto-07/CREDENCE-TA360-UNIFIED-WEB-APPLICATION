@@ -527,6 +527,10 @@ function handleOoUpsertInterview_(input, auth) {
       notes: 'Synced from Interview (' + interviewRound + ')',
     }, auth);
 
+    if (typeof triggerInterviewAutomationStageHook_ === 'function') {
+      triggerInterviewAutomationStageHook_(ss, profile.submissionId, 'Interview Completion', record.interviewId, actor);
+    }
+
     return { interview: record };
   } finally {
     lock.releaseLock();
@@ -868,6 +872,9 @@ function handleOoMarkOfferSent_(body, auth) {
         offerStatus: 'Offered',
         notes: 'Offer sent (' + offer.offerNumber + ')',
       }, auth);
+      if (typeof triggerInterviewAutomationStageHook_ === 'function') {
+        triggerInterviewAutomationStageHook_(ss, offer.submissionId, 'Offer', 'OFFER-' + offer.submissionId, actor);
+      }
     }
 
     return { offer: offer, auditHistory: readOoAuditRowsForOffer_(ss, offerId) };
@@ -1188,6 +1195,9 @@ function handleOoUpsertOnboarding_(input, auth) {
           doj: actualJoiningDate,
           notes: 'Employee joined (' + (employeeId || record.onboardingId) + ')',
         }, auth);
+      }
+      if (typeof triggerInterviewAutomationStageHook_ === 'function') {
+        triggerInterviewAutomationStageHook_(ss, submissionId, 'Joining', 'JOIN-' + submissionId + '-' + actualJoiningDate, actor);
       }
     }
 
