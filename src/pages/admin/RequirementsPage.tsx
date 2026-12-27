@@ -32,7 +32,7 @@ interface RequirementsLocationState {
 export function RequirementsPage() {
   const { token, hasRole } = useAuth();
   const isAdmin = hasRole(['Admin']);
-  const { state, saveRequirement } = useTracker();
+  const { state } = useTracker();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -52,7 +52,6 @@ export function RequirementsPage() {
   const [deletingReq, setDeletingReq] = useState<HiringRequirement | null>(null);
   const [filterStatus, setFilterStatus] = useState<FilterStatus>('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -68,43 +67,6 @@ export function RequirementsPage() {
       navigate(location.pathname, { replace: true, state: null });
     }
   }, [location.state, location.pathname, navigate]);
-
-  async function handleStatusChange(
-    req: HiringRequirement,
-    nextStatus: RequirementStatus
-  ) {
-    if (nextStatus === req.status || updatingStatusId === req.requirementId) return;
-    setFeedback(null);
-    setUpdatingStatusId(req.requirementId);
-    try {
-      await saveRequirement({
-        requirementId: req.requirementId,
-        jobTitle: req.jobTitle,
-        companyName: req.companyName,
-        department: req.department,
-        location: req.location,
-        experience: req.experience,
-        skills: req.skills,
-        openings: req.openings,
-        assignedRecruiterIds: req.assignedRecruiterIds,
-        priority: req.priority,
-        status: nextStatus,
-        jobDescription: req.jobDescription,
-        jdSource: req.jdSource,
-      });
-      setFeedback({
-        type: 'success',
-        text: `Requirement ${req.requirementId} status updated to ${nextStatus}.`,
-      });
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to update status.',
-      });
-    } finally {
-      setUpdatingStatusId(null);
-    }
-  }
 
   const filteredRequirements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -312,42 +274,14 @@ export function RequirementsPage() {
                               <span>Find Matches</span>
                             </button>
                           )}
-                          <div
-                            role="group"
-                            aria-label={`Status and edit for ${req.jobTitle}`}
-                            className="inline-flex items-stretch rounded-md border border-slate-300 bg-white overflow-hidden"
+                          <button
+                            type="button"
+                            onClick={() => setEditingReq(req)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
                           >
-                            <select
-                              aria-label={`Status for ${req.jobTitle}`}
-                              value={req.status}
-                              disabled={updatingStatusId === req.requirementId}
-                              onChange={(e) =>
-                                void handleStatusChange(
-                                  req,
-                                  e.target.value as RequirementStatus
-                                )
-                              }
-                              className={`min-h-[34px] pl-2.5 pr-1.5 py-1 bg-white hover:bg-slate-50 text-xs font-medium focus:outline-none focus:bg-slate-50 disabled:opacity-50 cursor-pointer ${
-                                req.status === 'Open'
-                                  ? 'text-emerald-700'
-                                  : req.status === 'On Hold'
-                                    ? 'text-amber-700'
-                                    : 'text-slate-600'
-                              }`}
-                            >
-                              <option value="Open">Open</option>
-                              <option value="On Hold">On Hold</option>
-                              <option value="Closed">Closed</option>
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => setEditingReq(req)}
-                              className="min-h-[34px] px-2.5 py-1 border-l border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Edit</span>
-                            </button>
-                          </div>
+                            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
                           {isAdmin && (
                             <button
                               type="button"
