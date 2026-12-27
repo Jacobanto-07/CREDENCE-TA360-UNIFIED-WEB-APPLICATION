@@ -232,3 +232,75 @@ test('Worker returns 503 BACKEND_UNCONFIGURED (never 404) for /api/calendar/* wh
   const insecureJson = (await insecureUrlRes.json()) as { success: boolean; code: string };
   assert.equal(insecureJson.code, 'BACKEND_URL_INVALID');
 });
+
+test('Worker supports quoted/case-insensitive bindings, ignores placeholders, falls back to ASSETS __ta360_worker_env.json, and blocks external access to it', async () => {
+  const wranglerConfig = fs.readFileSync(path.resolve(process.cwd(), 'wrangler.jsonc'), 'utf8');
+  assert.match(wranglerConfig, /"keep_vars"\s*:\s*true/);
+
+  // External browser requests to /__ta360_worker_env.json must be blocked with 404
+  const blockedRes = await worker.fetch(
+    new Request(`${SITE_ORIGIN}/__ta360_worker_env.json`),
+    createMockEnv()
+  );
+  assert.equal(blockedRes.status, 404);
+  assert.equal(blockedRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+
+  // Placeholder values like MY_EXPRESS_BACKEND_URL are ignored -> 503 BACKEND_UNCONFIGURED
+  const placeholderRes = await worker.fetch(
+    new Request(`${SITE_ORIGIN}/api/calendar/oauth/config`),
+    { ...createMockEnv(), EXPRESS_BACKEND_URL: '"MY_EXPRESS_BACKEND_URL"' }
+  );
+  assert.equal(placeholderRes.status, 503);
+  const placeholderJson = (await placeholderRes.json()) as { code: string };
+  assert.equal(placeholderJson.code, 'BACKEND_UNCONFIGURED');
+
+  const origFetch = globalThis.fetch;
+  const proxiedUrls: string[] = [];
+  globalThis.fetch = (async (input: unknown) => {
+    proxiedUrls.push(String(input));
+    return new Response(
+      JSON.stringify({ success: true, data: { googleConfigured: true } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    // Quoted & lowercase key in runtime env
+    const quotedRes = await worker.fetch(
+      new Request(`${SITE_ORIGIN}/api/calendar/oauth/config`),
+      { ...createMockEnv(), express_backend_url: ' "https://express-quoted.example.com/" ' }
+    );
+    assert.equal(quotedRes.status, 200);
+    assert.equal(proxiedUrls[0], 'https://express-quoted.example.com/api/calendar/oauth/config');
+
+    // Build-time fallback via __ta360_worker_env.json in ASSETS
+    const assetsFallbackEnv: WorkerEnv = {
+      ASSETS: {
+        fetch: async (input) => {
+          const reqUrl = typeof input === 'string' ? input : input.url;
+          if (reqUrl.endsWith('/__ta360_worker_env.json')) {
+            return new Response(
+              JSON.stringify({ EXPRESS_BACKEND_URL: 'https://express-buildvar.example.com' }),
+              { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+            );
+          }
+          return new Response('<html>SPA</html>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          });
+        },
+      },
+    };
+    const buildFallbackRes = await worker.fetch(
+      new Request(`${SITE_ORIGIN}/api/calendar/connection-status`),
+      assetsFallbackEnv
+    );
+    assert.equal(buildFallbackRes.status, 200);
+    assert.equal(
+      proxiedUrls[1],
+      'https://express-buildvar.example.com/api/calendar/connection-status'
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

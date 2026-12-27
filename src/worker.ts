@@ -5,12 +5,30 @@ export interface AssetsFetcher {
 export interface WorkerEnv {
   ASSETS: AssetsFetcher;
   EXPRESS_BACKEND_URL?: string;
+  VITE_EXPRESS_BACKEND_URL?: string;
   API_BACKEND_URL?: string;
   BACKEND_API_URL?: string;
   BACKEND_URL?: string;
   CALENDAR_BACKEND_URL?: string;
+  EXPRESS_API_URL?: string;
+  SERVER_URL?: string;
   APP_URL?: string;
+  [key: string]: unknown;
 }
+
+const BACKEND_URL_KEYS = [
+  'EXPRESS_BACKEND_URL',
+  'VITE_EXPRESS_BACKEND_URL',
+  'API_BACKEND_URL',
+  'BACKEND_API_URL',
+  'BACKEND_URL',
+  'CALENDAR_BACKEND_URL',
+  'EXPRESS_API_URL',
+  'SERVER_URL',
+  'APP_URL',
+] as const;
+
+const BUILD_ENV_ASSET_PATH = '/__ta360_worker_env.json';
 
 const ROBOTS_TXT_CONTENT = [
   'User-agent: *',
@@ -42,27 +60,81 @@ function isCalendarOrAutomationApiPath(pathname: string): boolean {
   );
 }
 
-function resolveExpressBackendOrigin(env: WorkerEnv, requestUrl: URL): {
+function sanitizeEnvValue(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = value.trim().replace(/^['"]+|['"]+$/g, '').trim();
+  if (!cleaned || /^MY_[A-Z0-9_]+$/i.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
+
+function pickBackendUrlFromRecord(record: Record<string, unknown> | null | undefined): string {
+  if (!record || typeof record !== 'object') return '';
+
+  for (const key of BACKEND_URL_KEYS) {
+    const direct = sanitizeEnvValue(record[key]);
+    if (direct) return direct;
+  }
+
+  // Case-insensitive & trimmed key lookup in case Cloudflare variable name differs in casing/spacing
+  const normalizedMap = new Map<string, string>();
+  for (const [rawKey, rawVal] of Object.entries(record)) {
+    const cleanedVal = sanitizeEnvValue(rawVal);
+    if (cleanedVal) {
+      normalizedMap.set(rawKey.trim().toUpperCase(), cleanedVal);
+    }
+  }
+  for (const key of BACKEND_URL_KEYS) {
+    const matched = normalizedMap.get(key);
+    if (matched) return matched;
+  }
+
+  return '';
+}
+
+async function readBuildEnvFromAssets(
+  env: WorkerEnv,
+  requestUrl: URL
+): Promise<Record<string, unknown> | null> {
+  if (!env?.ASSETS || typeof env.ASSETS.fetch !== 'function') {
+    return null;
+  }
+  try {
+    const assetRes = await env.ASSETS.fetch(
+      new Request(`${requestUrl.origin}${BUILD_ENV_ASSET_PATH}`, { method: 'GET' })
+    );
+    const contentType = (assetRes.headers.get('content-type') || '').toLowerCase();
+    if (!assetRes.ok || !contentType.includes('application/json')) {
+      return null;
+    }
+    const parsed = (await assetRes.json()) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveExpressBackendOrigin(
+  env: WorkerEnv,
+  requestUrl: URL
+): Promise<{
   origin: string | null;
   errorCode?: string;
   errorMessage?: string;
-} {
-  const candidates = [
-    env.EXPRESS_BACKEND_URL,
-    env.API_BACKEND_URL,
-    env.BACKEND_API_URL,
-    env.BACKEND_URL,
-    env.CALENDAR_BACKEND_URL,
-    env.APP_URL,
-  ];
+}> {
+  let raw = pickBackendUrlFromRecord(env as Record<string, unknown>);
+  if (!raw) {
+    const buildEnv = await readBuildEnvFromAssets(env, requestUrl);
+    raw = pickBackendUrlFromRecord(buildEnv);
+  }
 
-  const raw = candidates.find((v) => typeof v === 'string' && v.trim() !== '')?.trim();
   if (!raw) {
     return {
       origin: null,
       errorCode: 'BACKEND_UNCONFIGURED',
       errorMessage:
-        'Calendar OAuth backend is not configured on Cloudflare Worker. Set EXPRESS_BACKEND_URL (or APP_URL) to your Express server URL.',
+        'Calendar OAuth backend is not configured on Cloudflare Worker. Set EXPRESS_BACKEND_URL (or APP_URL) in Cloudflare Variables and Secrets or Build variables.',
     };
   }
 
@@ -174,6 +246,16 @@ export default {
     const { pathname } = url;
     const normalizedPath = pathname.toLowerCase().replace(/\/+$/, '') || '/';
 
+    if (normalizedPath === BUILD_ENV_ASSET_PATH) {
+      return new Response('Not Found', {
+        status: 404,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'X-Robots-Tag': 'noindex, nofollow',
+        },
+      });
+    }
+
     if (normalizedPath === '/robots.txt') {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         return new Response('Method Not Allowed', {
@@ -196,7 +278,7 @@ export default {
     }
 
     if (pathname.startsWith('/api/')) {
-      const resolvedBackend = resolveExpressBackendOrigin(env, url);
+      const resolvedBackend = await resolveExpressBackendOrigin(env, url);
 
       if (resolvedBackend.origin) {
         return proxyRequestToExpress(request, url, resolvedBackend.origin);

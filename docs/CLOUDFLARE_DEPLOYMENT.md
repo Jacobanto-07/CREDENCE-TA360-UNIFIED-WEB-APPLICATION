@@ -13,7 +13,7 @@ This project runs as a **React + TypeScript + Vite SPA** on **Cloudflare Workers
 | `VITE_COMPANY_DETAILS_URL` | Frontend build-time (optional) | Cloudflare Dashboard → **Settings → Builds → Build variables** | `src/config/registrationSchema.ts`, `src/services/appsScriptApi.ts` | Verified live (`GET ?action=companyDetails&companyId=...` returns `success`, `companyName`, `recruiterName`, `recruiterRole`, `logoDataUri`). Falls back to `VITE_APPS_SCRIPT_URL` when omitted, so setting it to the same `/exec` URL is safe and explicit. |
 | `VITE_DEFAULT_COMPANY_ID` | Frontend build-time | Cloudflare Dashboard → **Settings → Builds → Build variables** | `src/config/registrationSchema.ts`, `src/pages/PublicRegistrationPage.tsx`, `src/pages/LoginPage.tsx`, `src/utils/url.ts` | Value: `6ceb9f13-e0a2-441c-928a-4adb21ad7b60` |
 | `VITE_JOB_DISTRIBUTION_API_URL` | Frontend build-time *(and optional Worker runtime var)* | Cloudflare Dashboard → **Settings → Builds → Build variables** *(and/or **Variables and Secrets**)* | `src/config/jobDistributionConfig.ts`, `vite.config.ts`, `src/worker.ts` | Standalone `/exec` URL for the independent Job Distribution Apps Script backend. `src/worker.ts` uses it to call `action=job.listPublic` for `/sitemap.xml`. |
-| `EXPRESS_BACKEND_URL` | Worker runtime variable | Cloudflare Dashboard → **Settings → Variables and Secrets** | `src/worker.ts` | Public `https://` origin of your running Express backend (`server.ts`). Required for Cloudflare Worker to proxy `/api/calendar/*` (`/oauth/config`, `/oauth/authorize-url`, `/oauth/callback`, `/connection-status`) and `/api/interview-automation/*` instead of returning `503 BACKEND_UNCONFIGURED`. |
+| `EXPRESS_BACKEND_URL` | Worker runtime variable *(or Build variable fallback)* | Cloudflare Dashboard → **Settings → Variables and Secrets** *(or **Settings → Builds → Build variables**)* | `src/worker.ts`, `vite.config.ts` | Public `https://` origin of your running Express backend (`server.ts`). Required for Cloudflare Worker to proxy `/api/calendar/*` (`/oauth/config`, `/oauth/authorize-url`, `/oauth/callback`, `/connection-status`) and `/api/interview-automation/*`. `wrangler.jsonc` sets `"keep_vars": true` so Dashboard variables survive deploys, and `vite.config.ts` also emits a protected `__ta360_worker_env.json` fallback if set in Build variables. |
 | `APP_URL` | Server-side (Express `server.ts`) | Express runtime environment *(and optional Worker fallback)* | `server.ts` | Public base URL used by `server.ts` to construct OAuth `redirect_uri` (`${APP_URL}/api/calendar/oauth/callback`). |
 | `GEMINI_API_KEY` | **Secret (server-side only)** | **Google Apps Script → Project Settings → Script Properties** *(and local/AI Studio server secrets if running `server.ts`)* | `docs/Code.tracker.gs` (`tracker.generateJd`), `server.ts` (`/api/tracker/generate-jd`) | **Never** prefix with `VITE_` and never place in `wrangler.jsonc` `vars` or frontend code. On Cloudflare Workers Static Assets hosting without `EXPRESS_BACKEND_URL`, `/api/tracker/generate-jd` returns 404 JSON, and `trackerApi.ts` automatically falls back to `tracker.generateJd` on Apps Script. |
 
@@ -25,14 +25,15 @@ This project runs as a **React + TypeScript + Vite SPA** on **Cloudflare Workers
 - **Build output directory:** `dist`
 - **Worker entrypoint & SPA routing (`wrangler.jsonc`):**
   - `"main": "./src/worker.ts"`
+  - `"keep_vars": true` *(prevents Wrangler deploys from clearing Dashboard runtime variables like `EXPRESS_BACKEND_URL`)*
   - `"assets": { "directory": "./dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": [...] }`
   - `src/worker.ts` dynamically serves:
     - `GET /robots.txt` disallowing private Admin, Recruiter, Login, Registration, and `/api/` routes.
-    - `/api/*` proxying to `EXPRESS_BACKEND_URL` (when configured in Cloudflare Worker **Variables and Secrets**), routing `/api/calendar/oauth/config`, `/api/calendar/connection-status`, `/api/calendar/oauth/authorize-url`, and `/api/calendar/oauth/callback` cleanly to `server.ts`.
+    - `/api/*` proxying to `EXPRESS_BACKEND_URL` (checking runtime Worker `env` first, then protected build-time `__ta360_worker_env.json` from `ASSETS`), routing `/api/calendar/oauth/config`, `/api/calendar/connection-status`, `/api/calendar/oauth/authorize-url`, and `/api/calendar/oauth/callback` cleanly to `server.ts`.
     - `X-Robots-Tag: noindex, nofollow` headers on private, auth, registration, and API routes (paired with `public/_headers` and `<meta name="robots" content="noindex, nofollow" />`).
 - **No `public/_redirects` file:** Omitted to avoid Cloudflare error `100324` (infinite loop on `/* /index.html 200`).
 
-> **Important:** Build-time `VITE_*` variables are baked into `dist/` during `bun run build`. Runtime secrets/URLs such as `EXPRESS_BACKEND_URL` must be added in Cloudflare Dashboard → **Settings → Variables and Secrets** so `/api/calendar/*` requests are forwarded to `server.ts`.
+> **Important:** Build-time `VITE_*` variables are baked into `dist/` during `bun run build`. When `EXPRESS_BACKEND_URL` is placed in **Variables and Secrets**, `"keep_vars": true` in `wrangler.jsonc` preserves it on deploy; when placed in **Build variables**, `vite.config.ts` writes a non-public `dist/__ta360_worker_env.json` fallback (blocked externally with 404 by `src/worker.ts`).
 
 ---
 
@@ -40,6 +41,7 @@ This project runs as a **React + TypeScript + Vite SPA** on **Cloudflare Workers
 
 1. Confirm `wrangler.jsonc` contains:
    - `"main": "./src/worker.ts"`
+   - `"keep_vars": true`
    - `"directory": "./dist"`
    - `"binding": "ASSETS"`
    - `"not_found_handling": "single-page-application"`
@@ -47,7 +49,7 @@ This project runs as a **React + TypeScript + Vite SPA** on **Cloudflare Workers
    - Set **Build command** to `bun run build`.
    - Add **Build variables**: `VITE_APPS_SCRIPT_URL`, `VITE_COMPANY_DETAILS_URL`, and `VITE_DEFAULT_COMPANY_ID`.
    - Do **not** add `GEMINI_API_KEY` or OAuth secrets as `VITE_*` build variables.
-3. In Cloudflare Workers Dashboard → **Settings → Variables and Secrets**:
+3. In Cloudflare Workers Dashboard → **Settings → Variables and Secrets** *(or **Build variables**)*:
    - Set `EXPRESS_BACKEND_URL` to your hosted Express backend origin (`https://...`) so `/api/calendar/*` routes forward to `server.ts`.
 4. In Express (`server.ts`) environment:
    - Set `APP_URL`, `GOOGLE_CALENDAR_CLIENT_ID`, and `GOOGLE_CALENDAR_CLIENT_SECRET` (and optional Microsoft / WhatsApp / Gemini credentials).

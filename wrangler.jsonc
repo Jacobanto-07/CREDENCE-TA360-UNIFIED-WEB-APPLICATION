@@ -2,6 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "credence-ta360",
   "compatibility_date": "2025-10-01",
+  "keep_vars": true,
   "main": "./src/worker.ts",
   "assets": {
     "directory": "./dist",
