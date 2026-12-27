@@ -50,6 +50,7 @@ export function RequirementsPage() {
   const [deletingReq, setDeletingReq] = useState<HiringRequirement | null>(null);
   const [filterStatus, setFilterStatus] = useState<FilterStatus>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -66,9 +67,24 @@ export function RequirementsPage() {
     }
   }, [location.state, location.pathname, navigate]);
 
+  function getStatusAction(status: RequirementStatus): {
+    label: string;
+    nextStatus: RequirementStatus;
+  } {
+    if (status === 'On Hold') {
+      return { label: 'Resume', nextStatus: 'Open' };
+    }
+    if (status === 'Closed') {
+      return { label: 'Reopen', nextStatus: 'Open' };
+    }
+    return { label: 'Close', nextStatus: 'Closed' };
+  }
+
   async function handleToggleStatus(req: HiringRequirement) {
-    const nextStatus: RequirementStatus = req.status === 'Closed' ? 'Open' : 'Closed';
+    if (updatingStatusId === req.requirementId) return;
+    const { nextStatus } = getStatusAction(req.status);
     setFeedback(null);
+    setUpdatingStatusId(req.requirementId);
     try {
       await saveRequirement({
         requirementId: req.requirementId,
@@ -85,11 +101,17 @@ export function RequirementsPage() {
         jobDescription: req.jobDescription,
         jdSource: req.jdSource,
       });
+      setFeedback({
+        type: 'success',
+        text: `Requirement ${req.requirementId} status updated to ${nextStatus}.`,
+      });
     } catch (err) {
       setFeedback({
         type: 'error',
         text: err instanceof Error ? err.message : 'Failed to update status.',
       });
+    } finally {
+      setUpdatingStatusId(null);
     }
   }
 
@@ -308,10 +330,11 @@ export function RequirementsPage() {
                           </Link>
                           <button
                             type="button"
+                            disabled={updatingStatusId === req.requirementId}
                             onClick={() => void handleToggleStatus(req)}
-                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-medium text-slate-700"
                           >
-                            {req.status === 'Closed' ? 'Reopen' : 'Close'}
+                            {getStatusAction(req.status).label}
                           </button>
                           {isAdmin && (
                             <button

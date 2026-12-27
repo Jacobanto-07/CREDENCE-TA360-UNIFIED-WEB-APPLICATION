@@ -261,7 +261,7 @@ export function RequirementFormPage() {
         openings: Math.max(1, Number(openings) || 1),
         assignedRecruiterIds,
         priority,
-        status,
+        status: isEditMode ? status : 'Open',
         jobDescription: trimmedJd,
         jdSource: jdSourceToSave,
       });
@@ -483,21 +483,23 @@ export function RequirementFormPage() {
               </select>
             </div>
 
-            <div>
-              <label htmlFor="req-status" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Requirement Status
-              </label>
-              <select
-                id="req-status"
-                value={status}
-                onChange={(e) => setStatus(e.target.value as RequirementStatus)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-              >
-                <option value="Open">Open</option>
-                <option value="On Hold">On Hold</option>
-                <option value="Closed">Closed</option>
-              </select>
-            </div>
+            {isEditMode && (
+              <div>
+                <label htmlFor="req-status" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Requirement Status
+                </label>
+                <select
+                  id="req-status"
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as RequirementStatus)}
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                >
+                  <option value="Open">Open</option>
+                  <option value="On Hold">On Hold</option>
+                  <option value="Closed">Closed</option>
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Job Description Editor (Manual / AI-Generated) */}
