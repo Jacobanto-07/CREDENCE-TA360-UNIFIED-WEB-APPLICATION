@@ -1206,6 +1206,14 @@ async function startServer() {
     }
   );
 
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      success: true,
+      status: 'ok',
+      service: 'credence-ta360',
+    });
+  });
+
   app.get('/api/calendar/oauth/config', (_req: Request, res: Response) => {
     const googleClientId = (process.env.GOOGLE_CALENDAR_CLIENT_ID || '').trim();
     const googleClientSecret = (process.env.GOOGLE_CALENDAR_CLIENT_SECRET || '').trim();
