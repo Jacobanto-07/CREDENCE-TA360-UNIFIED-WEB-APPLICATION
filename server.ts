@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -499,7 +499,39 @@ function getGeminiClient(): GoogleGenAI | null {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '256kb' }));
+  const standardJsonParser = express.json({ limit: '256kb' });
+  const resumeJsonParser = express.json({ limit: '4mb' });
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/api/registration/parse-resume') {
+      resumeJsonParser(req, res, next);
+      return;
+    }
+    standardJsonParser(req, res, next);
+  });
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (!req.path.startsWith('/api/')) {
+      next(err);
+      return;
+    }
+    const bodyErr = err as { type?: string; status?: number };
+    if (bodyErr?.type === 'entity.too.large' || bodyErr?.status === 413) {
+      res.status(413).json({
+        success: false,
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Resume file payload is too large. Please upload a PDF up to 1 MB.',
+      });
+      return;
+    }
+    if (bodyErr?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+      res.status(400).json({
+        success: false,
+        code: 'INVALID_JSON',
+        message: 'Invalid request payload sent to the server.',
+      });
+      return;
+    }
+    next(err);
+  });
 
   app.post('/api/tracker/generate-jd', async (req: Request, res: Response) => {
     const authHeader = req.headers.authorization || '';
@@ -850,7 +882,6 @@ async function startServer() {
 
   app.post(
     '/api/registration/parse-resume',
-    express.json({ limit: '4mb' }),
     async (req: Request, res: Response) => {
       const body = (req.body || {}) as {
         fileName?: unknown;
@@ -975,6 +1006,9 @@ async function startServer() {
           model: 'gemini-helium',
           system_instruction: systemInstruction,
           input: inputPayload,
+          generation_config: {
+            thinking_level: 'minimal',
+          },
           response_format: {
             type: 'text',
             mime_type: 'application/json',

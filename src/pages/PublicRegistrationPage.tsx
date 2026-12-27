@@ -39,8 +39,10 @@ import {
 } from '../services/appsScriptApi';
 import { parseResumeForRegistration } from '../services/resumeParsingApi';
 import {
+  ALLOWED_AUTOFILL_FIELDS,
   MANUAL_ONLY_REGISTRATION_FIELDS,
   mergeParsedFieldsIntoForm,
+  sanitizeParsedResumeFields,
 } from '../utils/resumeParsingUtils';
 import {
   RegistrationApiError,
@@ -296,12 +298,12 @@ export function PublicRegistrationPage() {
       const result = await parseResumeForRegistration(parsed, controller.signal);
       if (controller.signal.aborted) return;
 
-      let populatedList: string[] = [];
-      setValues((prev) => {
-        const merged = mergeParsedFieldsIntoForm(prev, result.fields);
-        populatedList = merged.populatedFields;
-        return merged.nextValues;
-      });
+      const sanitizedFields = sanitizeParsedResumeFields(result.fields);
+      const populatedList = ALLOWED_AUTOFILL_FIELDS.filter((key) =>
+        Boolean(sanitizedFields[key]?.trim())
+      );
+
+      setValues((prev) => mergeParsedFieldsIntoForm(prev, sanitizedFields).nextValues);
 
       if (populatedList.length > 0) {
         const flags: Record<string, boolean> = {};

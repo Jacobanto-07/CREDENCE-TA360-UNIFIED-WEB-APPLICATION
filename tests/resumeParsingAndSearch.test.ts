@@ -212,3 +212,24 @@ test('AI Resume Search is removed from Profile Submissions and remains only on m
   assert.match(recruiterDash, /DashboardResumeSearchCard/);
 });
 
+test('Auto resume parsing supports PDFs up to 1 MB without 256kb limit errors and tracks auto-filled fields reliably', () => {
+  const serverSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'server.ts'),
+    'utf8'
+  );
+  const registrationPage = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/pages/PublicRegistrationPage.tsx'),
+    'utf8'
+  );
+
+  // Route /api/registration/parse-resume through the 4mb parser before the 256kb limit
+  assert.match(serverSource, /if \(req\.path === '\/api\/registration\/parse-resume'\)\s*\{\s*resumeJsonParser/);
+  assert.match(serverSource, /PAYLOAD_TOO_LARGE/);
+  assert.match(serverSource, /thinking_level:\s*'minimal'/);
+
+  // Registration page must compute populatedList outside setValues updater (React 19 batching safe)
+  assert.match(registrationPage, /ALLOWED_AUTOFILL_FIELDS\.filter/);
+  assert.doesNotMatch(registrationPage, /populatedList = merged\.populatedFields/);
+});
+
+
