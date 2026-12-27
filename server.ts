@@ -1225,6 +1225,115 @@ async function startServer() {
     });
   });
 
+  app.get('/api/calendar/connection-status', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    if (!token) {
+      res.status(401).json({ success: false, code: 'UNAUTHORIZED', message: 'Authentication required.' });
+      return;
+    }
+
+    const authCheck = await verifyTrackerSession(token, ['Admin', 'Recruiter']);
+    if (!authCheck.ok || !authCheck.userId || !authCheck.role) {
+      res.status(authCheck.status).json({
+        success: false,
+        code: authCheck.code,
+        message: authCheck.message,
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    const serverCaps = {
+      googleConfigured: Boolean(
+        (process.env.GOOGLE_CALENDAR_CLIENT_ID || '').trim() &&
+          (process.env.GOOGLE_CALENDAR_CLIENT_SECRET || '').trim()
+      ),
+      microsoftConfigured: Boolean(
+        (process.env.MICROSOFT_OAUTH_CLIENT_ID || '').trim() &&
+          (process.env.MICROSOFT_OAUTH_CLIENT_SECRET || '').trim()
+      ),
+      whatsappConfigured: Boolean(
+        (process.env.WHATSAPP_ACCESS_TOKEN || '').trim() &&
+          (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim()
+      ),
+      geminiConfigured: Boolean(ai),
+    };
+
+    try {
+      let statusRes = await callAppsScriptPost<{
+        connection?: unknown;
+        connections?: unknown[];
+        capabilities?: Partial<typeof serverCaps>;
+        emailInvitesSupported?: boolean;
+        loginEmail?: string;
+      }>('tracker.calendar.getStatus', { token });
+
+      if (
+        !statusRes.success &&
+        (statusRes.code === 'UNKNOWN_ACTION' ||
+          String(statusRes.message || '').startsWith('Unsupported tracker action:'))
+      ) {
+        const actor: VerifiedTrackerActor = {
+          userId: authCheck.userId,
+          name: authCheck.name || authCheck.email || 'User',
+          email: authCheck.email || '',
+          role: authCheck.role,
+        };
+        const fbData = (await dispatchInterviewAutomationFallback({
+          action: 'tracker.calendar.getStatus',
+          body: {},
+          token,
+          actor,
+          appsScriptEndpoint: APPS_SCRIPT_ENDPOINT,
+          ai,
+        })) as typeof statusRes.data;
+        statusRes = { success: true, data: fbData };
+      }
+
+      if (!statusRes.success || !statusRes.data) {
+        res.status(502).json({
+          success: false,
+          code: statusRes.code || 'TRACKER_ERROR',
+          message: statusRes.message || 'Unable to load calendar connection status.',
+        });
+        return;
+      }
+
+      const rawCaps = statusRes.data.capabilities;
+      res.json({
+        success: true,
+        data: {
+          ...statusRes.data,
+          capabilities: {
+            googleConfigured: Boolean(serverCaps.googleConfigured || rawCaps?.googleConfigured),
+            microsoftConfigured: Boolean(
+              serverCaps.microsoftConfigured || rawCaps?.microsoftConfigured
+            ),
+            whatsappConfigured: Boolean(
+              serverCaps.whatsappConfigured || rawCaps?.whatsappConfigured
+            ),
+            geminiConfigured: Boolean(serverCaps.geminiConfigured || rawCaps?.geminiConfigured),
+          },
+        },
+      });
+    } catch (err) {
+      if (err instanceof FallbackDispatchError) {
+        res.status(err.status).json({
+          success: false,
+          code: err.code,
+          message: err.message,
+        });
+        return;
+      }
+      res.status(502).json({
+        success: false,
+        code: 'TRACKER_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to load calendar connection status.',
+      });
+    }
+  });
+
   app.post('/api/calendar/oauth/authorize-url', async (req: Request, res: Response) => {
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';

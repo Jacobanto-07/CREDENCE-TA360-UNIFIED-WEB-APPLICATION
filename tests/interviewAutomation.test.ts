@@ -9,7 +9,11 @@ import {
   dispatchInterviewAutomationFallback,
   FallbackDispatchError,
 } from '../src/server/interviewAutomationFallback';
-import { fetchFollowupOverview } from '../src/services/interviewAutomationApi';
+import {
+  fetchCalendarStatus,
+  fetchFollowupOverview,
+} from '../src/services/interviewAutomationApi';
+import { TrackerApiError } from '../src/services/trackerApi';
 
 function createInterviewAutomationHarness() {
   const sheets = new Map<string, any[][]>();
@@ -705,6 +709,105 @@ test('fetchFollowupOverview falls back seamlessly from Apps Script UNKNOWN_ACTIO
     assert.equal(overview.rules[0].ruleId, 'RULE-PROFILE-SUB');
     assert.equal(overview.capabilities.geminiConfigured, true);
     assert.equal(calls.some((u) => u === '/api/interview-automation/dispatch'), true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('fetchCalendarStatus uses /api/calendar/connection-status, propagates 401, and falls back on 503', async () => {
+  const origFetch = globalThis.fetch;
+
+  try {
+    // 1. Express /api/calendar/connection-status succeeds
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      assert.equal(url, '/api/calendar/connection-status');
+      assert.equal((init?.headers as Record<string, string>)?.Authorization, 'Bearer tok-cal');
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            connection: {
+              userId: 'REC-1',
+              provider: 'google',
+              accountEmail: 'rec1@gmail.com',
+              displayName: 'Recruiter One',
+              status: 'connected',
+              connectedAt: '2026-12-27T00:00:00.000Z',
+              updatedAt: '2026-12-27T00:00:00.000Z',
+            },
+            connections: [],
+            capabilities: {
+              googleConfigured: true,
+              microsoftConfigured: false,
+              whatsappConfigured: false,
+              geminiConfigured: true,
+            },
+            emailInvitesSupported: true,
+            loginEmail: 'rec1@outlook.com',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const okRes = await fetchCalendarStatus('tok-cal');
+    assert.equal(okRes.connection?.provider, 'google');
+    assert.equal(okRes.capabilities.googleConfigured, true);
+
+    // 2. 401 is propagated immediately as TrackerApiError('UNAUTHORIZED', ...)
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ success: false, code: 'UNAUTHORIZED', message: 'Session expired.' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    await assert.rejects(
+      () => fetchCalendarStatus('expired-tok'),
+      (err: unknown) => err instanceof TrackerApiError && err.code === 'UNAUTHORIZED'
+    );
+
+    // 3. 503 Worker unconfigured falls back cleanly to Apps Script tracker.calendar.getStatus
+    const seenUrls: string[] = [];
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url === '/api/calendar/connection-status') {
+        return new Response(
+          JSON.stringify({ success: false, code: 'BACKEND_UNCONFIGURED', message: 'Not configured' }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === '/api/calendar/oauth/config') {
+        return new Response(
+          JSON.stringify({ success: false, code: 'BACKEND_UNCONFIGURED' }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            connection: null,
+            connections: [],
+            capabilities: {
+              googleConfigured: true,
+              microsoftConfigured: false,
+              whatsappConfigured: false,
+              geminiConfigured: false,
+            },
+            emailInvitesSupported: true,
+            loginEmail: 'rec1@outlook.com',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const fallbackRes = await fetchCalendarStatus('tok-cal');
+    assert.equal(fallbackRes.emailInvitesSupported, true);
+    assert.equal(fallbackRes.capabilities.googleConfigured, true);
+    assert.ok(seenUrls.includes('/api/calendar/connection-status'));
   } finally {
     globalThis.fetch = origFetch;
   }

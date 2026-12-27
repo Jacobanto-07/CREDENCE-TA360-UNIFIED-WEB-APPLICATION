@@ -89,3 +89,146 @@ test('Distribution frontend files, routes, and menu entries are completely remov
     );
   }
 });
+
+test('Worker proxies all /api/calendar/* routes to configured EXPRESS_BACKEND_URL with headers and query params', async () => {
+  const origFetch = globalThis.fetch;
+  const captured: Array<{ url: string; method: string; headers: Headers; body: string }> = [];
+
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const reqUrl = String(input);
+    const headers = new Headers(init?.headers);
+    const bodyText = init?.body ? Buffer.from(init.body as ArrayBuffer).toString('utf8') : '';
+    captured.push({
+      url: reqUrl,
+      method: init?.method || 'GET',
+      headers,
+      body: bodyText,
+    });
+
+    if (reqUrl.endsWith('/api/calendar/oauth/config')) {
+      return new Response(
+        JSON.stringify({ success: true, data: { googleConfigured: true, microsoftConfigured: false } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (reqUrl.endsWith('/api/calendar/connection-status')) {
+      return new Response(
+        JSON.stringify({ success: true, data: { connection: { provider: 'google', status: 'connected' } } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (reqUrl.endsWith('/api/calendar/oauth/authorize-url')) {
+      return new Response(
+        JSON.stringify({ success: true, data: { authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=s' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (reqUrl.includes('/api/calendar/oauth/callback')) {
+      return new Response('<html>Calendar Connected</html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+    return new Response(JSON.stringify({ success: true, routed: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const env: WorkerEnv = {
+      ...createMockEnv(),
+      EXPRESS_BACKEND_URL: 'https://express-backend.example.com',
+    };
+
+    const configRes = await worker.fetch(
+      new Request(`${SITE_ORIGIN}/api/calendar/oauth/config`, { method: 'GET' }),
+      env
+    );
+    assert.equal(configRes.status, 200);
+    assert.equal(configRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    const configJson = (await configRes.json()) as { success: boolean; data: { googleConfigured: boolean } };
+    assert.equal(configJson.success, true);
+    assert.equal(configJson.data.googleConfigured, true);
+
+    const statusRes = await worker.fetch(
+      new Request(`${SITE_ORIGIN}/api/calendar/connection-status`, {
+        method: 'GET',
+        headers: { Authorization: 'Bearer tok-123' },
+      }),
+      env
+    );
+    assert.equal(statusRes.status, 200);
+
+    const authRes = await worker.fetch(
+      new Request(`${SITE_ORIGIN}/api/calendar/oauth/authorize-url`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer tok-123',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ provider: 'google', returnOrigin: SITE_ORIGIN }),
+      }),
+      env
+    );
+    assert.equal(authRes.status, 200);
+    const authJson = (await authRes.json()) as { success: boolean; data: { authorizeUrl: string } };
+    assert.ok(authJson.data.authorizeUrl.startsWith('https://accounts.google.com/'));
+
+    const callbackRes = await worker.fetch(
+      new Request(`${SITE_ORIGIN}/api/calendar/oauth/callback?code=auth-code&state=n.sig`),
+      env
+    );
+    assert.equal(callbackRes.status, 200);
+    assert.match(await callbackRes.text(), /Calendar Connected/);
+
+    const extraCalendarRes = await worker.fetch(
+      new Request(`${SITE_ORIGIN}/api/calendar/extra-check`),
+      env
+    );
+    assert.equal(extraCalendarRes.status, 200);
+
+    assert.equal(captured.length, 5);
+    assert.equal(captured[0].url, 'https://express-backend.example.com/api/calendar/oauth/config');
+    assert.equal(captured[1].headers.get('authorization'), 'Bearer tok-123');
+    assert.equal(captured[1].headers.get('x-forwarded-host'), 'ta360.credencebrightlabs.in');
+    assert.equal(captured[1].headers.get('x-forwarded-proto'), 'https');
+    assert.equal(captured[2].method, 'POST');
+    assert.match(captured[2].body, /"provider":"google"/);
+    assert.equal(
+      captured[3].url,
+      'https://express-backend.example.com/api/calendar/oauth/callback?code=auth-code&state=n.sig'
+    );
+    assert.equal(captured[4].url, 'https://express-backend.example.com/api/calendar/extra-check');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Worker returns 503 BACKEND_UNCONFIGURED (never 404) for /api/calendar/* when EXPRESS_BACKEND_URL is missing, and blocks proxy loops', async () => {
+  const unconfiguredRes = await worker.fetch(
+    new Request(`${SITE_ORIGIN}/api/calendar/oauth/config`, { method: 'GET' }),
+    createMockEnv()
+  );
+  assert.equal(unconfiguredRes.status, 503);
+  assert.equal(unconfiguredRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+  const unconfiguredJson = (await unconfiguredRes.json()) as { success: boolean; code: string };
+  assert.equal(unconfiguredJson.success, false);
+  assert.equal(unconfiguredJson.code, 'BACKEND_UNCONFIGURED');
+
+  const loopRes = await worker.fetch(
+    new Request(`${SITE_ORIGIN}/api/calendar/connection-status`, { method: 'GET' }),
+    { ...createMockEnv(), EXPRESS_BACKEND_URL: SITE_ORIGIN }
+  );
+  assert.equal(loopRes.status, 502);
+  const loopJson = (await loopRes.json()) as { success: boolean; code: string };
+  assert.equal(loopJson.code, 'PROXY_LOOP_PREVENTED');
+
+  const insecureUrlRes = await worker.fetch(
+    new Request(`${SITE_ORIGIN}/api/calendar/oauth/authorize-url`, { method: 'POST' }),
+    { ...createMockEnv(), EXPRESS_BACKEND_URL: 'http://insecure.example.com' }
+  );
+  assert.equal(insecureUrlRes.status, 503);
+  const insecureJson = (await insecureUrlRes.json()) as { success: boolean; code: string };
+  assert.equal(insecureJson.code, 'BACKEND_URL_INVALID');
+});

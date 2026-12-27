@@ -101,6 +101,55 @@ export async function fetchServerOAuthCapabilities(): Promise<Partial<BackendAut
 
 export async function fetchCalendarStatus(token: string): Promise<CalendarStatusResponse> {
   requireToken(token);
+
+  let resp: Response | null = null;
+  try {
+    resp = await fetch('/api/calendar/connection-status', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  } catch {
+    resp = null;
+  }
+
+  if (resp) {
+    const parsed = (await resp.json().catch(() => null)) as {
+      success?: boolean;
+      code?: string;
+      message?: string;
+      data?: CalendarStatusResponse;
+    } | null;
+
+    if (resp.status === 401 || resp.status === 403) {
+      throw new TrackerApiError(
+        parsed?.code || (resp.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN'),
+        parsed?.message || 'Authentication required.'
+      );
+    }
+
+    if (resp.ok && parsed?.success && parsed.data) {
+      return {
+        ...parsed.data,
+        capabilities: {
+          googleConfigured: Boolean(parsed.data.capabilities?.googleConfigured),
+          microsoftConfigured: Boolean(parsed.data.capabilities?.microsoftConfigured),
+          whatsappConfigured: Boolean(parsed.data.capabilities?.whatsappConfigured),
+          geminiConfigured: Boolean(parsed.data.capabilities?.geminiConfigured),
+        },
+      };
+    }
+
+    // Fall through to Apps Script only when Express endpoint is unavailable (404/503/502)
+    if (resp.status !== 404 && resp.status !== 503 && resp.status !== 502) {
+      throw new TrackerApiError(
+        parsed?.code || 'TRACKER_ERROR',
+        parsed?.message || 'Unable to load calendar connection status.'
+      );
+    }
+  }
+
   const [gasStatus, serverCaps] = await Promise.all([
     postInterviewAutomationAction<CalendarStatusResponse>('tracker.calendar.getStatus', { token }),
     fetchServerOAuthCapabilities(),
