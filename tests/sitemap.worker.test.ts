@@ -234,8 +234,13 @@ test('Worker returns 503 BACKEND_UNCONFIGURED (never 404) for /api/calendar/* wh
 });
 
 test('Worker supports quoted/case-insensitive bindings, ignores placeholders, falls back to ASSETS __ta360_worker_env.json, and blocks external access to it', async () => {
-  const wranglerConfig = fs.readFileSync(path.resolve(process.cwd(), 'wrangler.jsonc'), 'utf8');
-  assert.match(wranglerConfig, /"keep_vars"\s*:\s*true/);
+  const wranglerConfig = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'wrangler.jsonc'), 'utf8')
+  ) as { name: string; keep_vars: boolean; main: string; assets?: { binding?: string } };
+  assert.equal(wranglerConfig.name, 'credence-ta360-unified-web-application');
+  assert.equal(wranglerConfig.keep_vars, true);
+  assert.equal(wranglerConfig.main, './src/worker.ts');
+  assert.equal(wranglerConfig.assets?.binding, 'ASSETS');
 
   // External browser requests to /__ta360_worker_env.json must be blocked with 404
   const blockedRes = await worker.fetch(

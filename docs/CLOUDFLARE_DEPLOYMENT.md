@@ -24,6 +24,7 @@ This project runs as a **React + TypeScript + Vite SPA** on **Cloudflare Workers
 - **Build command:** `bun run build`
 - **Build output directory:** `dist`
 - **Worker entrypoint & SPA routing (`wrangler.jsonc`):**
+  - `"name": "credence-ta360-unified-web-application"` *(must match the deployed Worker in Cloudflare Dashboard so variables/secrets are bound to the active Worker)*
   - `"main": "./src/worker.ts"`
   - `"keep_vars": true` *(prevents Wrangler deploys from clearing Dashboard runtime variables like `EXPRESS_BACKEND_URL`)*
   - `"assets": { "directory": "./dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": [...] }`
@@ -40,6 +41,7 @@ This project runs as a **React + TypeScript + Vite SPA** on **Cloudflare Workers
 ## 3. Verification & Remaining Manual Steps
 
 1. Confirm `wrangler.jsonc` contains:
+   - `"name": "credence-ta360-unified-web-application"`
    - `"main": "./src/worker.ts"`
    - `"keep_vars": true`
    - `"directory": "./dist"`
@@ -49,13 +51,14 @@ This project runs as a **React + TypeScript + Vite SPA** on **Cloudflare Workers
    - Set **Build command** to `bun run build`.
    - Add **Build variables**: `VITE_APPS_SCRIPT_URL`, `VITE_COMPANY_DETAILS_URL`, and `VITE_DEFAULT_COMPANY_ID`.
    - Do **not** add `GEMINI_API_KEY` or OAuth secrets as `VITE_*` build variables.
-3. In Cloudflare Workers Dashboard → **Settings → Variables and Secrets** *(or **Build variables**)*:
-   - Set `EXPRESS_BACKEND_URL` to your hosted Express backend origin (`https://...`) so `/api/calendar/*` routes forward to `server.ts`.
+3. In Cloudflare Workers Dashboard → **Workers & Pages → `credence-ta360-unified-web-application` → Settings → Variables and Secrets**:
+   - Verify `EXPRESS_BACKEND_URL` is configured on **`credence-ta360-unified-web-application`** (not on an unused `credence-ta360` Worker) with your hosted Express backend origin (`https://...`).
 4. In Express (`server.ts`) environment:
    - Set `APP_URL`, `GOOGLE_CALENDAR_CLIENT_ID`, and `GOOGLE_CALENDAR_CLIENT_SECRET` (and optional Microsoft / WhatsApp / Gemini credentials).
 5. In **Google Apps Script**:
    - Ensure `docs/Code.tracker.gs`, `docs/Code.profileSubmissions.gs`, and `docs/Code.interviewAutomation.gs` are deployed.
-6. Smoke-test after deploy:
+6. After deploying via Cloudflare CI, verify deployment logs and production domain:
+   - Confirm the Wrangler deploy binding summary lists `EXPRESS_BACKEND_URL` alongside `ASSETS`.
    - `GET https://ta360.credencebrightlabs.in/api/calendar/oauth/config` returns `200` JSON with `{ success: true, data: { googleConfigured, ... } }`.
    - `GET https://ta360.credencebrightlabs.in/api/calendar/connection-status` without a token returns `401` JSON (not `404`).
    - `/login`, `/register`, `/admin`, and `/recruiter` return `X-Robots-Tag: noindex, nofollow` and `<meta name="robots" content="noindex, nofollow" />`.
