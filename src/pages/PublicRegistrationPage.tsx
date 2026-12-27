@@ -12,10 +12,12 @@ import {
   ArrowRight,
   Briefcase,
   Calendar,
+  CheckCircle2,
   ExternalLink,
   Globe,
   Loader2,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { CompanyLogo } from '../components/CompanyHeader';
 import { ResumeUploadField } from '../components/ResumeUploadField';
@@ -35,6 +37,11 @@ import {
   fetchCompanyDetails,
   submitCandidateRegistration,
 } from '../services/appsScriptApi';
+import { parseResumeForRegistration } from '../services/resumeParsingApi';
+import {
+  MANUAL_ONLY_REGISTRATION_FIELDS,
+  mergeParsedFieldsIntoForm,
+} from '../utils/resumeParsingUtils';
 import {
   RegistrationApiError,
   type CandidateFormValues,
@@ -76,6 +83,11 @@ export function PublicRegistrationPage() {
   const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>({});
   const [resume, setResume] = useState<ResumeAttachment | null>(null);
   const [resumeError, setResumeError] = useState<string | null>(null);
+  const [parseState, setParseState] = useState<{
+    status: 'idle' | 'parsing' | 'success' | 'error';
+    message: string | null;
+  }>({ status: 'idle', message: null });
+  const [autoFilledFields, setAutoFilledFields] = useState<Record<string, boolean>>({});
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitBanner, setSubmitBanner] = useState<BannerAlert | null>(null);
@@ -84,6 +96,13 @@ export function PublicRegistrationPage() {
   );
 
   const alertRef = useRef<HTMLDivElement>(null);
+  const parseAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      parseAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     setBranding?.(company, companyLoading);
@@ -126,6 +145,12 @@ export function PublicRegistrationPage() {
 
   function handleFieldChange(field: RegistrationFieldConfig, nextValue: string) {
     setValues((prev) => ({ ...prev, [field.id]: nextValue }));
+    setAutoFilledFields((prev) => {
+      if (!prev[field.id]) return prev;
+      const next = { ...prev };
+      delete next[field.id];
+      return next;
+    });
     setSubmitBanner(null);
 
     if (touched[field.id] || fieldErrors[field.id]) {
@@ -253,12 +278,78 @@ export function PublicRegistrationPage() {
     }
   }
 
+  async function handleResumeSelected(parsed: ResumeAttachment) {
+    parseAbortRef.current?.abort();
+    const controller = new AbortController();
+    parseAbortRef.current = controller;
+
+    setResume(parsed);
+    setResumeError(null);
+    setSubmitBanner(null);
+    setAutoFilledFields({});
+    setParseState({
+      status: 'parsing',
+      message: 'Extracting details from your resume...',
+    });
+
+    try {
+      const result = await parseResumeForRegistration(parsed, controller.signal);
+      if (controller.signal.aborted) return;
+
+      let populatedList: string[] = [];
+      setValues((prev) => {
+        const merged = mergeParsedFieldsIntoForm(prev, result.fields);
+        populatedList = merged.populatedFields;
+        return merged.nextValues;
+      });
+
+      if (populatedList.length > 0) {
+        const flags: Record<string, boolean> = {};
+        setFieldErrors((prev) => {
+          const next = { ...prev };
+          for (const key of populatedList) {
+            flags[key] = true;
+            delete next[key];
+          }
+          return next;
+        });
+        setAutoFilledFields(flags);
+        setParseState({
+          status: 'success',
+          message: `Auto-filled ${populatedList.length} ${
+            populatedList.length === 1 ? 'field' : 'fields'
+          } from your resume. Please review and edit as needed. Current CTC, Expected CTC, and Notice Period must be entered manually.`,
+        });
+      } else {
+        setParseState({
+          status: 'error',
+          message:
+            'No matching fields could be extracted from this resume. Please fill in your details manually.',
+        });
+      }
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return;
+      }
+      setParseState({
+        status: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Unable to auto-fill from this resume. Please fill in your details manually.',
+      });
+    }
+  }
+
   function handleResetForm() {
+    parseAbortRef.current?.abort();
     setValues(createInitialFormValues());
     setTouched({});
     setFieldErrors({});
     setResume(null);
     setResumeError(null);
+    setParseState({ status: 'idle', message: null });
+    setAutoFilledFields({});
     setSubmitBanner(null);
     setSuccessResult(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -494,6 +585,61 @@ export function PublicRegistrationPage() {
         )}
 
         <form onSubmit={handleSubmit} noValidate className="space-y-6">
+          <div className="pb-5 border-b border-slate-200 space-y-3">
+            <ResumeUploadField
+              attachment={resume}
+              error={resumeError}
+              disabled={isSubmitting}
+              autoFillNote="Upload your PDF resume to auto-fill details below (editable). Current CTC, Expected CTC, and Notice Period remain manual."
+              onSelect={(parsed) => {
+                void handleResumeSelected(parsed);
+              }}
+              onClear={() => {
+                parseAbortRef.current?.abort();
+                setResume(null);
+                setParseState({ status: 'idle', message: null });
+                setAutoFilledFields({});
+              }}
+              onError={(msg) => {
+                parseAbortRef.current?.abort();
+                setResume(null);
+                setResumeError(msg);
+                setParseState({ status: 'idle', message: null });
+                setAutoFilledFields({});
+              }}
+            />
+
+            {parseState.status === 'parsing' && (
+              <div
+                role="status"
+                className="rounded-lg border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900 flex items-center gap-2"
+              >
+                <Loader2 className="h-4 w-4 animate-spin text-blue-700 shrink-0" aria-hidden="true" />
+                <span>{parseState.message}</span>
+              </div>
+            )}
+
+            {parseState.status === 'success' && parseState.message && (
+              <div
+                role="status"
+                className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900 flex items-start gap-2"
+              >
+                <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{parseState.message}</span>
+              </div>
+            )}
+
+            {parseState.status === 'error' && parseState.message && (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950 flex items-start gap-2"
+              >
+                <AlertCircle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{parseState.message}</span>
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-5">
             {REGISTRATION_FIELDS.map((field) => {
               const value = values[field.id] ?? '';
@@ -503,6 +649,10 @@ export function PublicRegistrationPage() {
               const helpId = `${inputId}-help`;
               const colSpanClass =
                 field.span === 'full' ? 'sm:col-span-2' : 'sm:col-span-1';
+              const isManualOnly = (
+                MANUAL_ONLY_REGISTRATION_FIELDS as readonly string[]
+              ).includes(field.id);
+              const isAutoFilled = Boolean(autoFilledFields[field.id]);
 
               const baseInputClasses = `w-full rounded-xl border bg-white px-3.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-700/20 ${
                 error
@@ -512,20 +662,32 @@ export function PublicRegistrationPage() {
 
               return (
                 <div key={field.id} className={`${colSpanClass} space-y-1.5`}>
-                  <label
-                    htmlFor={inputId}
-                    className="block text-sm font-medium text-slate-800"
-                  >
-                    {field.label}{' '}
-                    {field.required && (
-                      <>
-                        <span className="text-red-600" aria-hidden="true">
-                          *
-                        </span>
-                        <span className="sr-only"> (required)</span>
-                      </>
-                    )}
-                  </label>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <label
+                      htmlFor={inputId}
+                      className="block text-sm font-medium text-slate-800"
+                    >
+                      {field.label}{' '}
+                      {field.required && (
+                        <>
+                          <span className="text-red-600" aria-hidden="true">
+                            *
+                          </span>
+                          <span className="sr-only"> (required)</span>
+                        </>
+                      )}
+                    </label>
+                    {isManualOnly ? (
+                      <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                        Manual entry
+                      </span>
+                    ) : isAutoFilled ? (
+                      <span className="text-[11px] font-medium text-blue-700 inline-flex items-center gap-1 shrink-0">
+                        <Sparkles className="h-3 w-3" aria-hidden="true" />
+                        <span>Auto-filled</span>
+                      </span>
+                    ) : null}
+                  </div>
 
                   {field.type === 'select' ? (
                     <select
@@ -612,26 +774,6 @@ export function PublicRegistrationPage() {
                 </div>
               );
             })}
-          </div>
-
-          <div className="pt-4 border-t border-slate-200">
-            <ResumeUploadField
-              attachment={resume}
-              error={resumeError}
-              disabled={isSubmitting}
-              onSelect={(parsed) => {
-                setResume(parsed);
-                setResumeError(null);
-                setSubmitBanner(null);
-              }}
-              onClear={() => {
-                setResume(null);
-              }}
-              onError={(msg) => {
-                setResume(null);
-                setResumeError(msg);
-              }}
-            />
           </div>
 
           <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

@@ -6,13 +6,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import type { HiringRequirement } from '../../types/tracker';
 import { copyTextToClipboard } from '../../utils/clipboard';
-import {
-  calculateAchievementPct,
-  calculatePending,
-  dedupeSubmissions,
-  dedupeTargets,
-  getTodayIsoDate,
-} from '../../utils/trackerCalculations';
+import { dedupeSubmissions, getTodayIsoDate } from '../../utils/trackerCalculations';
 
 export function RecruiterRequirementsPage() {
   const { user } = useAuth();
@@ -31,13 +25,6 @@ export function RecruiterRequirementsPage() {
       r.assignedRecruiterIds.includes(user.id)
     );
   }, [state.requirements, user?.id]);
-
-  const todayTargets = useMemo(() => {
-    if (!user?.id) return [];
-    return dedupeTargets(state.targets).filter(
-      (t) => t.targetDate === today && t.recruiterId === user.id
-    );
-  }, [state.targets, today, user?.id]);
 
   const todaySubmissions = useMemo(() => {
     if (!user?.id) return [];
@@ -68,10 +55,10 @@ export function RecruiterRequirementsPage() {
           </h1>
         </div>
         <Link
-          to="/recruiter/targets"
+          to="/recruiter/profiles"
           className="min-h-[40px] px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto"
         >
-          <span>Update Daily Submissions</span>
+          <span>Profile Submissions</span>
           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
         </Link>
       </div>
@@ -92,23 +79,15 @@ export function RecruiterRequirementsPage() {
                   <th className="py-3 px-6">Job Title</th>
                   <th className="py-3 px-4">Openings</th>
                   <th className="py-3 px-4">Priority / Status</th>
-                  <th className="py-3 px-4 text-right">Today&apos;s Target</th>
-                  <th className="py-3 px-4 text-right">Submitted</th>
-                  <th className="py-3 px-4 text-right">Pending</th>
-                  <th className="py-3 px-4 text-right">Achievement</th>
+                  <th className="py-3 px-4 text-right">Submitted Today</th>
                   <th className="py-3 px-6 text-right">Job Description</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
                 {assignedRequirements.map((req) => {
-                  const target =
-                    todayTargets.find((t) => t.requirementId === req.requirementId)
-                      ?.dailyTarget ?? 0;
                   const submitted =
                     todaySubmissions.find((s) => s.requirementId === req.requirementId)
                       ?.profilesSubmitted ?? 0;
-                  const pending = calculatePending(submitted, target);
-                  const pct = calculateAchievementPct(submitted, target);
                   const hasJd = Boolean((req.jobDescription || '').trim());
                   const isCopied = copiedReqId === req.requirementId;
 
@@ -136,17 +115,8 @@ export function RecruiterRequirementsPage() {
                       <td className="py-3.5 px-4 text-xs text-slate-700">
                         {req.priority} / {req.status}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-900">
-                        {target}
-                      </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums text-emerald-700 font-medium">
                         {submitted}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-amber-700">
-                        {pending}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
-                        {pct.toFixed(1)}%
                       </td>
                       <td className="py-3.5 px-6 text-right whitespace-nowrap">
                         {hasJd ? (

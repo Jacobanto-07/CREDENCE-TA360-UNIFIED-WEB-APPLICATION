@@ -91,7 +91,7 @@ var TRACKER_AUTH_CONFIG = {
   OTP_WINDOW_SECONDS: 900, // 15-minute sliding window for rate limiting & lockout
   OTP_MAX_REQUESTS_PER_WINDOW: 3,
   OTP_MAX_VERIFY_ATTEMPTS: 5,
-  SESSION_TTL_MS: 6 * 60 * 60 * 1000, // 6 hours (matches CacheService max revocation TTL 21600s)
+  SESSION_TTL_MS: 8 * 60 * 60 * 1000, // 8 hours (durable revocation beyond CacheService 21600s cap)
 };
 
 /**
@@ -516,15 +516,69 @@ function handleTrackerAuthLogout_(body) {
   try {
     var payload = verifySignedTokenSignature_(token, getAuthHmacSecret_());
     if (payload && payload.jti) {
-      var remainingSeconds = Math.ceil((Number(payload.exp || 0) - Date.now()) / 1000);
-      var ttlSeconds = Math.min(21600, Math.max(60, remainingSeconds));
-      CacheService.getScriptCache().put('revoked_jti_' + String(payload.jti), '1', ttlSeconds);
+      var jti = String(payload.jti);
+      var expMs = Number(payload.exp || 0);
+      var remainingSeconds = Math.ceil((expMs - Date.now()) / 1000);
+      if (remainingSeconds > 0) {
+        var ttlSeconds = Math.min(21600, Math.max(60, remainingSeconds));
+        CacheService.getScriptCache().put('revoked_jti_' + jti, '1', ttlSeconds);
+        // CacheService caps TTL at 6h; persist JTIs with >6h remaining so logout holds for the full 8h window.
+        if (remainingSeconds > 21600) {
+          recordDurableRevokedJti_(jti, expMs);
+        }
+      }
     }
   } catch (err) {
     // Token already invalid or expired; sign-out still succeeds cleanly
   }
 
   return { loggedOut: true };
+}
+
+function recordDurableRevokedJti_(jti, expiresAtMs) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var nowMs = Date.now();
+    var map = {};
+    var raw = props.getProperty('REVOKED_JTI_MAP');
+    if (raw) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          var keys = Object.keys(parsed);
+          for (var i = 0; i < keys.length; i++) {
+            if (Number(parsed[keys[i]]) > nowMs) {
+              map[keys[i]] = Number(parsed[keys[i]]);
+            }
+          }
+        }
+      } catch (e) {
+        map = {};
+      }
+    }
+    map[String(jti)] = Number(expiresAtMs);
+    props.setProperty('REVOKED_JTI_MAP', JSON.stringify(map));
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function isTokenRevoked_(jti) {
+  var cleanJti = String(jti || '');
+  if (!cleanJti) return true;
+  if (CacheService.getScriptCache().get('revoked_jti_' + cleanJti)) {
+    return true;
+  }
+  var raw = PropertiesService.getScriptProperties().getProperty('REVOKED_JTI_MAP');
+  if (!raw) return false;
+  try {
+    var parsed = JSON.parse(raw);
+    return Boolean(parsed && Number(parsed[cleanJti]) > Date.now());
+  } catch (e) {
+    return false;
+  }
 }
 
 function authorizeTracker_(body, allowedRoles) {
@@ -541,7 +595,7 @@ function authorizeTracker_(body, allowedRoles) {
     throw trackerError_('SESSION_EXPIRED', 'Your session has expired. Sign in again.');
   }
 
-  if (!payload.jti || CacheService.getScriptCache().get('revoked_jti_' + String(payload.jti))) {
+  if (!payload.jti || isTokenRevoked_(payload.jti)) {
     throw trackerError_('SESSION_REVOKED', 'Your session is no longer active. Sign in again.');
   }
 

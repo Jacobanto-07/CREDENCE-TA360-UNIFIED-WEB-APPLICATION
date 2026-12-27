@@ -232,6 +232,21 @@ export function parseNoticeDays(raw: string | null | undefined): number | null {
   return Math.round(num);
 }
 
+export function getDriveViewUrl(
+  resumeUrl: string | null | undefined,
+  resumeFileId?: string | null
+): string | null {
+  const url = String(resumeUrl || '').trim();
+  if (isSafeHttpUrl(url)) {
+    return url;
+  }
+  const safeId = String(resumeFileId || '').trim();
+  if (safeId && /^[A-Za-z0-9_-]{10,120}$/.test(safeId)) {
+    return `https://drive.google.com/file/d/${encodeURIComponent(safeId)}/view`;
+  }
+  return null;
+}
+
 export function getDriveDownloadUrl(
   resumeUrl: string | null | undefined,
   resumeFileId?: string | null

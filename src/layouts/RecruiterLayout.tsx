@@ -7,7 +7,6 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  Target,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -19,7 +18,6 @@ const RECRUITER_ICONS: Record<string, typeof LayoutDashboard> = {
   dashboard: LayoutDashboard,
   requirements: Briefcase,
   profiles: UserCheck,
-  targets: Target,
   reports: BarChart3,
 };
 

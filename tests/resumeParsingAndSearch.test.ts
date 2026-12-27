@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  MANUAL_ONLY_REGISTRATION_FIELDS,
+  mergeParsedFieldsIntoForm,
+  sanitizeParsedResumeFields,
+  sanitizeParsedResumeSummary,
+} from '../src/utils/resumeParsingUtils.ts';
+import {
+  getDriveDownloadUrl,
+  getDriveViewUrl,
+} from '../src/utils/profileSubmissionUtils.ts';
+
+test('sanitizeParsedResumeFields strictly strips Current CTC, Expected CTC, Notice Period, and aliases', () => {
+  const tampered = {
+    fullName: 'Priya Sharma',
+    phone: '+91 98765 43210',
+    email: 'Priya.Sharma@Example.com',
+    totalExperience: '4.3 years',
+    currentDesignation: 'Senior Software Engineer',
+    currentCompany: 'Infosys Limited',
+    currentCtc: '14 LPA',
+    expectedCtc: '20 LPA',
+    noticePeriod: '30 Days',
+    salary: '1400000',
+    expectedSalary: '2000000',
+    current_ctc: '14',
+    compensation: '14 LPA',
+    package: '15 LPA',
+    notice: 'Immediate',
+    availability: 'Immediate',
+    joiningDate: '2026-01-15',
+    location: 'Bangalore',
+    education: 'B.Tech CSE',
+  };
+
+  const sanitized = sanitizeParsedResumeFields(tampered);
+
+  assert.deepEqual(sanitized, {
+    fullName: 'Priya Sharma',
+    phone: '+91 98765 43210',
+    email: 'priya.sharma@example.com',
+    totalExperience: '4.5',
+    currentDesignation: 'Senior Software Engineer',
+    currentCompany: 'Infosys Limited',
+  });
+
+  for (const forbidden of MANUAL_ONLY_REGISTRATION_FIELDS) {
+    assert.equal(forbidden in sanitized, false, `${forbidden} must never appear in sanitized output`);
+  }
+  assert.equal('salary' in sanitized, false);
+  assert.equal('notice' in sanitized, false);
+  assert.equal('location' in sanitized, false);
+});
+
+test('mergeParsedFieldsIntoForm never overwrites manual-only CTC and Notice Period values', () => {
+  const existing = {
+    fullName: '',
+    phone: '',
+    email: '',
+    totalExperience: '',
+    currentDesignation: '',
+    currentCompany: '',
+    currentCtc: '11.5 LPA',
+    expectedCtc: '',
+    noticePeriod: '60 Days',
+  };
+
+  const { nextValues, populatedFields } = mergeParsedFieldsIntoForm(existing, {
+    fullName: 'Aarav Mehta',
+    phone: '9876543210',
+    email: 'aarav@example.com',
+    totalExperience: 'fresher',
+    currentDesignation: 'QA Analyst',
+    currentCompany: 'TCS',
+    currentCtc: '99 LPA',
+    expectedCtc: '150 LPA',
+    noticePeriod: 'Immediate',
+  });
+
+  assert.deepEqual(populatedFields, [
+    'fullName',
+    'phone',
+    'email',
+    'totalExperience',
+    'currentDesignation',
+    'currentCompany',
+  ]);
+
+  assert.equal(nextValues.fullName, 'Aarav Mehta');
+  assert.equal(nextValues.totalExperience, '0');
+  assert.equal(nextValues.currentCtc, '11.5 LPA');
+  assert.equal(nextValues.expectedCtc, '');
+  assert.equal(nextValues.noticePeriod, '60 Days');
+});
+
+test('sanitizeParsedResumeSummary keeps only non-compensation summary details', () => {
+  const summary = sanitizeParsedResumeSummary({
+    location: 'Hyderabad',
+    education: 'MCA, NIT Trichy',
+    skills: ['Java', 'Spring Boot', 'java', 'AWS'],
+    previousCompanies: ['Wipro', 'Cognizant'],
+    currentCtc: '12 LPA',
+    noticePeriod: '30 Days',
+  });
+
+  assert.deepEqual(summary, {
+    location: 'Hyderabad',
+    education: 'MCA, NIT Trichy',
+    skills: ['Java', 'Spring Boot', 'AWS'],
+    previousCompanies: ['Wipro', 'Cognizant'],
+  });
+});
+
+test('getDriveViewUrl and getDriveDownloadUrl return safe URLs and reject javascript:', () => {
+  const fileId = '1AbCdEfGhIjKlMnOpQrStUvWxYz12345';
+  assert.equal(
+    getDriveViewUrl('', fileId),
+    `https://drive.google.com/file/d/${fileId}/view`
+  );
+  assert.equal(
+    getDriveDownloadUrl('', fileId),
+    `https://drive.google.com/uc?export=download&id=${fileId}`
+  );
+  assert.equal(
+    getDriveDownloadUrl(`https://drive.google.com/file/d/${fileId}/view`),
+    `https://drive.google.com/uc?export=download&id=${fileId}`
+  );
+  assert.equal(getDriveViewUrl('javascript:alert(1)'), null);
+  assert.equal(getDriveDownloadUrl('javascript:alert(1)'), null);
+});
+
+test('Daily Target and Monthly Target are completely removed from UI navigation, dashboards, requirements, and reports', () => {
+  const recruiterDash = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/pages/recruiter/RecruiterDashboardPage.tsx'),
+    'utf8'
+  );
+  const adminDash = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/pages/admin/AdminDashboardPage.tsx'),
+    'utf8'
+  );
+  const portalModules = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/config/portalModules.ts'),
+    'utf8'
+  );
+  const recruiterReqs = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/pages/recruiter/RecruiterRequirementsPage.tsx'),
+    'utf8'
+  );
+  const reportsPage = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/pages/shared/ReportsPage.tsx'),
+    'utf8'
+  );
+
+  // Navigation menus must not contain Daily Targets or Monthly Targets
+  assert.doesNotMatch(portalModules, /Daily Targets|Monthly Targets|\/targets|\/monthly-targets/);
+
+  // Admin dashboard must keep AI Resume Search and remove target cards/sections
+  assert.match(adminDash, /DashboardResumeSearchCard/);
+  assert.doesNotMatch(adminDash, /Assign Targets|Manage Monthly Targets|Monthly Target vs Actual|Assigned Target|Team Monthly Target|<th[^>]*>Target<\/th>|<th[^>]*>Achievement<\/th>/);
+
+  // Recruiter dashboard must keep AI Resume Search, submissions, and reports link
+  assert.match(recruiterDash, /DashboardResumeSearchCard/);
+  assert.doesNotMatch(recruiterDash, /Today&apos;s Target|Today's Target|My Monthly Target|Monthly Achievement|Remaining Target|Full Submission Sheet|<th[^>]*>Target<\/th>|<th[^>]*>Pending<\/th>|<th[^>]*>Achievement<\/th>/);
+  assert.match(recruiterDash, /saveDailySubmission/);
+  assert.match(recruiterDash, /Assigned Reqs/);
+  assert.match(recruiterDash, /Profiles Submitted Today/);
+  assert.match(recruiterDash, /\/recruiter\/reports/);
+
+  // Recruiter requirements & Reports pages must omit target columns/sections
+  assert.doesNotMatch(recruiterReqs, /Today&apos;s Target|\/recruiter\/targets|<th[^>]*>Achievement<\/th>/);
+  assert.doesNotMatch(reportsPage, /Assigned Target|Monthly Targets vs Actual|Monthly Target|<th[^>]*>Target<\/th>|<th[^>]*>Achievement %<\/th>/);
+  assert.match(reportsPage, /Profile Submissions MIS/);
+});
+
+test('ProfileSubmissions.gs allows RBAC-scoped Recruiter resume search and handles DOC/DOCX/PDF', () => {
+  const gs = fs.readFileSync(
+    path.resolve(process.cwd(), 'docs/Code.profileSubmissions.gs'),
+    'utf8'
+  );
+
+  assert.match(gs, /authorizeTracker_\(body, \['Admin', 'Recruiter'\]\)/);
+  assert.match(gs, /p\.recruiterId === auth\.userId/);
+  assert.match(gs, /mimeType === 'application\/msword'/);
+  assert.match(gs, /isPdf \|\| isDoc/);
+  assert.match(gs, /matchedEducation/);
+  assert.match(gs, /matchedCompanies/);
+  assert.match(gs, /Supported: PDF, DOC, DOCX\./);
+});

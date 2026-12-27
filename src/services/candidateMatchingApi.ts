@@ -5,11 +5,15 @@ import type {
 } from '../types/profileSubmission';
 
 /**
- * Shared Admin-only AI Candidate Matching client.
+ * Shared AI Candidate Matching & Drive Resume Search client.
  *
  * Used identically by:
+ * - Admin Dashboard & Recruiter Dashboard (AI Resume Search across Google Drive PDF/DOC/DOCX resumes)
  * - Profile Submissions (AI Resume Search: Keyword & Job Description modes)
  * - Requirements ("Find Matching Candidates" using approved Job Description)
+ *
+ * RBAC is enforced server-side: Admins search all resumes; Recruiters search
+ * only resumes from candidates submitted under their own account.
  *
  * Attempts the server-side Express proxy (`/api/tracker/match-candidates`, using
  * `@google/genai` `gemini-helium`) first, then falls back cleanly to Apps Script
@@ -37,7 +41,7 @@ export async function matchCandidates(
       'VALIDATION_ERROR',
       payload.mode === 'jd'
         ? 'Provide a Job Description to search matching candidates.'
-        : 'Enter skills or keywords to search candidate resumes.'
+        : 'Enter skills, experience, education, location, or company keywords to search resumes.'
     );
   }
 
@@ -120,5 +124,6 @@ function normalizeMatchResponse(
     disclaimer:
       raw.disclaimer ||
       'Match percentages are indicative AI estimates based only on available profile and resume evidence. Missing details are marked unverified and never treated as automatic rejections.',
+    scope: raw.scope === 'recruiter' ? 'recruiter' : 'all',
   };
 }

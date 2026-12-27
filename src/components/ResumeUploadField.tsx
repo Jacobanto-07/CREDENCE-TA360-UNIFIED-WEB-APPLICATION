@@ -13,6 +13,7 @@ interface ResumeUploadFieldProps {
   attachment: ResumeAttachment | null;
   error: string | null;
   disabled?: boolean;
+  autoFillNote?: string;
   onSelect: (attachment: ResumeAttachment) => void;
   onClear: () => void;
   onError: (message: string) => void;
@@ -22,6 +23,7 @@ export function ResumeUploadField({
   attachment,
   error,
   disabled = false,
+  autoFillNote,
   onSelect,
   onClear,
   onError,
@@ -176,7 +178,8 @@ export function ResumeUploadField({
             {isReading ? 'Preparing resume file...' : 'Upload your resume'}
           </p>
           <p id="resume-upload-help" className="text-xs text-slate-500 mt-1">
-            Tap to choose a file from your device or drag and drop here
+            {autoFillNote ||
+              'Tap to choose a file from your device or drag and drop here'}
           </p>
           <button
             type="button"

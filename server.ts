@@ -4,8 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { GoogleGenAI } from '@google/genai';
 import { normalizeEndpointUrl } from './src/utils/endpointUrl.ts';
+import {
+  sanitizeParsedResumeFields,
+  sanitizeParsedResumeSummary,
+} from './src/utils/resumeParsingUtils.ts';
 import {
   buildJobSitemapXml,
   CANONICAL_SITE_ORIGIN,
@@ -107,7 +112,17 @@ function cleanInput(value: unknown, maxLength: number): string {
     .slice(0, maxLength);
 }
 
-async function verifyAdminSession(token: string): Promise<{ ok: boolean; status: number; code: string; message: string }> {
+async function verifyTrackerSession(
+  token: string,
+  allowedRoles: Array<'Admin' | 'Recruiter'>
+): Promise<{
+  ok: boolean;
+  status: number;
+  code: string;
+  message: string;
+  role?: 'Admin' | 'Recruiter';
+  userId?: string;
+}> {
   let response: globalThis.Response;
   try {
     response = await fetch(APPS_SCRIPT_ENDPOINT, {
@@ -124,7 +139,7 @@ async function verifyAdminSession(token: string): Promise<{ ok: boolean; status:
       ok: false,
       status: 502,
       code: 'AUTH_SERVICE_UNAVAILABLE',
-      message: 'Unable to verify Admin session with the authentication backend.',
+      message: 'Unable to verify session with the authentication backend.',
     };
   }
 
@@ -149,16 +164,34 @@ async function verifyAdminSession(token: string): Promise<{ ok: boolean; status:
     };
   }
 
-  if (parsed.data.user.role !== 'Admin') {
+  const userRole = parsed.data.user.role;
+  if (
+    (userRole !== 'Admin' && userRole !== 'Recruiter') ||
+    !allowedRoles.includes(userRole)
+  ) {
     return {
       ok: false,
       status: 403,
       code: 'FORBIDDEN',
-      message: 'Only Admins can access this AI feature.',
+      message:
+        allowedRoles.length === 1 && allowedRoles[0] === 'Admin'
+          ? 'Only Admins can access this AI feature.'
+          : 'You do not have permission to access this feature.',
     };
   }
 
-  return { ok: true, status: 200, code: 'OK', message: '' };
+  return {
+    ok: true,
+    status: 200,
+    code: 'OK',
+    message: '',
+    role: userRole,
+    userId: parsed.data.user.id,
+  };
+}
+
+async function verifyAdminSession(token: string): Promise<{ ok: boolean; status: number; code: string; message: string }> {
+  return verifyTrackerSession(token, ['Admin']);
 }
 
 interface CorpusCandidate {
@@ -321,6 +354,9 @@ const CANDIDATE_MATCH_SCHEMA = {
           missingOrUnverifiedSkills: { type: 'array', items: { type: 'string' } },
           explanation: { type: 'string' },
           supportingEvidence: { type: 'array', items: { type: 'string' } },
+          matchedEducation: { type: 'string' },
+          matchedLocation: { type: 'string' },
+          matchedCompanies: { type: 'array', items: { type: 'string' } },
         },
         required: [
           'submissionId',
@@ -335,6 +371,120 @@ const CANDIDATE_MATCH_SCHEMA = {
   },
   required: ['matches'],
 };
+
+const PARSE_RESUME_SCHEMA = {
+  type: 'object',
+  properties: {
+    fullName: { type: 'string', description: 'Candidate full name as written in the resume, or empty string if missing.' },
+    phone: { type: 'string', description: 'Primary phone/mobile number including country code if present, or empty string.' },
+    email: { type: 'string', description: 'Primary email address, or empty string.' },
+    totalExperience: { type: 'string', description: 'Total professional experience in years as a number string (e.g. "3.5" or "0" for fresher), or empty string.' },
+    currentDesignation: { type: 'string', description: 'Most recent job title / role, or empty string.' },
+    currentCompany: { type: 'string', description: 'Most recent or current employer name, or empty string.' },
+    location: { type: 'string', description: 'Candidate city/location if listed, or empty string.' },
+    education: { type: 'string', description: 'Highest degree and institution if listed, or empty string.' },
+    skills: { type: 'array', items: { type: 'string' }, description: 'Key technical and domain skills listed.' },
+    previousCompanies: { type: 'array', items: { type: 'string' }, description: 'Previous employer names listed.' },
+  },
+  required: [
+    'fullName',
+    'phone',
+    'email',
+    'totalExperience',
+    'currentDesignation',
+    'currentCompany',
+  ],
+};
+
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)));
+}
+
+function extractTextFromDocxBuffer(buffer: Buffer): string {
+  // Parse ZIP local file headers to read word/document.xml (zero external dependencies)
+  const MAX_DECOMPRESSED_BYTES = 5 * 1024 * 1024;
+  let offset = 0;
+  while (offset + 30 <= buffer.length) {
+    const signature = buffer.readUInt32LE(offset);
+    if (signature !== 0x04034b50) break;
+    const generalPurposeFlag = buffer.readUInt16LE(offset + 6);
+    const compressionMethod = buffer.readUInt16LE(offset + 8);
+    let compressedSize = buffer.readUInt32LE(offset + 18);
+    const fileNameLen = buffer.readUInt16LE(offset + 26);
+    const extraLen = buffer.readUInt16LE(offset + 28);
+    const nameStart = offset + 30;
+    const nameEnd = nameStart + fileNameLen;
+    if (nameEnd + extraLen > buffer.length) break;
+
+    const entryName = buffer.subarray(nameStart, nameEnd).toString('utf8').replace(/\\/g, '/').toLowerCase();
+    const dataStart = nameEnd + extraLen;
+
+    // Handle entries using data descriptor (flag bit 3) by scanning for next header
+    let dataEnd = dataStart + compressedSize;
+    if ((generalPurposeFlag & 0x08) !== 0 && compressedSize === 0) {
+      const nextHeader = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]), dataStart);
+      const nextCentral = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), dataStart);
+      const candidates = [nextHeader, nextCentral].filter((idx) => idx > dataStart);
+      if (candidates.length > 0) {
+        dataEnd = Math.min(...candidates);
+        // Strip optional 16-byte or 12-byte data descriptor signature if present
+        const descPos = buffer.lastIndexOf(Buffer.from([0x50, 0x4b, 0x07, 0x08]), dataEnd);
+        if (descPos >= dataStart && dataEnd - descPos <= 16) {
+          dataEnd = descPos;
+        }
+      } else {
+        dataEnd = buffer.length;
+      }
+      compressedSize = dataEnd - dataStart;
+    }
+
+    if (entryName === 'word/document.xml' && dataEnd <= buffer.length) {
+      const payload = buffer.subarray(dataStart, dataEnd);
+      let xmlBuf: Buffer;
+      if (compressionMethod === 0) {
+        xmlBuf = payload;
+      } else if (compressionMethod === 8) {
+        xmlBuf = zlib.inflateRawSync(payload, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+      } else {
+        return '';
+      }
+      const xml = xmlBuf.toString('utf8');
+      return decodeXmlEntities(
+        xml
+          .replace(/<\/w:p>/gi, '\n')
+          .replace(/<w:tab[^>]*\/?>/gi, ' ')
+          .replace(/<w:br[^>]*\/?>/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+      )
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim()
+        .slice(0, 16000);
+    }
+
+    offset = dataEnd;
+  }
+  return '';
+}
+
+function extractTextFromLegacyDocBuffer(buffer: Buffer): string {
+  // Best-effort extraction of printable text runs from legacy binary .doc files
+  const asciiMatches = buffer.toString('latin1').match(/[A-Za-z0-9@._+/:;,'"&()\- \t]{8,}/g) || [];
+  const joined = asciiMatches
+    .map((chunk) => chunk.replace(/\s+/g, ' ').trim())
+    .filter((chunk) => /[A-Za-z]{3,}/.test(chunk) && !/^Microsoft Word|^Normal\.dotm|^bjbj/i.test(chunk))
+    .join('\n')
+    .trim();
+  return joined.slice(0, 16000);
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -470,12 +620,12 @@ async function startServer() {
       res.status(401).json({
         success: false,
         code: 'UNAUTHORIZED',
-        message: 'Authentication required. Sign in as an Admin.',
+        message: 'Authentication required. Please sign in.',
       });
       return;
     }
 
-    const authCheck = await verifyAdminSession(token);
+    const authCheck = await verifyTrackerSession(token, ['Admin', 'Recruiter']);
     if (!authCheck.ok) {
       res.status(authCheck.status).json({
         success: false,
@@ -484,6 +634,8 @@ async function startServer() {
       });
       return;
     }
+
+    const scope: 'all' | 'recruiter' = authCheck.role === 'Recruiter' ? 'recruiter' : 'all';
 
     const body = (req.body || {}) as MatchCandidatesRequestBody;
     const mode: 'keyword' | 'jd' = body.mode === 'jd' ? 'jd' : 'keyword';
@@ -500,7 +652,7 @@ async function startServer() {
         message:
           mode === 'jd'
             ? 'Paste a Job Description to search matching candidates.'
-            : 'Enter keywords or skills to search candidates.',
+            : 'Enter skills, experience, education, location, or company keywords to search resumes.',
       });
       return;
     }
@@ -540,6 +692,7 @@ async function startServer() {
           extractionSummary: corpus.extractionSummary,
           totalEvaluated: 0,
           disclaimer,
+          scope,
         },
       });
       return;
@@ -558,21 +711,24 @@ async function startServer() {
         noticePeriod: c.noticePeriod || null,
         remarks: c.remarks || null,
         resumeStatus: c.extractionStatus || 'missing',
-        resumeExcerpt: c.resumeText ? c.resumeText.slice(0, 2600) : '',
+        resumeExcerpt: c.resumeText ? c.resumeText.slice(0, 3200) : '',
       };
     });
 
     const systemInstruction =
       'You are an objective recruitment matching assistant for Credence TA360. ' +
-      'Evaluate candidates ONLY against the provided query or Job Description using strictly the supplied candidate fields and resumeExcerpt. ' +
+      'Evaluate candidates ONLY against the provided natural-language query or Job Description using strictly the supplied candidate fields and resumeExcerpt (extracted from Google Drive PDF/DOC/DOCX resumes). ' +
+      'Evaluate ALL five dimensions whenever present in the query or resume: ' +
+      'skills, total/relevant experience, education (degrees, majors, institutions), location (current/preferred city), and current/previous companies. ' +
       'CRITICAL RULES: ' +
-      '1) Never invent, guess, or hallucinate skills, experience, locations, employers, or evidence. ' +
+      '1) Never invent, guess, or hallucinate skills, experience, education, locations, employers, or evidence. ' +
       '2) If a field or skill is absent or unreadable in the resume, list it in missingOrUnverifiedSkills rather than rejecting the candidate or inventing a negative claim. ' +
-      '3) Quote or closely cite short supportingEvidence snippets verbatim from resumeExcerpt or remarks when present; if no resume text is available, state clearly in explanation that evaluation used profile metadata only. ' +
-      '4) Score each relevant candidate objectively from 0 to 100 and include only candidates with matchScore >= 20, sorted highest matchScore first.';
+      '3) Populate matchedEducation (string), matchedLocation (string), and matchedCompanies (string array of previous/current employers explicitly found in resumeExcerpt or profile) ONLY from verifiable facts in the provided data. ' +
+      '4) Quote or closely cite short supportingEvidence snippets verbatim from resumeExcerpt or remarks when present; if no resume text is available, state clearly in explanation that evaluation used profile metadata only. ' +
+      '5) Score each relevant candidate objectively from 0 to 100 and include only candidates with matchScore >= 20, sorted highest matchScore first.';
 
     const inputText = [
-      `Search Mode: ${mode === 'jd' ? 'Job Description Match' : 'Keyword & Skills Search'}`,
+      `Search Mode: ${mode === 'jd' ? 'Job Description Match' : 'Natural-Language Resume Search (Skills, Experience, Education, Location, Previous Companies)'}`,
       `Criteria:\n${query}`,
       '',
       `Candidate Corpus JSON:\n${JSON.stringify(compactCorpus)}`,
@@ -632,6 +788,10 @@ async function startServer() {
           : 0;
 
         // Always copy authoritative candidate fields directly from the backend corpus
+        const matchedEducation = cleanInput(rec.matchedEducation, 180);
+        const matchedLocation = cleanInput(rec.matchedLocation, 120) || author.location || '';
+        const matchedCompanies = normalizeStringList(rec.matchedCompanies, 8, 100);
+
         verifiedMatches.push({
           submissionId: author.submissionId,
           requirementId: author.requirementId,
@@ -654,6 +814,9 @@ async function startServer() {
           missingOrUnverifiedSkills: normalizeStringList(rec.missingOrUnverifiedSkills, 15, 80),
           explanation: cleanInput(rec.explanation, 500),
           supportingEvidence: normalizeStringList(rec.supportingEvidence, 6, 280),
+          ...(matchedEducation ? { matchedEducation } : {}),
+          ...(matchedLocation ? { matchedLocation } : {}),
+          ...(matchedCompanies.length > 0 ? { matchedCompanies } : {}),
         });
       }
 
@@ -669,6 +832,7 @@ async function startServer() {
           extractionSummary: corpus.extractionSummary,
           totalEvaluated: evaluated.length,
           disclaimer,
+          scope,
         },
       });
     } catch (err) {
@@ -683,6 +847,188 @@ async function startServer() {
       });
     }
   });
+
+  app.post(
+    '/api/registration/parse-resume',
+    express.json({ limit: '4mb' }),
+    async (req: Request, res: Response) => {
+      const body = (req.body || {}) as {
+        fileName?: unknown;
+        mimeType?: unknown;
+        sizeBytes?: unknown;
+        base64Content?: unknown;
+      };
+
+      const fileName = cleanInput(body.fileName, 180);
+      const mimeType = cleanInput(body.mimeType, 120).toLowerCase();
+      const base64Content = String(body.base64Content || '').trim();
+
+      if (!fileName || !base64Content) {
+        res.status(400).json({
+          success: false,
+          code: 'VALIDATION_ERROR',
+          message: 'A resume file is required for automatic parsing.',
+        });
+        return;
+      }
+
+      let fileBuffer: Buffer;
+      try {
+        fileBuffer = Buffer.from(base64Content, 'base64');
+      } catch {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_BASE64',
+          message: 'Unable to decode uploaded resume file.',
+        });
+        return;
+      }
+
+      if (fileBuffer.length === 0 || fileBuffer.length > 2 * 1024 * 1024) {
+        res.status(400).json({
+          success: false,
+          code: 'FILE_SIZE_INVALID',
+          message: 'Resume must be a non-empty file up to 2 MB.',
+        });
+        return;
+      }
+
+      const lowerName = fileName.toLowerCase();
+      const isPdf = lowerName.endsWith('.pdf') || mimeType === 'application/pdf';
+      const isDocx =
+        lowerName.endsWith('.docx') ||
+        mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      const isDoc =
+        (lowerName.endsWith('.doc') && !lowerName.endsWith('.docx')) ||
+        mimeType === 'application/msword';
+
+      if (!isPdf && !isDocx && !isDoc) {
+        res.status(400).json({
+          success: false,
+          code: 'UNSUPPORTED_FORMAT',
+          message: 'Only PDF, DOC, and DOCX resumes can be parsed automatically.',
+        });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          success: false,
+          code: 'GEMINI_KEY_MISSING',
+          message:
+            'Automatic resume parsing is currently unavailable. Please enter your details manually.',
+        });
+        return;
+      }
+
+      const systemInstruction =
+        'You are an accurate resume parser for Credence TA360 candidate registration. ' +
+        'Extract ONLY facts explicitly written in the uploaded resume. ' +
+        'Return empty string "" for any field not clearly present—never guess or invent values. ' +
+        'IMPORTANT: Do NOT extract, estimate, or output Current CTC, Expected CTC, salary, compensation, or Notice Period under any circumstances. ' +
+        'For totalExperience, output numeric years as a plain number string (e.g. "4.5" or "0" if fresher). ' +
+        'For currentDesignation, extract the most recent role/job title. ' +
+        'For currentCompany, extract the most recent or current employer name.';
+
+      try {
+        let inputPayload:
+          | string
+          | Array<
+              | { type: 'document'; mime_type: string; data: string }
+              | { type: 'text'; text: string }
+            >;
+
+        if (isPdf) {
+          inputPayload = [
+            {
+              type: 'document',
+              mime_type: 'application/pdf',
+              data: fileBuffer.toString('base64'),
+            },
+            {
+              type: 'text',
+              text: 'Extract candidate registration details from this resume. Never include Current CTC, Expected CTC, salary, or Notice Period.',
+            },
+          ];
+        } else {
+          const extractedText = isDocx
+            ? extractTextFromDocxBuffer(fileBuffer)
+            : extractTextFromLegacyDocBuffer(fileBuffer);
+
+          if (!extractedText) {
+            res.status(422).json({
+              success: false,
+              code: 'UNREADABLE_RESUME',
+              message:
+                'Could not extract readable text from this document. Please fill in your details manually.',
+            });
+            return;
+          }
+
+          inputPayload =
+            'Extract candidate registration details from the resume text below. Never include Current CTC, Expected CTC, salary, or Notice Period.\n\n' +
+            extractedText;
+        }
+
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          system_instruction: systemInstruction,
+          input: inputPayload,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: PARSE_RESUME_SCHEMA,
+          },
+          store: false,
+        });
+
+        const rawJson = (interaction.output_text ?? '').trim();
+        if (!rawJson) {
+          res.status(502).json({
+            success: false,
+            code: 'AI_EMPTY_RESPONSE',
+            message: 'Resume parser returned an empty response. Please fill in the fields manually.',
+          });
+          return;
+        }
+
+        let parsedJson: unknown;
+        try {
+          parsedJson = JSON.parse(rawJson);
+        } catch {
+          res.status(502).json({
+            success: false,
+            code: 'AI_INVALID_JSON',
+            message: 'Resume parser returned malformed data. Please fill in the fields manually.',
+          });
+          return;
+        }
+
+        // Strict server-side allowlist guaranteeing currentCtc, expectedCtc, and noticePeriod are never returned
+        const safeFields = sanitizeParsedResumeFields(parsedJson);
+        const safeSummary = sanitizeParsedResumeSummary(parsedJson);
+
+        res.json({
+          success: true,
+          data: {
+            fields: safeFields,
+            summary: safeSummary,
+          },
+        });
+      } catch (err) {
+        const errMessage =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to parse resume right now. Please enter your details manually.';
+        res.status(502).json({
+          success: false,
+          code: 'AI_PARSE_FAILED',
+          message: errMessage,
+        });
+      }
+    }
+  );
 
   app.get('/robots.txt', (_req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');

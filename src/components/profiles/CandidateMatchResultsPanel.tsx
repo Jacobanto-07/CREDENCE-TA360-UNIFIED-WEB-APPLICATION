@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpDown,
   Download,
+  ExternalLink,
   Eye,
   FileWarning,
   Info,
@@ -17,6 +18,7 @@ import {
   displayOrDash,
   formatExperienceCompact,
   getDriveDownloadUrl,
+  getDriveViewUrl,
   sortCandidateMatches,
 } from '../../utils/profileSubmissionUtils';
 
@@ -152,6 +154,7 @@ export function CandidateMatchResultsPanel({
       ) : (
         <div className="space-y-3">
           {sortedMatches.map((m) => {
+            const viewUrl = getDriveViewUrl(m.resumeUrl, m.resumeFileId);
             const downloadUrl = getDriveDownloadUrl(m.resumeUrl, m.resumeFileId);
             return (
               <article
@@ -186,15 +189,26 @@ export function CandidateMatchResultsPanel({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => onViewProfile(m)}
                       className="min-h-[32px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
                     >
                       <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>View Profile</span>
+                      <span>Profile</span>
                     </button>
+                    {viewUrl && (
+                      <a
+                        href={viewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[32px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>View Resume</span>
+                      </a>
+                    )}
                     {downloadUrl ? (
                       <a
                         href={downloadUrl}
@@ -203,10 +217,12 @@ export function CandidateMatchResultsPanel({
                         className="min-h-[32px] px-2.5 py-1 rounded-md border border-blue-200 bg-blue-50/70 hover:bg-blue-100/80 text-xs font-medium text-blue-800 inline-flex items-center gap-1"
                       >
                         <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Resume</span>
+                        <span>Download</span>
                       </a>
                     ) : (
-                      <span className="text-[11px] text-slate-400 px-1.5">No resume</span>
+                      !viewUrl && (
+                        <span className="text-[11px] text-slate-400 px-1.5">No resume</span>
+                      )
                     )}
                   </div>
                 </div>
@@ -258,6 +274,31 @@ export function CandidateMatchResultsPanel({
                 {/* Explanation */}
                 {m.explanation && (
                   <p className="text-xs text-slate-700 leading-relaxed">{m.explanation}</p>
+                )}
+
+                {/* Education, Location & Previous Companies */}
+                {(m.matchedEducation ||
+                  (m.matchedCompanies && m.matchedCompanies.length > 0)) && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    {m.matchedEducation && (
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500 mb-0.5">
+                          Education
+                        </p>
+                        <p className="text-slate-800 leading-relaxed">{m.matchedEducation}</p>
+                      </div>
+                    )}
+                    {m.matchedCompanies && m.matchedCompanies.length > 0 && (
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500 mb-0.5">
+                          Previous / Current Companies
+                        </p>
+                        <p className="text-slate-800 leading-relaxed">
+                          {m.matchedCompanies.join(', ')}
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* Skills Comparison */}

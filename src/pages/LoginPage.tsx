@@ -321,7 +321,7 @@ export function LoginPage() {
                 <span>
                   <span className="font-medium text-slate-800">Keep me signed in</span>
                   <span className="block text-slate-500 mt-0.5">
-                    Restores your session across refreshes and restarts while valid (up to 6 hours).
+                    Restores your session across refreshes and restarts while valid (up to 8 hours).
                   </span>
                 </span>
               </label>

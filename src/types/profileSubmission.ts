@@ -181,6 +181,9 @@ export interface CandidateMatchResultItem {
   missingOrUnverifiedSkills: string[];
   explanation: string;
   supportingEvidence: string[];
+  matchedEducation?: string;
+  matchedLocation?: string;
+  matchedCompanies?: string[];
 }
 
 export interface CandidateMatchRequest {
@@ -199,4 +202,5 @@ export interface CandidateMatchResponse {
   extractionSummary: ResumeExtractionSummary;
   totalEvaluated: number;
   disclaimer: string;
+  scope?: 'all' | 'recruiter';
 }

@@ -117,7 +117,7 @@ export function ProfilePipelineSummaryCard({
         {unavailable ? (
           <div className="p-6 text-xs text-amber-900 bg-amber-50/70">
             Deploy <span className="font-mono">ProfileSubmissions.gs</span> in Google Apps Script and re-run{' '}
-            <span className="font-mono">setupTrackerSheets()</span> to activate live profile submission counts. Daily and monthly targets remain unaffected.
+            <span className="font-mono">setupTrackerSheets()</span> to activate live profile submission counts.
           </div>
         ) : (
           <>

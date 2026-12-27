@@ -163,7 +163,7 @@ function dispatchProfileSubmissionAction_(action, body) {
     }
 
     if (action === 'tracker.profile.getResumeCorpus') {
-      var corpusAuth = authorizeTracker_(body, ['Admin']);
+      var corpusAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleProfileGetResumeCorpus_(body, corpusAuth),
@@ -171,7 +171,7 @@ function dispatchProfileSubmissionAction_(action, body) {
     }
 
     if (action === 'tracker.profile.matchCandidates') {
-      var matchAuth = authorizeTracker_(body, ['Admin']);
+      var matchAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleProfileMatchCandidates_(body, matchAuth),
@@ -1178,7 +1178,7 @@ function findProfileSheetRowNumber_(sheet, submissionId) {
 var RESUME_TEXT_MAX_CHARS = 12000;
 var RESUME_CORPUS_MAX_CANDIDATES = 120;
 
-function handleProfileGetResumeCorpus_(body, _auth) {
+function handleProfileGetResumeCorpus_(body, auth) {
   var ss = getTrackerSpreadsheet_();
   var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
   var cacheSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE, PROFILE_HEADERS.RESUME_TEXT_CACHE);
@@ -1191,10 +1191,15 @@ function handleProfileGetResumeCorpus_(body, _auth) {
     reqTitleMap[requirements[ri].requirementId] = requirements[ri].jobTitle || requirements[ri].requirementId;
   }
 
+  // Strict RBAC: Recruiters may only access resumes for candidates they submitted
+  var rbacProfiles = auth && auth.role === 'Recruiter'
+    ? allProfiles.filter(function (p) { return p.recruiterId === auth.userId; })
+    : allProfiles.slice();
+
   var filterReqId = body && body.requirementId ? String(body.requirementId).trim() : '';
   var scopedProfiles = filterReqId
-    ? allProfiles.filter(function (p) { return p.requirementId === filterReqId; })
-    : allProfiles.slice();
+    ? rbacProfiles.filter(function (p) { return p.requirementId === filterReqId; })
+    : rbacProfiles;
 
   scopedProfiles.sort(function (a, b) {
     return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
@@ -1434,6 +1439,9 @@ function extractAndCacheResumeText_(profile, cacheState, refreshCache) {
   var isDocx =
     lowerName.endsWith('.docx') ||
     mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  var isDoc =
+    (lowerName.endsWith('.doc') && !lowerName.endsWith('.docx')) ||
+    mimeType === 'application/msword';
   var isPdf = lowerName.endsWith('.pdf') || mimeType === 'application/pdf';
   var isGoogleDoc = mimeType === 'application/vnd.google-apps.document';
   var isPlainText = lowerName.endsWith('.txt') || mimeType === 'text/plain';
@@ -1441,7 +1449,7 @@ function extractAndCacheResumeText_(profile, cacheState, refreshCache) {
   var result;
   if (isDocx) {
     result = extractDocxTextFromBlob_(blob);
-  } else if (isPdf) {
+  } else if (isPdf || isDoc) {
     result = extractPdfTextFromFile_(file, blob);
   } else if (isGoogleDoc) {
     result = extractGoogleDocText_(fileId);
@@ -1454,7 +1462,7 @@ function extractAndCacheResumeText_(profile, cacheState, refreshCache) {
     result = {
       text: '',
       status: 'unsupported',
-      message: 'Unsupported resume format (' + (mimeType || lowerName || 'unknown') + '). Supported: PDF, DOCX.',
+      message: 'Unsupported resume format (' + (mimeType || lowerName || 'unknown') + '). Supported: PDF, DOC, DOCX.',
     };
   }
 
@@ -1644,6 +1652,7 @@ function handleProfileMatchCandidates_(body, auth) {
     );
   }
 
+  var scope = auth && auth.role === 'Recruiter' ? 'recruiter' : 'all';
   var corpus = handleProfileGetResumeCorpus_({ refreshCache: refreshCache }, auth);
   var allCandidates = corpus.candidates || [];
   if (allCandidates.length === 0) {
@@ -1655,6 +1664,7 @@ function handleProfileMatchCandidates_(body, auth) {
       extractionSummary: corpus.extractionSummary,
       totalEvaluated: 0,
       disclaimer: 'Match percentages are indicative AI estimates based only on available profile and resume evidence.',
+      scope: scope,
     };
   }
 
@@ -1673,21 +1683,23 @@ function handleProfileMatchCandidates_(body, auth) {
       noticePeriod: c.noticePeriod || null,
       remarks: c.remarks || null,
       resumeStatus: c.extractionStatus,
-      resumeExcerpt: c.resumeText ? c.resumeText.slice(0, 2600) : '',
+      resumeExcerpt: c.resumeText ? c.resumeText.slice(0, 3200) : '',
     });
   }
 
   var systemInstruction =
     'You are an objective recruitment matching assistant for Credence TA360. ' +
-    'Evaluate candidates ONLY against the provided query or Job Description using strictly the supplied candidate fields and resumeExcerpt. ' +
+    'Evaluate candidates ONLY against the provided natural-language query or Job Description using strictly the supplied candidate fields and resumeExcerpt (extracted from Google Drive PDF/DOC/DOCX resumes). ' +
+    'Evaluate ALL five dimensions whenever relevant: skills, experience, education, location, and current/previous companies. ' +
     'CRITICAL RULES: ' +
-    '1) Never invent, guess, or hallucinate skills, experience, locations, employers, or evidence. ' +
+    '1) Never invent, guess, or hallucinate skills, experience, education, locations, employers, or evidence. ' +
     '2) If a field or skill is absent or unreadable in the resume, list it in missingOrUnverifiedSkills rather than rejecting the candidate or inventing a negative claim. ' +
-    '3) Quote or closely cite short supportingEvidence snippets verbatim from resumeExcerpt/remarks when present; if no resume text is available, state clearly that evaluation used profile metadata only. ' +
-    '4) Return valid JSON matching {"matches":[{"submissionId":"string","matchScore":0-100,"matchingSkills":["string"],"missingOrUnverifiedSkills":["string"],"explanation":"concise 1-2 sentences","supportingEvidence":["short quote from resume or profile"]}]} sorted highest matchScore first. Include only relevant candidates with matchScore >= 20.';
+    '3) Populate matchedEducation (string), matchedLocation (string), and matchedCompanies (string array) ONLY from facts present in resumeExcerpt or profile fields. ' +
+    '4) Quote or closely cite short supportingEvidence snippets verbatim from resumeExcerpt/remarks when present; if no resume text is available, state clearly that evaluation used profile metadata only. ' +
+    '5) Return valid JSON matching {"matches":[{"submissionId":"string","matchScore":0-100,"matchingSkills":["string"],"missingOrUnverifiedSkills":["string"],"matchedEducation":"string","matchedLocation":"string","matchedCompanies":["string"],"explanation":"concise 1-2 sentences","supportingEvidence":["short quote from resume or profile"]}]} sorted highest matchScore first. Include only relevant candidates with matchScore >= 20.';
 
   var userPrompt =
-    'Search Mode: ' + (mode === 'jd' ? 'Job Description Match' : 'Keyword & Skills Search') + '\n' +
+    'Search Mode: ' + (mode === 'jd' ? 'Job Description Match' : 'Natural-Language Resume Search') + '\n' +
     'Criteria:\n' + query + '\n\n' +
     'Candidate Corpus JSON:\n' + JSON.stringify(compactPayload);
 
@@ -1758,7 +1770,11 @@ function handleProfileMatchCandidates_(body, auth) {
     var rawScore = Number(item.matchScore);
     var score = isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : 0;
 
-    verifiedMatches.push({
+    var matchedEducation = String(item.matchedEducation || '').trim().slice(0, 180);
+    var matchedLocation = String(item.matchedLocation || '').trim().slice(0, 120) || (author.location || '');
+    var matchedCompanies = normalizeStringArray_(item.matchedCompanies, 8);
+
+    var matchRec = {
       submissionId: author.submissionId,
       requirementId: author.requirementId,
       requirementTitle: author.requirementTitle,
@@ -1780,7 +1796,12 @@ function handleProfileMatchCandidates_(body, auth) {
       missingOrUnverifiedSkills: normalizeStringArray_(item.missingOrUnverifiedSkills, 15),
       explanation: String(item.explanation || '').trim().slice(0, 500),
       supportingEvidence: normalizeStringArray_(item.supportingEvidence, 6),
-    });
+    };
+    if (matchedEducation) matchRec.matchedEducation = matchedEducation;
+    if (matchedLocation) matchRec.matchedLocation = matchedLocation;
+    if (matchedCompanies.length > 0) matchRec.matchedCompanies = matchedCompanies;
+
+    verifiedMatches.push(matchRec);
   }
 
   verifiedMatches.sort(function (a, b) {
@@ -1795,6 +1816,7 @@ function handleProfileMatchCandidates_(body, auth) {
     extractionSummary: corpus.extractionSummary,
     totalEvaluated: evaluated.length,
     disclaimer: 'Match percentages are indicative AI estimates based only on available profile and resume evidence. Missing details are marked unverified and never treated as automatic rejections.',
+    scope: scope,
   };
 }
 
