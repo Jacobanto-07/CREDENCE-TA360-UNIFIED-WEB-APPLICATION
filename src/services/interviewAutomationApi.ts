@@ -24,6 +24,67 @@ function requireToken(token: string | null): string {
   return token;
 }
 
+export function isUnsupportedTrackerActionError(err: unknown): boolean {
+  return (
+    err instanceof TrackerApiError &&
+    (err.code === 'UNKNOWN_ACTION' || err.message.startsWith('Unsupported tracker action:'))
+  );
+}
+
+export async function postInterviewAutomationAction<T>(
+  action: string,
+  payload: Record<string, unknown> & { token: string }
+): Promise<T> {
+  try {
+    return await postAppsScriptTracker<T>(action, payload);
+  } catch (err) {
+    if (!isUnsupportedTrackerActionError(err)) {
+      throw err;
+    }
+
+    const { token, ...rest } = payload;
+    let resp: Response;
+    try {
+      resp = await fetch('/api/interview-automation/dispatch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action, ...rest }),
+      });
+    } catch {
+      throw new TrackerApiError(
+        'MODULE_NOT_DEPLOYED',
+        'Interview Scheduling & Follow-up backend is not deployed on Apps Script yet. Deploy docs/Code.interviewAutomation.gs and updated docs/Code.tracker.gs.'
+      );
+    }
+
+    if (resp.status === 404) {
+      throw new TrackerApiError(
+        'MODULE_NOT_DEPLOYED',
+        'Interview Scheduling & Follow-up backend is not deployed on Apps Script yet. Deploy docs/Code.interviewAutomation.gs and updated docs/Code.tracker.gs.'
+      );
+    }
+
+    const parsed = (await resp.json().catch(() => null)) as {
+      success?: boolean;
+      code?: string;
+      message?: string;
+      data?: T;
+    } | null;
+
+    if (!resp.ok || !parsed?.success) {
+      throw new TrackerApiError(
+        parsed?.code || 'TRACKER_ERROR',
+        parsed?.message || 'Unable to process interview automation request.'
+      );
+    }
+
+    return parsed.data as T;
+  }
+}
+
 export async function fetchServerOAuthCapabilities(): Promise<Partial<BackendAutomationCapabilities> | null> {
   try {
     const resp = await fetch('/api/calendar/oauth/config', { method: 'GET' });
@@ -41,7 +102,7 @@ export async function fetchServerOAuthCapabilities(): Promise<Partial<BackendAut
 export async function fetchCalendarStatus(token: string): Promise<CalendarStatusResponse> {
   requireToken(token);
   const [gasStatus, serverCaps] = await Promise.all([
-    postAppsScriptTracker<CalendarStatusResponse>('tracker.calendar.getStatus', { token }),
+    postInterviewAutomationAction<CalendarStatusResponse>('tracker.calendar.getStatus', { token }),
     fetchServerOAuthCapabilities(),
   ]);
   return {
@@ -184,7 +245,7 @@ export async function disconnectCalendarProvider(
   provider?: CalendarProvider
 ): Promise<void> {
   requireToken(token);
-  await postAppsScriptTracker('tracker.calendar.disconnect', {
+  await postInterviewAutomationAction('tracker.calendar.disconnect', {
     token,
     provider,
   });
@@ -202,7 +263,7 @@ export async function checkInterviewAvailability(
   }
 ): Promise<AvailabilityCheckResult> {
   requireToken(token);
-  return postAppsScriptTracker<AvailabilityCheckResult>('tracker.calendar.checkAvailability', {
+  return postInterviewAutomationAction<AvailabilityCheckResult>('tracker.calendar.checkAvailability', {
     token,
     ...input,
   });
@@ -213,7 +274,7 @@ export async function fetchInterviewSchedules(
   submissionId?: string
 ): Promise<ScheduleListResponse> {
   requireToken(token);
-  const res = await postAppsScriptTracker<ScheduleListResponse>('tracker.schedule.list', {
+  const res = await postInterviewAutomationAction<ScheduleListResponse>('tracker.schedule.list', {
     token,
     submissionId,
   });
@@ -234,7 +295,7 @@ export async function createInterviewSchedule(
   input: UpsertInterviewScheduleInput
 ): Promise<InterviewScheduleRecord> {
   requireToken(token);
-  const res = await postAppsScriptTracker<{ schedule: InterviewScheduleRecord }>(
+  const res = await postInterviewAutomationAction<{ schedule: InterviewScheduleRecord }>(
     'tracker.schedule.create',
     { token, ...input }
   );
@@ -246,7 +307,7 @@ export async function rescheduleInterviewSchedule(
   input: UpsertInterviewScheduleInput & { scheduleId: string }
 ): Promise<InterviewScheduleRecord> {
   requireToken(token);
-  const res = await postAppsScriptTracker<{ schedule: InterviewScheduleRecord }>(
+  const res = await postInterviewAutomationAction<{ schedule: InterviewScheduleRecord }>(
     'tracker.schedule.reschedule',
     { token, ...input }
   );
@@ -259,7 +320,7 @@ export async function cancelInterviewSchedule(
   reason: string
 ): Promise<InterviewScheduleRecord> {
   requireToken(token);
-  const res = await postAppsScriptTracker<{ schedule: InterviewScheduleRecord }>(
+  const res = await postInterviewAutomationAction<{ schedule: InterviewScheduleRecord }>(
     'tracker.schedule.cancel',
     { token, scheduleId, reason }
   );
@@ -276,7 +337,7 @@ export async function completeInterviewSchedule(
   }
 ): Promise<InterviewScheduleRecord> {
   requireToken(token);
-  const res = await postAppsScriptTracker<{ schedule: InterviewScheduleRecord }>(
+  const res = await postInterviewAutomationAction<{ schedule: InterviewScheduleRecord }>(
     'tracker.schedule.complete',
     { token, ...input }
   );
@@ -288,7 +349,7 @@ export async function fetchFollowupOverview(
   submissionId?: string
 ): Promise<FollowupOverviewResponse> {
   requireToken(token);
-  const res = await postAppsScriptTracker<FollowupOverviewResponse>('tracker.followup.overview', {
+  const res = await postInterviewAutomationAction<FollowupOverviewResponse>('tracker.followup.overview', {
     token,
     submissionId,
   });
@@ -318,7 +379,7 @@ export async function updateFollowupRule(
   }
 ): Promise<FollowupRule> {
   requireToken(token);
-  const res = await postAppsScriptTracker<{ rule: FollowupRule }>('tracker.followup.updateRule', {
+  const res = await postInterviewAutomationAction<{ rule: FollowupRule }>('tracker.followup.updateRule', {
     token,
     ...rule,
   });
@@ -335,7 +396,7 @@ export async function updateCandidateConsent(
   }
 ): Promise<CandidateConsent> {
   requireToken(token);
-  const res = await postAppsScriptTracker<{ consent: CandidateConsent }>(
+  const res = await postInterviewAutomationAction<{ consent: CandidateConsent }>(
     'tracker.followup.setConsent',
     { token, ...input }
   );
@@ -353,7 +414,7 @@ export async function sendManualFollowupMessage(
   }
 ): Promise<{ log: CommunicationLogEntry; conversation: FollowupConversation }> {
   requireToken(token);
-  return postAppsScriptTracker<{ log: CommunicationLogEntry; conversation: FollowupConversation }>(
+  return postInterviewAutomationAction<{ log: CommunicationLogEntry; conversation: FollowupConversation }>(
     'tracker.followup.sendManual',
     { token, ...input }
   );
@@ -363,7 +424,7 @@ export async function runScheduledFollowupsNow(
   token: string
 ): Promise<{ evaluated: number; dispatched: number; executedAt: string }> {
   requireToken(token);
-  return postAppsScriptTracker<{ evaluated: number; dispatched: number; executedAt: string }>(
+  return postInterviewAutomationAction<{ evaluated: number; dispatched: number; executedAt: string }>(
     'tracker.followup.runScheduler',
     { token }
   );
@@ -374,7 +435,7 @@ export async function fetchChatbotContext(
   submissionId: string
 ): Promise<ChatbotContextResponse> {
   requireToken(token);
-  return postAppsScriptTracker<ChatbotContextResponse>('tracker.chatbot.getContext', {
+  return postInterviewAutomationAction<ChatbotContextResponse>('tracker.chatbot.getContext', {
     token,
     submissionId,
   });
@@ -387,7 +448,7 @@ export async function controlChatbotConversation(
   reason?: string
 ): Promise<FollowupConversation> {
   requireToken(token);
-  const res = await postAppsScriptTracker<{ conversation: FollowupConversation }>(
+  const res = await postInterviewAutomationAction<{ conversation: FollowupConversation }>(
     'tracker.chatbot.control',
     { token, submissionId, controlAction, reason }
   );
@@ -437,7 +498,7 @@ export async function askChatbotGroundedReply(
     // Fall through to Apps Script endpoint when Express /api/* is absent
   }
 
-  return postAppsScriptTracker<ChatbotAskResult>('tracker.chatbot.ask', {
+  return postInterviewAutomationAction<ChatbotAskResult>('tracker.chatbot.ask', {
     token,
     ...input,
   });

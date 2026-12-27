@@ -12,6 +12,11 @@ import {
   sanitizeParsedResumeFields,
   sanitizeParsedResumeSummary,
 } from './src/utils/resumeParsingUtils.ts';
+import {
+  dispatchInterviewAutomationFallback,
+  FallbackDispatchError,
+  type VerifiedTrackerActor,
+} from './src/server/interviewAutomationFallback.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -86,6 +91,8 @@ async function verifyTrackerSession(
   message: string;
   role?: 'Admin' | 'Recruiter';
   userId?: string;
+  name?: string;
+  email?: string;
 }> {
   let response: globalThis.Response;
   try {
@@ -151,6 +158,8 @@ async function verifyTrackerSession(
     message: '',
     role: userRole,
     userId: parsed.data.user.id,
+    name: parsed.data.user.name || parsed.data.user.email || 'User',
+    email: parsed.data.user.email || '',
   };
 }
 
@@ -1484,7 +1493,7 @@ async function startServer() {
         throw new Error('Could not determine connected calendar email address.');
       }
 
-      const saveRes = await callAppsScriptPost('tracker.calendar.saveConnection', {
+      let saveRes = await callAppsScriptPost('tracker.calendar.saveConnection', {
         token: pending.trackerToken,
         provider: pending.provider,
         accountEmail,
@@ -1494,6 +1503,41 @@ async function startServer() {
         expiresIn,
         scopes,
       });
+
+      if (
+        !saveRes.success &&
+        (saveRes.code === 'UNKNOWN_ACTION' ||
+          String(saveRes.message || '').startsWith('Unsupported tracker action:'))
+      ) {
+        const authCheck = await verifyTrackerSession(pending.trackerToken, ['Admin', 'Recruiter']);
+        if (!authCheck.ok || !authCheck.userId || !authCheck.role) {
+          throw new Error(authCheck.message || 'Authentication expired.');
+        }
+        const actor: VerifiedTrackerActor = {
+          userId: authCheck.userId,
+          name: authCheck.name || accountEmail,
+          email: authCheck.email || accountEmail,
+          role: authCheck.role,
+        };
+        const data = await dispatchInterviewAutomationFallback({
+          action: 'tracker.calendar.saveConnection',
+          body: {
+            provider: pending.provider,
+            accountEmail,
+            displayName,
+            accessToken,
+            refreshToken,
+            expiresIn,
+            scopes,
+          },
+          token: pending.trackerToken,
+          actor,
+          appsScriptEndpoint: APPS_SCRIPT_ENDPOINT,
+          ai: getGeminiClient(),
+        });
+        saveRes = { success: true, data };
+      }
+
       if (!saveRes.success) {
         throw new Error(saveRes.message || 'Unable to store calendar connection.');
       }
@@ -1519,6 +1563,77 @@ async function startServer() {
     }
   });
 
+  app.post('/api/interview-automation/dispatch', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    if (!token) {
+      res.status(401).json({ success: false, code: 'UNAUTHORIZED', message: 'Authentication required.' });
+      return;
+    }
+
+    const authCheck = await verifyTrackerSession(token, ['Admin', 'Recruiter']);
+    if (!authCheck.ok || !authCheck.userId || !authCheck.role) {
+      res.status(authCheck.status).json({
+        success: false,
+        code: authCheck.code,
+        message: authCheck.message,
+      });
+      return;
+    }
+
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const action = cleanInput(rawBody.action, 80);
+    if (
+      !action.startsWith('tracker.calendar.') &&
+      !action.startsWith('tracker.schedule.') &&
+      !action.startsWith('tracker.followup.') &&
+      !action.startsWith('tracker.chatbot.')
+    ) {
+      res.status(400).json({
+        success: false,
+        code: 'UNKNOWN_ACTION',
+        message: `Unsupported tracker action: ${action}`,
+      });
+      return;
+    }
+
+    const actor: VerifiedTrackerActor = {
+      userId: authCheck.userId,
+      name: authCheck.name || authCheck.email || 'User',
+      email: authCheck.email || '',
+      role: authCheck.role,
+    };
+
+    try {
+      const data = await dispatchInterviewAutomationFallback({
+        action,
+        body: rawBody,
+        token,
+        actor,
+        appsScriptEndpoint: APPS_SCRIPT_ENDPOINT,
+        ai: getGeminiClient(),
+      });
+      res.json({ success: true, data });
+    } catch (err) {
+      if (err instanceof FallbackDispatchError) {
+        res.status(err.status).json({
+          success: false,
+          code: err.code,
+          message: err.message,
+        });
+        return;
+      }
+      res.status(502).json({
+        success: false,
+        code: 'TRACKER_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to process interview automation action.',
+      });
+    }
+  });
+
   app.post('/api/chatbot/reply', async (req: Request, res: Response) => {
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
@@ -1528,7 +1643,7 @@ async function startServer() {
     }
 
     const authCheck = await verifyTrackerSession(token, ['Admin', 'Recruiter']);
-    if (!authCheck.ok) {
+    if (!authCheck.ok || !authCheck.userId || !authCheck.role) {
       res.status(authCheck.status).json({ success: false, code: authCheck.code, message: authCheck.message });
       return;
     }
@@ -1553,11 +1668,39 @@ async function startServer() {
       return;
     }
 
+    const actor: VerifiedTrackerActor = {
+      userId: authCheck.userId,
+      name: authCheck.name || authCheck.email || 'User',
+      email: authCheck.email || '',
+      role: authCheck.role,
+    };
+
     try {
-      const ctxRes = await callAppsScriptPost<{
+      let useFallback = false;
+      let ctxRes = await callAppsScriptPost<{
         context?: Record<string, unknown>;
         conversation?: { aiPaused?: boolean; takenOverBy?: string; escalated?: boolean };
       }>('tracker.chatbot.getContext', { token, submissionId });
+
+      if (
+        !ctxRes.success &&
+        (ctxRes.code === 'UNKNOWN_ACTION' ||
+          String(ctxRes.message || '').startsWith('Unsupported tracker action:'))
+      ) {
+        useFallback = true;
+        const fbCtx = (await dispatchInterviewAutomationFallback({
+          action: 'tracker.chatbot.getContext',
+          body: { submissionId },
+          token,
+          actor,
+          appsScriptEndpoint: APPS_SCRIPT_ENDPOINT,
+          ai: getGeminiClient(),
+        })) as {
+          context?: Record<string, unknown>;
+          conversation?: { aiPaused?: boolean; takenOverBy?: string; escalated?: boolean };
+        };
+        ctxRes = { success: true, data: fbCtx };
+      }
 
       if (!ctxRes.success || !ctxRes.data?.context) {
         res.status(404).json({
@@ -1589,9 +1732,28 @@ async function startServer() {
           });
           aiReplyOverride = (interaction.output_text ?? '').trim();
         } catch {
-          // Fall back cleanly to Apps Script deterministic / Gemini handler below
+          // Fall back cleanly to deterministic / Apps Script handler below
           aiReplyOverride = '';
         }
+      }
+
+      if (useFallback) {
+        const askData = await dispatchInterviewAutomationFallback({
+          action: 'tracker.chatbot.ask',
+          body: {
+            submissionId,
+            question,
+            channel,
+            sendToCandidate,
+            aiReplyOverride: aiReplyOverride || undefined,
+          },
+          token,
+          actor,
+          appsScriptEndpoint: APPS_SCRIPT_ENDPOINT,
+          ai,
+        });
+        res.json({ success: true, data: askData });
+        return;
       }
 
       const askRes = await callAppsScriptPost('tracker.chatbot.ask', {
@@ -1614,6 +1776,14 @@ async function startServer() {
 
       res.json({ success: true, data: askRes.data });
     } catch (err) {
+      if (err instanceof FallbackDispatchError) {
+        res.status(err.status).json({
+          success: false,
+          code: err.code,
+          message: err.message,
+        });
+        return;
+      }
       res.status(502).json({
         success: false,
         code: 'CHATBOT_FAILED',

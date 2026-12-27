@@ -1,17 +1,25 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import {
+  dispatchInterviewAutomationFallback,
+  FallbackDispatchError,
+} from '../src/server/interviewAutomationFallback';
+import { fetchFollowupOverview } from '../src/services/interviewAutomationApi';
 
 function createInterviewAutomationHarness() {
   const sheets = new Map<string, any[][]>();
   const scriptProps = new Map<string, string>();
+  const scriptCache = new Map<string, string>();
   const sentEmails: Array<{ to: string; subject: string; body: string; htmlBody?: string; icsContent?: string }> = [];
   const fetchCalls: Array<{ url: string; method: string; body: string; headers: Record<string, string> }> = [];
-  let seq = 0;
+  let externalBusySlotsOverride: Array<{ start: string; end: string }> = [];
 
-  // Seed default properties for OAuth + WhatsApp tests
+  scriptProps.set('AUTH_HMAC_SECRET', 'test-hmac-secret-interview-automation');
   scriptProps.set('GOOGLE_CALENDAR_CLIENT_ID', 'g-client');
   scriptProps.set('GOOGLE_CALENDAR_CLIENT_SECRET', 'g-secret');
   scriptProps.set('MICROSOFT_OAUTH_CLIENT_ID', 'm-client');
@@ -65,116 +73,41 @@ function createInterviewAutomationHarness() {
     },
   };
 
-  function ensureTrackerSheet_(_ss: any, name: string, headers: string[]) {
-    if (!sheets.has(name)) sheets.set(name, [[...headers]]);
-    else if (sheets.get(name)!.length === 0) sheets.get(name)!.push([...headers]);
-    return makeSheet(name);
-  }
-
-  const PROFILE_HEADERS = {
-    SUBMISSIONS: [
-      'submissionId', 'requirementId', 'recruiterId', 'candidateName', 'mobile', 'email',
-      'totalExperience', 'currentCompany', 'currentCtc', 'expectedCtc', 'noticePeriod',
-      'resumeFileName', 'resumeFileId', 'resumeUrl', 'remarks', 'shortlistStatus',
-      'interviewStatus', 'selectionStatus', 'offerStatus', 'doj', 'sourceRegistrationId',
-      'createdAt', 'updatedAt', 'updatedBy', 'location',
-    ],
-  };
-  const PROFILE_SHEET_NAMES = { SUBMISSIONS: 'Profile_Submissions' };
-  const TRACKER_SHEET_NAMES = { REQUIREMENTS: 'Requirements', USERS: 'Tracker_Users' };
-  const TRACKER_HEADERS = {
-    REQUIREMENTS: [
-      'requirementId', 'jobTitle', 'department', 'location', 'openings',
-      'assignedRecruiterIds', 'priority', 'status', 'createdAt', 'updatedAt',
-      'companyName', 'experience', 'skills', 'jobDescription', 'jdSource',
-    ],
-    USERS: ['userId', 'name', 'email', 'role', 'status', 'createdAt'],
-  };
-
-  ensureTrackerSheet_(ss, 'Requirements', TRACKER_HEADERS.REQUIREMENTS).appendRow([
-    'REQ-1', 'Full Stack Engineer', 'Engineering', 'Bengaluru', 2, 'REC-1,REC-2', 'High', 'Open',
-    '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'Credence Bright Labs', '4-6 yrs', 'React, Node', '', 'Manual',
-  ]);
-
-  // Candidates using custom / non-Google email providers (Yahoo, GoDaddy business domain)
-  ensureTrackerSheet_(ss, 'Profile_Submissions', PROFILE_HEADERS.SUBMISSIONS).appendRow([
-    'SUB-1', 'REQ-1', 'REC-1', 'Aarav Mehta', '9876543210', 'aarav.mehta@yahoo.com',
-    '5 yrs', 'Acme', '12 LPA', '16 LPA', '30 days', '', '', '', '', 'Shortlisted',
-    'Pending', 'Pending', 'Pending', '', '', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'Recruiter 1', 'Bengaluru',
-  ]);
-  ensureTrackerSheet_(ss, 'Profile_Submissions', PROFILE_HEADERS.SUBMISSIONS).appendRow([
-    'SUB-2', 'REQ-1', 'REC-2', 'Neha Kapoor', '9988776655', 'neha@custom-godaddy-domain.com',
-    '6 yrs', 'Beta', '14 LPA', '18 LPA', '15 days', '', '', '', '', 'Shortlisted',
-    'Pending', 'Pending', 'Pending', '', '', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'Recruiter 2', 'Pune',
-  ]);
-
-  let externalBusySlotsOverride: Array<{ start: string; end: string }> = [];
-
-  const USERS_BY_TOKEN: Record<string, any> = {
-    'tok-admin': { userId: 'USR-ADMIN-01', name: 'Lead Admin', email: 'director@godaddy-corp.com', role: 'Admin', status: 'Active' },
-    'tok-rec1': { userId: 'REC-1', name: 'Recruiter One', email: 'rec1@outlook.com', role: 'Recruiter', status: 'Active' },
-    'tok-rec2': { userId: 'REC-2', name: 'Recruiter Two', email: 'rec2@yahoo.com', role: 'Recruiter', status: 'Active' },
-  };
-
   const sandbox: Record<string, any> = {
-    PROFILE_HEADERS,
-    PROFILE_SHEET_NAMES,
-    TRACKER_HEADERS,
-    TRACKER_SHEET_NAMES,
-    getTrackerSpreadsheet_: () => ss,
-    ensureTrackerSheet_,
-    requireTrackerAuth_: (body: any, allowedRoles: string[]) => {
-      const user = USERS_BY_TOKEN[body?.token];
-      if (!user) throw Object.assign(new Error('Unauthorized'), { trackerCode: 'UNAUTHORIZED' });
-      if (allowedRoles && !allowedRoles.includes(user.role)) {
-        throw Object.assign(new Error('Forbidden'), { trackerCode: 'FORBIDDEN' });
-      }
-      return user;
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ss,
+      openById: () => ss,
+      flush: () => undefined,
     },
-    trackerError_: (code: string, message: string) => Object.assign(new Error(message), { trackerCode: code }),
-    trackerJsonResponse_: (payload: any) => ({ getContent: () => JSON.stringify(payload) }),
-    generateTrackerId_: (prefix: string) => `${prefix}-${++seq}`,
-    formatActorLabel_: (auth: any) => `${auth.name} (${auth.email})`,
-    normalizeEmail_: (v: any) => String(v == null ? '' : v).trim().toLowerCase(),
-    isValidEmail_: (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e),
-    sanitizeCell_: (v: any) => String(v == null ? '' : v).trim(),
-    unescapeCell_: (v: any) => String(v == null ? '' : v).trim(),
-    normalizeTimestamp_: (v: any) => String(v == null ? '' : v).trim(),
-    readRequirementsRows_: (sheet: any) =>
-      sheet.getDataRange().getValues().slice(1).map((r: any[]) => ({
-        requirementId: r[0],
-        jobTitle: r[1],
-        department: r[2],
-        location: r[3],
-        openings: r[4],
-        assignedRecruiterIds: String(r[5] || '').split(','),
-        priority: r[6],
-        status: r[7],
-        createdAt: r[8],
-        updatedAt: r[9],
-        companyName: r[10],
-      })),
-    findRequirementById_: (reqs: any[], id: string) => reqs.find((r) => r.requirementId === id) || null,
-    readProfileSubmissionRows_: (sheet: any) =>
-      sheet.getDataRange().getValues().slice(1).map((r: any[]) => ({
-        submissionId: r[0],
-        requirementId: r[1],
-        recruiterId: r[2],
-        candidateName: r[3],
-        mobile: r[4],
-        email: r[5],
-        shortlistStatus: r[15],
-        interviewStatus: r[16],
-        selectionStatus: r[17],
-        offerStatus: r[18],
-        doj: r[19],
-        createdAt: r[21],
-        updatedAt: r[22],
-        location: r[24],
-      })),
-    findProfileIndexById_: (rows: any[], id: string) => rows.findIndex((r) => r.submissionId === id),
-    syncProfileStageFromWorkflow_: () => undefined,
-    LockService: { getScriptLock: () => ({ waitLock: () => undefined, releaseLock: () => undefined }) },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (txt: string) => ({
+        _content: txt,
+        setMimeType: function () {
+          return this;
+        },
+        getContent: function () {
+          return this._content;
+        },
+      }),
+    },
+    Session: {
+      getScriptTimeZone: () => 'UTC',
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k: string) => scriptCache.get(k) ?? null,
+        put: (k: string, v: string) => {
+          scriptCache.set(k, v);
+        },
+        remove: (k: string) => {
+          scriptCache.delete(k);
+        },
+      }),
+    },
+    LockService: {
+      getScriptLock: () => ({ waitLock: () => undefined, releaseLock: () => undefined }),
+    },
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: (k: string) => scriptProps.get(k) ?? null,
@@ -183,11 +116,40 @@ function createInterviewAutomationHarness() {
       }),
     },
     Utilities: {
-      newBlob: (content: string, mime: string, name: string) => ({
-        _content: content,
-        _mime: mime,
-        _name: name,
-      }),
+      DigestAlgorithm: { SHA_256: 'sha256' },
+      getUuid: () => crypto.randomUUID(),
+      computeDigest: (_alg: string, input: string) =>
+        Array.from(crypto.createHash('sha256').update(String(input), 'utf8').digest()),
+      computeHmacSha256Signature: (msg: string, secret: string) =>
+        Array.from(crypto.createHmac('sha256', String(secret)).update(String(msg), 'utf8').digest()),
+      base64EncodeWebSafe: (bytesOrStr: number[] | Buffer | string) => {
+        const buf =
+          typeof bytesOrStr === 'string'
+            ? Buffer.from(bytesOrStr, 'utf8')
+            : Buffer.isBuffer(bytesOrStr)
+              ? bytesOrStr
+              : Buffer.from(Uint8Array.from(bytesOrStr));
+        return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+      },
+      base64DecodeWebSafe: (b64: string) => {
+        const norm = String(b64).replace(/-/g, '+').replace(/_/g, '/');
+        return Array.from(Buffer.from(norm, 'base64'));
+      },
+      formatDate: (d: Date) => d.toISOString().slice(0, 10),
+      newBlob: (contentOrBytes: string | number[], mime?: string, name?: string) => {
+        const buf =
+          typeof contentOrBytes === 'string'
+            ? Buffer.from(contentOrBytes, 'utf8')
+            : Buffer.from(Uint8Array.from(contentOrBytes));
+        return {
+          _content: buf.toString('utf8'),
+          _bytes: Array.from(buf),
+          _mime: mime || 'text/plain',
+          _name: name || 'file',
+          getBytes: () => Array.from(buf),
+          getDataAsString: () => buf.toString('utf8'),
+        };
+      },
     },
     MailApp: {
       sendEmail: (opts: any) => {
@@ -235,7 +197,8 @@ function createInterviewAutomationHarness() {
         if (url.includes('graph.microsoft.com/v1.0/me/calendar/getSchedule')) {
           return {
             getResponseCode: () => 200,
-            getContentText: () => JSON.stringify({ value: [{ scheduleId: 'rec2@outlook.com', scheduleItems: [] }] }),
+            getContentText: () =>
+              JSON.stringify({ value: [{ scheduleId: 'rec2@outlook.com', scheduleItems: [] }] }),
           };
         }
         if (url.includes('graph.microsoft.com/v1.0/me/events')) {
@@ -262,18 +225,67 @@ function createInterviewAutomationHarness() {
 
   vm.createContext(sandbox);
   const trackerCode = fs.readFileSync(path.resolve('docs/Code.tracker.gs'), 'utf8');
+  const profileCode = fs.readFileSync(path.resolve('docs/Code.profileSubmissions.gs'), 'utf8');
   const iaCode = fs.readFileSync(path.resolve('docs/Code.interviewAutomation.gs'), 'utf8');
-  // Verify both Apps Script files compile cleanly with zero syntax issues
-  new vm.Script(trackerCode, { filename: 'Code.tracker.gs' });
+  vm.runInContext(trackerCode, sandbox, { filename: 'Code.tracker.gs' });
+  vm.runInContext(profileCode, sandbox, { filename: 'Code.profileSubmissions.gs' });
   vm.runInContext(iaCode, sandbox, { filename: 'Code.interviewAutomation.gs' });
 
+  // Seed Tracker_Users, Requirements, and Profile_Submissions via real sheet helpers from Code.tracker.gs
+  const usersSheet = sandbox.ensureTrackerSheet_(ss, 'Tracker_Users', sandbox.TRACKER_HEADERS.USERS);
+  usersSheet.appendRow([
+    'USR-ADMIN-01', 'Lead Admin', 'director@godaddy-corp.com', 'Admin', 'Active', '2026-12-01T00:00:00.000Z',
+  ]);
+  usersSheet.appendRow([
+    'REC-1', 'Recruiter One', 'rec1@outlook.com', 'Recruiter', 'Active', '2026-12-01T00:00:00.000Z',
+  ]);
+  usersSheet.appendRow([
+    'REC-2', 'Recruiter Two', 'rec2@yahoo.com', 'Recruiter', 'Active', '2026-12-01T00:00:00.000Z',
+  ]);
+
+  const reqSheet = sandbox.ensureTrackerSheet_(ss, 'Requirements', sandbox.TRACKER_HEADERS.REQUIREMENTS);
+  reqSheet.appendRow([
+    'REQ-1', 'Full Stack Engineer', 'Engineering', 'Bengaluru', 2, 'REC-1,REC-2', 'High', 'Open',
+    '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'Credence Bright Labs', '4-6 yrs', 'React, Node', '', 'Manual',
+  ]);
+
+  const profSheet = sandbox.ensureTrackerSheet_(ss, 'Profile_Submissions', sandbox.PROFILE_HEADERS.SUBMISSIONS);
+  profSheet.appendRow([
+    'SUB-1', 'REQ-1', 'REC-1', 'Aarav Mehta', '9876543210', 'aarav.mehta@yahoo.com',
+    '5 yrs', 'Acme', '12 LPA', '16 LPA', '30 days', '', '', '', '', 'Shortlisted',
+    'Pending', 'Pending', 'Pending', '', '', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'Recruiter 1', 'Bengaluru',
+  ]);
+  profSheet.appendRow([
+    'SUB-2', 'REQ-1', 'REC-2', 'Neha Kapoor', '9988776655', 'neha@custom-godaddy-domain.com',
+    '6 yrs', 'Beta', '14 LPA', '18 LPA', '15 days', '', '', '', '', 'Shortlisted',
+    'Pending', 'Pending', 'Pending', '', '', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'Recruiter 2', 'Pune',
+  ]);
+
+  const secret = sandbox.getAuthHmacSecret_();
+  const tokens = {
+    admin: sandbox.mintSessionToken_(
+      { userId: 'USR-ADMIN-01', email: 'director@godaddy-corp.com', role: 'Admin' },
+      secret
+    ).token,
+    rec1: sandbox.mintSessionToken_(
+      { userId: 'REC-1', email: 'rec1@outlook.com', role: 'Recruiter' },
+      secret
+    ).token,
+    rec2: sandbox.mintSessionToken_(
+      { userId: 'REC-2', email: 'rec2@yahoo.com', role: 'Recruiter' },
+      secret
+    ).token,
+  };
+
   function callAction(action: string, payload: Record<string, unknown>) {
-    const out = sandbox.dispatchInterviewAutomationAction_(action, { action, ...payload });
+    const out = sandbox.dispatchTrackerAction_({ action, ...payload });
+    assert.ok(out, `dispatchTrackerAction_ should handle ${action}`);
     return JSON.parse(out.getContent());
   }
 
   return {
     callAction,
+    tokens,
     sheets,
     scriptProps,
     sentEmails,
@@ -284,12 +296,43 @@ function createInterviewAutomationHarness() {
   };
 }
 
+test('Real Apps Script dispatchTrackerAction_ handles tracker.followup.overview cleanly with RBAC & auth checks', () => {
+  const h = createInterviewAutomationHarness();
+
+  // Unauthenticated request rejected cleanly
+  const unauth = h.callAction('tracker.followup.overview', {});
+  assert.equal(unauth.success, false);
+  assert.equal(unauth.code, 'UNAUTHORIZED');
+
+  // Generate automated logs for SUB-1 (REC-1) and SUB-2 (REC-2)
+  const runRes = h.callAction('tracker.followup.runScheduler', { token: h.tokens.admin });
+  assert.equal(runRes.success, true);
+  assert.equal(runRes.data.dispatched, 2);
+
+  // Admin overview sees all 5 stage rules + both candidates' conversations/logs
+  const adminOverview = h.callAction('tracker.followup.overview', { token: h.tokens.admin });
+  assert.equal(adminOverview.success, true);
+  assert.equal(adminOverview.data.rules.length, 5);
+  assert.equal(adminOverview.data.conversations.length, 2);
+  assert.equal(adminOverview.data.logs.length, 2);
+  assert.ok('capabilities' in adminOverview.data);
+
+  // Recruiter 1 sees only SUB-1 (strict RBAC isolation)
+  const rec1Overview = h.callAction('tracker.followup.overview', { token: h.tokens.rec1 });
+  assert.equal(rec1Overview.success, true);
+  assert.equal(rec1Overview.data.rules.length, 5);
+  assert.equal(rec1Overview.data.conversations.length, 1);
+  assert.equal(rec1Overview.data.conversations[0].submissionId, 'SUB-1');
+  assert.equal(rec1Overview.data.logs.length, 1);
+  assert.equal(rec1Overview.data.logs[0].submissionId, 'SUB-1');
+});
+
 test('Per-recruiter Calendar connections keep OAuth tokens strictly out of Sheets and API responses, and generate Meet & Teams links', () => {
   const h = createInterviewAutomationHarness();
 
   // Recruiter 1 (login rec1@outlook.com) connects Google Calendar independently
   const saveG = h.callAction('tracker.calendar.saveConnection', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     provider: 'google',
     accountEmail: 'rec1.work@gmail.com',
     accessToken: 'secret-g-access',
@@ -300,7 +343,7 @@ test('Per-recruiter Calendar connections keep OAuth tokens strictly out of Sheet
 
   // Recruiter 2 (login rec2@yahoo.com) connects Microsoft Outlook independently
   const saveM = h.callAction('tracker.calendar.saveConnection', {
-    token: 'tok-rec2',
+    token: h.tokens.rec2,
     provider: 'microsoft',
     accountEmail: 'rec2@outlook.com',
     accessToken: 'secret-m-access',
@@ -311,7 +354,7 @@ test('Per-recruiter Calendar connections keep OAuth tokens strictly out of Sheet
 
   // Verify Script Properties hold tokens and Sheets + getStatus never expose tokens
   assert.ok(h.scriptProps.get('CAL_TOKEN_REC-1')?.includes('secret-g-access'));
-  const status1 = h.callAction('tracker.calendar.getStatus', { token: 'tok-rec1' });
+  const status1 = h.callAction('tracker.calendar.getStatus', { token: h.tokens.rec1 });
   assert.equal(status1.data.connection.provider, 'google');
   assert.equal(status1.data.loginEmail, 'rec1@outlook.com');
   assert.equal(JSON.stringify(status1).includes('secret-g-access'), false);
@@ -319,7 +362,7 @@ test('Per-recruiter Calendar connections keep OAuth tokens strictly out of Sheet
 
   // Recruiter 1 schedules interview for SUB-1 (Yahoo candidate) + GoDaddy interviewer email -> auto Google Meet + universal ICS invite
   const sched1 = h.callAction('tracker.schedule.create', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     submissionId: 'SUB-1',
     roundName: 'Technical Round 1',
     roundNumber: 1,
@@ -345,7 +388,7 @@ test('Per-recruiter Calendar connections keep OAuth tokens strictly out of Sheet
 
   // Recruiter 2 schedules interview for SUB-2 -> auto Microsoft Teams link
   const sched2 = h.callAction('tracker.schedule.create', {
-    token: 'tok-rec2',
+    token: h.tokens.rec2,
     submissionId: 'SUB-2',
     roundName: 'Managerial Round',
     roundNumber: 2,
@@ -364,7 +407,7 @@ test('Availability check, conflict detection, reschedule sequence increment, can
   const h = createInterviewAutomationHarness();
 
   const created = h.callAction('tracker.schedule.create', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     submissionId: 'SUB-1',
     roundName: 'Screening',
     roundNumber: 1,
@@ -379,7 +422,7 @@ test('Availability check, conflict detection, reschedule sequence increment, can
 
   // Overlapping availability check reports conflict
   const conflictCheck = h.callAction('tracker.calendar.checkAvailability', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     startTimeIso: '2027-03-01T09:30:00.000Z',
     endTimeIso: '2027-03-01T10:30:00.000Z',
     timezone: 'UTC',
@@ -390,10 +433,10 @@ test('Availability check, conflict detection, reschedule sequence increment, can
   assert.ok(conflictCheck.data.internalConflicts.length >= 1);
 
   // Recruiter 2 CANNOT list, reschedule, or cancel Recruiter 1's interview; Admin sees all
-  const rec2List = h.callAction('tracker.schedule.list', { token: 'tok-rec2' });
+  const rec2List = h.callAction('tracker.schedule.list', { token: h.tokens.rec2 });
   assert.equal(rec2List.data.schedules.length, 0);
   const rec2Resched = h.callAction('tracker.schedule.reschedule', {
-    token: 'tok-rec2',
+    token: h.tokens.rec2,
     scheduleId,
     roundName: 'Screening',
     roundNumber: 1,
@@ -406,12 +449,12 @@ test('Availability check, conflict detection, reschedule sequence increment, can
   assert.equal(rec2Resched.success, false);
   assert.equal(rec2Resched.code, 'FORBIDDEN');
 
-  const adminList = h.callAction('tracker.schedule.list', { token: 'tok-admin' });
+  const adminList = h.callAction('tracker.schedule.list', { token: h.tokens.admin });
   assert.equal(adminList.data.schedules.length, 1);
 
   // Recruiter 1 reschedules -> SEQUENCE increments to 1
   const resched = h.callAction('tracker.schedule.reschedule', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     scheduleId,
     roundName: 'Technical Round 1',
     roundNumber: 2,
@@ -427,7 +470,7 @@ test('Availability check, conflict detection, reschedule sequence increment, can
 
   // Cancel sends METHOD:CANCEL
   const cancelled = h.callAction('tracker.schedule.cancel', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     scheduleId,
     reason: 'Panelist unavailable',
   });
@@ -441,17 +484,17 @@ test('AI Follow-up deduplication, WhatsApp consent, takeover/pause, escalation, 
   const h = createInterviewAutomationHarness();
 
   // Automated scheduler runs twice for Profile Submission — only sends ONCE (strict triggerKey dedupe)
-  const run1 = h.callAction('tracker.followup.runScheduler', { token: 'tok-admin' });
+  const run1 = h.callAction('tracker.followup.runScheduler', { token: h.tokens.admin });
   assert.equal(run1.success, true);
   assert.equal(run1.data.dispatched, 2); // SUB-1 and SUB-2
 
-  const run2 = h.callAction('tracker.followup.runScheduler', { token: 'tok-admin' });
+  const run2 = h.callAction('tracker.followup.runScheduler', { token: h.tokens.admin });
   assert.equal(run2.success, true);
   assert.equal(run2.data.dispatched, 0); // Deduplicated!
 
   // Manual WhatsApp fails cleanly until WhatsApp consent is granted
   const noWaConsent = h.callAction('tracker.followup.sendManual', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     submissionId: 'SUB-1',
     channel: 'whatsapp',
     message: 'Reminder for your interview.',
@@ -461,7 +504,7 @@ test('AI Follow-up deduplication, WhatsApp consent, takeover/pause, escalation, 
 
   // Grant WhatsApp consent and send -> hits Meta Graph API and logs sent
   const consentRes = h.callAction('tracker.followup.setConsent', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     submissionId: 'SUB-1',
     emailConsent: true,
     whatsappConsent: true,
@@ -469,7 +512,7 @@ test('AI Follow-up deduplication, WhatsApp consent, takeover/pause, escalation, 
   assert.equal(consentRes.data.consent.whatsappConsent, true);
 
   const waSent = h.callAction('tracker.followup.sendManual', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     submissionId: 'SUB-1',
     channel: 'whatsapp',
     message: 'Hi Aarav, please join on time.',
@@ -480,7 +523,7 @@ test('AI Follow-up deduplication, WhatsApp consent, takeover/pause, escalation, 
 
   // Anti-hallucination guard rejects fabricated offer claims when offer is not Sent
   const askSalary = h.callAction('tracker.chatbot.ask', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     submissionId: 'SUB-1',
     question: 'Can we negotiate salary? Also was my offer letter sent?',
     channel: 'chatbot',
@@ -493,18 +536,176 @@ test('AI Follow-up deduplication, WhatsApp consent, takeover/pause, escalation, 
 
   // Recruiter Takeover blocks further AI replies
   const takeover = h.callAction('tracker.chatbot.control', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     submissionId: 'SUB-1',
     controlAction: 'takeover',
   });
   assert.equal(takeover.data.conversation.aiPaused, true);
 
   const blockedAsk = h.callAction('tracker.chatbot.ask', {
-    token: 'tok-rec1',
+    token: h.tokens.rec1,
     submissionId: 'SUB-1',
     question: 'Hello?',
     channel: 'chatbot',
   });
   assert.equal(blockedAsk.data.blockedByPause, true);
   assert.equal(blockedAsk.data.reply, '');
+});
+
+test('Server-side fallback handler resolves tracker.followup.overview & preserves RBAC when Apps Script lacks module', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta360-ia-fallback-'));
+  const origFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}'));
+    if (body.action === 'tracker.profile.list') {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            profiles: [
+              {
+                submissionId: 'SUB-1',
+                requirementId: 'REQ-1',
+                recruiterId: 'REC-1',
+                candidateName: 'Aarav Mehta',
+                mobile: '9876543210',
+                email: 'aarav@yahoo.com',
+                shortlistStatus: 'Shortlisted',
+                interviewStatus: 'Pending',
+                selectionStatus: 'Pending',
+                createdAt: '2026-12-01T00:00:00.000Z',
+              },
+              {
+                submissionId: 'SUB-2',
+                requirementId: 'REQ-1',
+                recruiterId: 'REC-2',
+                candidateName: 'Neha Kapoor',
+                mobile: '9988776655',
+                email: 'neha@custom-domain.com',
+                shortlistStatus: 'Shortlisted',
+                interviewStatus: 'Pending',
+                selectionStatus: 'Pending',
+                createdAt: '2026-12-01T00:00:00.000Z',
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ success: true, data: { requirements: [], offers: [], onboarding: [] } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    // Recruiter cannot update follow-up rules (Admin-only RBAC enforced)
+    await assert.rejects(
+      () =>
+        dispatchInterviewAutomationFallback({
+          action: 'tracker.followup.updateRule',
+          body: { ruleId: 'RULE-PROFILE-SUB', enabled: false },
+          token: 'tok-rec1',
+          actor: { userId: 'REC-1', name: 'Recruiter 1', email: 'rec1@outlook.com', role: 'Recruiter' },
+          appsScriptEndpoint: 'https://example.invalid/exec',
+          ai: null,
+          dataDir: tmpDir,
+        }),
+      (err: unknown) => err instanceof FallbackDispatchError && err.code === 'FORBIDDEN'
+    );
+
+    // Trigger AI chatbot on SUB-1 and SUB-2 as Admin -> populates conversations and logs
+    await dispatchInterviewAutomationFallback({
+      action: 'tracker.chatbot.ask',
+      body: { submissionId: 'SUB-2', question: 'Status update?', channel: 'chatbot' },
+      token: 'tok-admin',
+      actor: { userId: 'USR-ADMIN-01', name: 'Admin', email: 'admin@godaddy.com', role: 'Admin' },
+      appsScriptEndpoint: 'https://example.invalid/exec',
+      ai: null,
+      dataDir: tmpDir,
+    });
+
+    // Recruiter 1 overview filters out SUB-2 and returns expected FollowupOverviewResponse fields
+    const recOverview = (await dispatchInterviewAutomationFallback({
+      action: 'tracker.followup.overview',
+      body: {},
+      token: 'tok-rec1',
+      actor: { userId: 'REC-1', name: 'Recruiter 1', email: 'rec1@outlook.com', role: 'Recruiter' },
+      appsScriptEndpoint: 'https://example.invalid/exec',
+      ai: null,
+      dataDir: tmpDir,
+    })) as any;
+
+    assert.equal(recOverview.rules.length, 5);
+    assert.equal(recOverview.conversations.length, 0);
+
+    const adminOverview = (await dispatchInterviewAutomationFallback({
+      action: 'tracker.followup.overview',
+      body: {},
+      token: 'tok-admin',
+      actor: { userId: 'USR-ADMIN-01', name: 'Admin', email: 'admin@godaddy.com', role: 'Admin' },
+      appsScriptEndpoint: 'https://example.invalid/exec',
+      ai: null,
+      dataDir: tmpDir,
+    })) as any;
+
+    assert.equal(adminOverview.rules.length, 5);
+    assert.equal(adminOverview.conversations.length, 1);
+    assert.equal(adminOverview.conversations[0].submissionId, 'SUB-2');
+    assert.ok(adminOverview.logs.length >= 2);
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('fetchFollowupOverview falls back seamlessly from Apps Script UNKNOWN_ACTION to /api/interview-automation/dispatch', async () => {
+  const origFetch = globalThis.fetch;
+  const calls: string[] = [];
+
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('script.google.com')) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          code: 'UNKNOWN_ACTION',
+          message: 'Unsupported tracker action: tracker.followup.overview',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === '/api/interview-automation/dispatch') {
+      assert.equal((init?.headers as Record<string, string>)?.Authorization, 'Bearer tok-session-123');
+      const parsedBody = JSON.parse(String(init?.body || '{}'));
+      assert.equal(parsedBody.action, 'tracker.followup.overview');
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            rules: [{ ruleId: 'RULE-PROFILE-SUB', stage: 'Profile Submission', delayMinutes: 0, channel: 'email', enabled: true, subjectTemplate: 'S', templateText: 'T', updatedAt: '', updatedBy: 'System' }],
+            consents: [],
+            conversations: [],
+            logs: [],
+            capabilities: { googleConfigured: false, microsoftConfigured: false, whatsappConfigured: false, geminiConfigured: true },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const overview = await fetchFollowupOverview('tok-session-123');
+    assert.equal(overview.rules.length, 1);
+    assert.equal(overview.rules[0].ruleId, 'RULE-PROFILE-SUB');
+    assert.equal(overview.capabilities.geminiConfigured, true);
+    assert.equal(calls.some((u) => u === '/api/interview-automation/dispatch'), true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

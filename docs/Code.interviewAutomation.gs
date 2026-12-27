@@ -244,28 +244,28 @@ function dispatchInterviewAutomationAction_(action, body) {
   try {
     // Public / signed inbound webhook or server-to-Apps-Script helper routes can still require auth or webhook secret
     if (action === 'tracker.calendar.getStatus') {
-      var authCalStatus = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authCalStatus = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaGetCalendarStatus_(authCalStatus),
       });
     }
     if (action === 'tracker.calendar.saveConnection') {
-      var authCalSave = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authCalSave = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaSaveCalendarConnection_(body, authCalSave),
       });
     }
     if (action === 'tracker.calendar.disconnect') {
-      var authCalDisc = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authCalDisc = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaDisconnectCalendar_(body, authCalDisc),
       });
     }
     if (action === 'tracker.calendar.checkAvailability') {
-      var authAvail = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authAvail = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaCheckAvailability_(body, authAvail),
@@ -273,35 +273,35 @@ function dispatchInterviewAutomationAction_(action, body) {
     }
 
     if (action === 'tracker.schedule.list') {
-      var authSchedList = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authSchedList = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaListSchedules_(body, authSchedList),
       });
     }
     if (action === 'tracker.schedule.create') {
-      var authSchedCreate = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authSchedCreate = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaCreateOrRescheduleSchedule_(body, authSchedCreate, false),
       });
     }
     if (action === 'tracker.schedule.reschedule') {
-      var authSchedResched = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authSchedResched = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaCreateOrRescheduleSchedule_(body, authSchedResched, true),
       });
     }
     if (action === 'tracker.schedule.cancel') {
-      var authSchedCancel = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authSchedCancel = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaCancelSchedule_(body, authSchedCancel),
       });
     }
     if (action === 'tracker.schedule.complete') {
-      var authSchedComp = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authSchedComp = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaCompleteSchedule_(body, authSchedComp),
@@ -309,35 +309,35 @@ function dispatchInterviewAutomationAction_(action, body) {
     }
 
     if (action === 'tracker.followup.overview') {
-      var authFuOverview = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authFuOverview = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaFollowupOverview_(body, authFuOverview),
       });
     }
     if (action === 'tracker.followup.updateRule') {
-      var authFuRule = requireTrackerAuth_(body, ['Admin']);
+      var authFuRule = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaUpdateFollowupRule_(body, authFuRule),
       });
     }
     if (action === 'tracker.followup.setConsent') {
-      var authFuConsent = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authFuConsent = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaSetConsent_(body, authFuConsent),
       });
     }
     if (action === 'tracker.followup.sendManual') {
-      var authFuSend = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authFuSend = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaSendManualFollowup_(body, authFuSend),
       });
     }
     if (action === 'tracker.followup.runScheduler') {
-      var authFuRun = requireTrackerAuth_(body, ['Admin']);
+      var authFuRun = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
         data: runScheduledFollowUpsInternal_(formatActorLabel_(authFuRun)),
@@ -345,28 +345,28 @@ function dispatchInterviewAutomationAction_(action, body) {
     }
 
     if (action === 'tracker.chatbot.getContext') {
-      var authBotCtx = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authBotCtx = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaGetChatbotContext_(body, authBotCtx),
       });
     }
     if (action === 'tracker.chatbot.ask') {
-      var authBotAsk = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authBotAsk = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaChatbotAsk_(body, authBotAsk),
       });
     }
     if (action === 'tracker.chatbot.control') {
-      var authBotCtrl = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authBotCtrl = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaChatbotControl_(body, authBotCtrl),
       });
     }
     if (action === 'tracker.chatbot.inboundWebhook') {
-      var authBotIn = requireTrackerAuth_(body, ['Admin', 'Recruiter']);
+      var authBotIn = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
         data: handleIaRecordInboundCandidateMessage_(body, authBotIn),

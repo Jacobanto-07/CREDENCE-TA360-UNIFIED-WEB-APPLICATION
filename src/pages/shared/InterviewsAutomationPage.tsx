@@ -31,6 +31,7 @@ import {
   startCalendarOAuthFlow,
 } from '../../services/interviewAutomationApi';
 import { fetchProfileSubmissions } from '../../services/profileSubmissionApi';
+import { isSessionInvalidError } from '../../services/trackerApi';
 import type { ProfileSubmission } from '../../types/profileSubmission';
 import type {
   BackendAutomationCapabilities,
@@ -83,7 +84,7 @@ const EMPTY_CAPABILITIES: BackendAutomationCapabilities = {
 
 export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps) {
   const isAdmin = mode === 'admin';
-  const { token, user } = useAuth();
+  const { token, user, handleAuthFailure } = useAuth();
   const { state } = useTracker();
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('schedule');
@@ -140,6 +141,10 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
       setCapabilities(calRes.capabilities);
       setFollowupOverview(fuRes);
     } catch (err) {
+      if (isSessionInvalidError(err)) {
+        handleAuthFailure(err instanceof Error ? err.message : undefined);
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
@@ -148,7 +153,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, handleAuthFailure]);
 
   useEffect(() => {
     void loadWorkspace();
