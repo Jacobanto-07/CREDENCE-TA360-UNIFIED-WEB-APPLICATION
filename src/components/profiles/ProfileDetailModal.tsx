@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   Pencil,
   X,
 } from 'lucide-react';
+import { getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { fetchProfileStageHistory } from '../../services/profileSubmissionApi';
 import type {
@@ -53,7 +54,10 @@ export function ProfileDetailModal({
   onEdit,
   onUpdateStage,
 }: ProfileDetailModalProps) {
-  const { token, user } = useAuth();
+  const { token, user, hasRole } = useAuth();
+  const location = useLocation();
+  const basePath = getWorkspaceBasePath(location.pathname);
+  const canManageOffers = hasRole(['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER']);
   const [shortlistStatus, setShortlistStatus] = useState<ShortlistStatus>('Pending');
   const [interviewStatus, setInterviewStatus] = useState<InterviewStatus>('Pending');
   const [selectionStatus, setSelectionStatus] = useState<SelectionStatus>('Pending');
@@ -158,12 +162,12 @@ export function ProfileDetailModal({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <Link
-              to={`/${user?.role === 'Admin' ? 'admin' : 'recruiter'}/offers-onboarding?submissionId=${encodeURIComponent(profile.submissionId)}`}
+              to={`${basePath}/offers-onboarding?submissionId=${encodeURIComponent(profile.submissionId)}`}
               onClick={onClose}
               className="min-h-[36px] px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-900 inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <FileSignature className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{user?.role === 'Admin' ? 'Offers & Onboarding' : 'Interview & Documents'}</span>
+              <span>{canManageOffers ? 'Offers & Onboarding' : 'Interview & Documents'}</span>
             </Link>
             <button
               type="button"

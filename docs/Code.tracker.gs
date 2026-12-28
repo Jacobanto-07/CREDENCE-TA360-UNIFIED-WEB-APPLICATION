@@ -6,10 +6,12 @@
  * - Cryptographically random 6-digit OTP via Java SecureRandom (`Utilities.getUuid()`) + HMAC-SHA256 whitening
  *   and unbiased rejection sampling.
  * - Delivered exclusively via Google Apps Script `MailApp.sendEmail`.
- * - OTP HMAC digests, 5-minute TTL, single-use state, request rate limits, verification attempt lockouts,
- *   and revoked session `jti` entries are stored exclusively in `CacheService.getScriptCache()` (never in Sheets or logs).
+ * - OTP HMAC digests, 5-minute TTL, single-use state, request rate limits, and verification attempt lockouts
+ *   are stored in `CacheService.getScriptCache()`. Durable per-JTI session revocation entries (`rev_jti_*`)
+ *   are stored in `PropertiesService.getScriptProperties()` with fail-closed reads (never in Sheets or logs).
  * - HMAC-SHA256 signed session tokens verified on every `tracker.*` request alongside a live `Tracker_Users`
- *   lookup enforcing `status === 'Active'` and server-authoritative `Admin` / `Recruiter` RBAC.
+ *   lookup enforcing `status === 'Active'`, company status (`Active`), claim match (`cid`/`role`), and
+ *   server-authoritative `SUPER_ADMIN` / `Admin` (Company Admin) / `Manager` / `Recruiter` RBAC.
  *
  * Integration Instructions:
  * 1. Paste this entire file into your existing Google Apps Script project as `Tracker.gs`.
@@ -17,9 +19,10 @@
  *    - `GEMINI_API_KEY` (required for `tracker.generateJd` AI Job Description generation)
  *    - `GEMINI_MODEL` (optional; defaults to `gemini-2.5-flash`)
  *    - `TRACKER_SHEET_ID` (required only if script is not container-bound to the tracker spreadsheet)
- *    - `INITIAL_ADMIN_EMAIL` (your real work email so the initial Admin receives Email OTPs)
+ *    - `SUPER_ADMIN_EMAIL` (platform owner email used by one-time OTP bootstrap `prepareSuperAdminBootstrap_()`)
+ *    - `INITIAL_ADMIN_EMAIL` (initial `COMP-DEFAULT` Company Admin seed email for fresh setups)
  *    - `AUTH_HMAC_SECRET` (optional; auto-generated on first run if omitted)
- * 3. Run `setupTrackerSheets()` once from the Apps Script editor and authorize Spreadsheet, MailApp, and UrlFetchApp permissions.
+ * 3. Run `setupTrackerSheets()` once for fresh setups (for existing deployments follow `docs/PHASE1_MIGRATION_RUNBOOK.md`).
  * 4. Inside your existing `doPost(e)` in `Code.gs`, right after `var payload = JSON.parse(e.postData.contents);`, verify these two lines exist:
  *      var trackerResponse = dispatchTrackerAction_(payload);
  *      if (trackerResponse) return trackerResponse;
@@ -29,6 +32,8 @@
  */
 
 var TRACKER_SHEET_NAMES = {
+  COMPANIES: 'Tracker_Companies',
+  PLATFORM_SETTINGS: 'Platform_Settings',
   USERS: 'Tracker_Users',
   REQUIREMENTS: 'Requirements',
   TARGETS: 'Daily_Targets',
@@ -37,7 +42,36 @@ var TRACKER_SHEET_NAMES = {
 };
 
 var TRACKER_HEADERS = {
-  USERS: ['userId', 'name', 'email', 'role', 'status', 'createdAt'],
+  COMPANIES: [
+    'companyId',
+    'companyName',
+    'status',
+    'primaryAdminEmail',
+    'domain',
+    'notes',
+    'createdAt',
+    'updatedAt',
+    'createdBy',
+  ],
+  PLATFORM_SETTINGS: [
+    'settingKey',
+    'settingValue',
+    'description',
+    'updatedAt',
+    'updatedBy',
+  ],
+  USERS: [
+    'userId',
+    'name',
+    'email',
+    'role',
+    'status',
+    'createdAt',
+    'companyId',
+    'managerId',
+    'updatedAt',
+    'createdBy',
+  ],
   REQUIREMENTS: [
     'requirementId',
     'jobTitle',
@@ -54,6 +88,7 @@ var TRACKER_HEADERS = {
     'skills',
     'jobDescription',
     'jdSource',
+    'companyId',
   ],
   TARGETS: [
     'targetId',
@@ -63,6 +98,7 @@ var TRACKER_HEADERS = {
     'dailyTarget',
     'updatedBy',
     'updatedAt',
+    'companyId',
   ],
   MONTHLY_TARGETS: [
     'targetId',
@@ -73,6 +109,7 @@ var TRACKER_HEADERS = {
     'createdAt',
     'updatedAt',
     'updatedBy',
+    'companyId',
   ],
   SUBMISSIONS: [
     'submissionId',
@@ -82,8 +119,23 @@ var TRACKER_HEADERS = {
     'profilesSubmitted',
     'notes',
     'updatedAt',
+    'companyId',
   ],
 };
+
+var TRACKER_ROLES = {
+  SUPER_ADMIN: 'SUPER_ADMIN',
+  ADMIN: 'Admin',
+  MANAGER: 'Manager',
+  RECRUITER: 'Recruiter',
+};
+
+var ALL_TRACKER_ROLES = ['SUPER_ADMIN', 'Admin', 'Manager', 'Recruiter'];
+var PLATFORM_COMPANY_ID = 'PLATFORM';
+var DEFAULT_COMPANY_ID = 'COMP-DEFAULT';
+var DEFAULT_COMPANY_NAME = 'Default Organization';
+var DEFAULT_SUPER_ADMIN_EMAIL = 'jacoban335@gmail.com';
+var BOOTSTRAP_TTL_MS = 30 * 60 * 1000; // 30-minute one-time claim window
 
 var TRACKER_AUTH_CONFIG = {
   OTP_TTL_SECONDS: 300, // 5 minutes
@@ -93,6 +145,14 @@ var TRACKER_AUTH_CONFIG = {
   OTP_MAX_VERIFY_ATTEMPTS: 5,
   SESSION_TTL_MS: 8 * 60 * 60 * 1000, // 8 hours (durable revocation beyond CacheService 21600s cap)
 };
+
+function getDisplayRoleLabel_(role) {
+  if (role === TRACKER_ROLES.SUPER_ADMIN) return 'Super Admin';
+  if (role === TRACKER_ROLES.ADMIN) return 'Company Admin';
+  if (role === TRACKER_ROLES.MANAGER) return 'Manager';
+  if (role === TRACKER_ROLES.RECRUITER) return 'Recruiter';
+  return String(role || '');
+}
 
 /**
  * Dispatcher called from existing doPost(e).
@@ -127,6 +187,18 @@ function dispatchTrackerAction_(body) {
   }
 
   try {
+    if (action === 'tracker.bootstrapSuperAdminRequestOtp') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerBootstrapSuperAdminRequestOtp_(body),
+      });
+    }
+    if (action === 'tracker.bootstrapSuperAdminVerify') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerBootstrapSuperAdminVerify_(body),
+      });
+    }
     if (action === 'tracker.authRequestOtp') {
       return trackerJsonResponse_({
         success: true,
@@ -152,80 +224,108 @@ function dispatchTrackerAction_(body) {
       });
     }
     if (action === 'tracker.getState') {
-      var getStateAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      var getStateAuth = authorizeTracker_(body, ALL_TRACKER_ROLES);
       return trackerJsonResponse_({
         success: true,
-        data: handleTrackerGetState_(getStateAuth),
+        data: handleTrackerGetState_(getStateAuth, body),
       });
     }
     if (action === 'tracker.upsertUser') {
-      authorizeTracker_(body, ['Admin']);
+      var upsertUserAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
       return trackerJsonResponse_({
         success: true,
-        data: handleTrackerUpsertUser_(body.user),
+        data: handleTrackerUpsertUser_(body.user || body, upsertUserAuth),
       });
     }
     if (action === 'tracker.upsertRequirement') {
-      authorizeTracker_(body, ['Admin']);
+      var upsertReqAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
       return trackerJsonResponse_({
         success: true,
-        data: handleTrackerUpsertRequirement_(body.requirement),
+        data: handleTrackerUpsertRequirement_(body.requirement || body, upsertReqAuth),
       });
     }
     if (action === 'tracker.deleteRequirement') {
-      authorizeTracker_(body, ['Admin']);
+      var delReqAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleTrackerDeleteRequirement_(body),
+        data: handleTrackerDeleteRequirement_(body, delReqAuth),
       });
     }
     if (action === 'tracker.generateJd') {
-      authorizeTracker_(body, ['Admin']);
+      authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerGenerateJd_(body.input || body),
       });
     }
     if (action === 'tracker.setDailyTarget') {
-      var targetAuth = authorizeTracker_(body, ['Admin']);
+      var targetAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
       return trackerJsonResponse_({
         success: true,
-        data: handleTrackerSetDailyTarget_(body.target, targetAuth),
+        data: handleTrackerSetDailyTarget_(body.target || body, targetAuth),
       });
     }
     if (action === 'tracker.setMonthlyTarget') {
-      var monthlyTargetAuth = authorizeTracker_(body, ['Admin']);
+      var monthlyTargetAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerSetMonthlyTarget_(body.target || body, monthlyTargetAuth),
       });
     }
     if (action === 'tracker.updateMonthlyTarget') {
-      var monthlyUpdateAuth = authorizeTracker_(body, ['Admin']);
+      var monthlyUpdateAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerUpdateMonthlyTarget_(body.target || body, monthlyUpdateAuth),
       });
     }
     if (action === 'tracker.getMonthlyTargets') {
-      var getMonthlyAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      var getMonthlyAuth = authorizeTracker_(body, ALL_TRACKER_ROLES);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerGetMonthlyTargets_(body.filters || body, getMonthlyAuth),
       });
     }
     if (action === 'tracker.getRecruiterMonthlyPerformance') {
-      var perfAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      var perfAuth = authorizeTracker_(body, ALL_TRACKER_ROLES);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerGetRecruiterMonthlyPerformance_(body.input || body, perfAuth),
       });
     }
     if (action === 'tracker.upsertSubmission') {
-      var subAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      var subAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleTrackerUpsertSubmission_(body.submission, subAuth),
+        data: handleTrackerUpsertSubmission_(body.submission || body, subAuth),
+      });
+    }
+    if (action === 'tracker.company.list') {
+      var compListAuth = authorizeTracker_(body, ALL_TRACKER_ROLES);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerCompanyList_(compListAuth),
+      });
+    }
+    if (action === 'tracker.company.upsert') {
+      var compUpsertAuth = authorizeTracker_(body, ['SUPER_ADMIN']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerCompanyUpsert_(body.company || body, compUpsertAuth),
+      });
+    }
+    if (action === 'tracker.settings.get') {
+      var settingsGetAuth = authorizeTracker_(body, ['SUPER_ADMIN']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerSettingsGet_(settingsGetAuth),
+      });
+    }
+    if (action === 'tracker.settings.upsert') {
+      var settingsSetAuth = authorizeTracker_(body, ['SUPER_ADMIN']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerSettingsUpsert_(body.setting || body.settings || body, settingsSetAuth),
       });
     }
 
@@ -244,20 +344,34 @@ function dispatchTrackerAction_(body) {
 }
 
 /**
- * One-time manual helper to create the 4 tracker tabs, seed the initial Admin user,
- * and initialize AUTH_HMAC_SECRET in Script Properties.
+ * One-time manual helper to create tracker tabs, seed COMP-DEFAULT + initial Admin user
+ * (never auto-seeding SUPER_ADMIN), and initialize AUTH_HMAC_SECRET in Script Properties.
  */
-function setupTrackerSheets() {
-  var ss = getTrackerSpreadsheet_();
-  ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
-  ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
-  ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.TARGETS, TRACKER_HEADERS.TARGETS);
+function setupPhase1TrackerSheets_(ss) {
+  var spreadsheet = ss || getTrackerSpreadsheet_();
+  ensureTrackerSheet_(spreadsheet, TRACKER_SHEET_NAMES.COMPANIES, TRACKER_HEADERS.COMPANIES);
   ensureTrackerSheet_(
-    ss,
+    spreadsheet,
+    TRACKER_SHEET_NAMES.PLATFORM_SETTINGS,
+    TRACKER_HEADERS.PLATFORM_SETTINGS
+  );
+  ensureTrackerSheet_(spreadsheet, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+  ensureTrackerSheet_(spreadsheet, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+  ensureTrackerSheet_(spreadsheet, TRACKER_SHEET_NAMES.TARGETS, TRACKER_HEADERS.TARGETS);
+  ensureTrackerSheet_(
+    spreadsheet,
     TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
     TRACKER_HEADERS.MONTHLY_TARGETS
   );
-  ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.SUBMISSIONS, TRACKER_HEADERS.SUBMISSIONS);
+  ensureTrackerSheet_(spreadsheet, TRACKER_SHEET_NAMES.SUBMISSIONS, TRACKER_HEADERS.SUBMISSIONS);
+  ensureDefaultCompanySeed_(spreadsheet);
+  ensureDefaultAdminSeed_(spreadsheet);
+  getAuthHmacSecret_();
+}
+
+function setupTrackerSheets() {
+  var ss = getTrackerSpreadsheet_();
+  setupPhase1TrackerSheets_(ss);
   if (typeof setupProfileSubmissionSheets_ === 'function') {
     setupProfileSubmissionSheets_(ss);
   }
@@ -267,13 +381,574 @@ function setupTrackerSheets() {
   if (typeof setupInterviewAutomationSheets_ === 'function') {
     setupInterviewAutomationSheets_(ss);
   }
-  ensureDefaultAdminSeed_(ss);
-  getAuthHmacSecret_();
+}
+
+/* -------------------------------------------------------------------------- */
+/*                    Super Admin Bootstrap (One-Time + OTP)                  */
+/* -------------------------------------------------------------------------- */
+
+function getConfiguredSuperAdminEmail_() {
+  var configured = PropertiesService.getScriptProperties().getProperty('SUPER_ADMIN_EMAIL');
+  var clean = normalizeEmail_(configured || DEFAULT_SUPER_ADMIN_EMAIL);
+  return isValidEmail_(clean) ? clean : DEFAULT_SUPER_ADMIN_EMAIL;
+}
+
+function readSuperAdminBootstrapState_() {
+  var raw = PropertiesService.getScriptProperties().getProperty('SUPER_ADMIN_BOOTSTRAP_STATE');
+  if (!raw) return null;
+  try {
+    var parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+function isVerifiedSuperAdminRow_(user) {
+  if (!user || user.role !== TRACKER_ROLES.SUPER_ADMIN) {
+    return false;
+  }
+  var props = PropertiesService.getScriptProperties();
+  var bootstrapState = readSuperAdminBootstrapState_();
+  var verifiedUserId = String(props.getProperty('SUPER_ADMIN_USER_ID') || '').trim();
+  var expectedEmail = getConfiguredSuperAdminEmail_();
+
+  return Boolean(
+    bootstrapState &&
+      bootstrapState.consumed === true &&
+      verifiedUserId &&
+      user.userId === verifiedUserId &&
+      user.companyId === PLATFORM_COMPANY_ID &&
+      normalizeEmail_(user.email) === expectedEmail
+  );
+}
+
+/**
+ * Manual one-time Apps Script setup helper run by the platform owner in the script editor.
+ * Generates a short-lived single-use setup secret (stored only as an HMAC digest) and does
+ * NOT grant SUPER_ADMIN privileges until Email OTP verification succeeds.
+ */
+function prepareSuperAdminBootstrap_(optEmail, optOptions) {
+  var props = PropertiesService.getScriptProperties();
+  var targetEmail = normalizeEmail_(
+    optEmail || props.getProperty('SUPER_ADMIN_EMAIL') || DEFAULT_SUPER_ADMIN_EMAIL
+  );
+  if (!isValidEmail_(targetEmail)) {
+    throw trackerError_('VALIDATION_ERROR', 'A valid SUPER_ADMIN_EMAIL is required.');
+  }
+  props.setProperty('SUPER_ADMIN_EMAIL', targetEmail);
+
+  var ss = getTrackerSpreadsheet_();
+  ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.COMPANIES, TRACKER_HEADERS.COMPANIES);
+  ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+  ensureDefaultCompanySeed_(ss);
+
+  var existingBootstrap = readSuperAdminBootstrapState_();
+  if (existingBootstrap && existingBootstrap.consumed === true) {
+    throw trackerError_(
+      'BOOTSTRAP_LOCKED',
+      'Super Admin bootstrap has already been completed and is permanently locked.'
+    );
+  }
+
+  var users = readUsersRows_(ss.getSheetByName(TRACKER_SHEET_NAMES.USERS));
+  for (var i = 0; i < users.length; i++) {
+    if (users[i].role === TRACKER_ROLES.SUPER_ADMIN && users[i].status === 'Active') {
+      throw trackerError_(
+        'BOOTSTRAP_LOCKED',
+        'An Active SUPER_ADMIN account already exists. Bootstrap is locked.'
+      );
+    }
+  }
+
+  var authSecret = getAuthHmacSecret_();
+  var randomBytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    [
+      Utilities.getUuid(),
+      Utilities.getUuid(),
+      targetEmail,
+      String(Date.now()),
+    ].join('|')
+  );
+  var setupSecret =
+    'SB-' + Utilities.base64EncodeWebSafe(randomBytes).replace(/=+$/, '').slice(0, 32);
+  var nowMs = Date.now();
+  var expiresAt = nowMs + BOOTSTRAP_TTL_MS;
+  var secretDigest = hmacSha256Base64Url_(targetEmail + ':' + setupSecret, authSecret);
+
+  props.setProperty(
+    'SUPER_ADMIN_BOOTSTRAP_STATE',
+    JSON.stringify({
+      email: targetEmail,
+      secretDigest: secretDigest,
+      issuedAt: nowMs,
+      expiresAt: expiresAt,
+      consumed: false,
+    })
+  );
+
+  // Never write the raw setupSecret into persistent execution logs unless explicitly requested.
+  var shouldLogSecret = Boolean(optOptions && optOptions.logSecret === true);
+  if (typeof Logger !== 'undefined' && Logger && typeof Logger.log === 'function') {
+    if (shouldLogSecret) {
+      Logger.log(
+        '[SENSITIVE - DO NOT SHARE] Credence TA360 Super Admin Bootstrap prepared for ' +
+          targetEmail +
+          '. One-time setupSecret (valid 30 minutes): ' +
+          setupSecret
+      );
+    } else {
+      Logger.log(
+        'Credence TA360 Super Admin Bootstrap prepared for ' +
+          targetEmail +
+          '. Valid for 30 minutes. Retrieve the one-time setupSecret directly from the return value; it is intentionally omitted from logs.'
+      );
+    }
+  }
+
+  return {
+    email: targetEmail,
+    expiresAt: expiresAt,
+    expiresInMinutes: 30,
+    setupSecret: setupSecret,
+  };
+}
+
+function recordBootstrapSecretFailure_(cache, lockKey, normalizedEmail) {
+  var failKey = 'bs_sec_fail_' + emailCacheKeyPart_(normalizedEmail);
+  var current = parseInt(cache.get(failKey), 10) || 0;
+  var next = current + 1;
+  if (next >= TRACKER_AUTH_CONFIG.OTP_MAX_VERIFY_ATTEMPTS) {
+    cache.remove(failKey);
+    cache.put(lockKey, '1', TRACKER_AUTH_CONFIG.OTP_WINDOW_SECONDS);
+    throw trackerError_(
+      'RATE_LIMITED',
+      'Too many invalid bootstrap attempts. Wait 15 minutes and try again.'
+    );
+  }
+  cache.put(failKey, String(next), TRACKER_AUTH_CONFIG.OTP_WINDOW_SECONDS);
+}
+
+function handleTrackerBootstrapSuperAdminRequestOtp_(body) {
+  var normalizedEmail = normalizeEmail_(body && body.email);
+  var setupSecret = body && body.setupSecret ? String(body.setupSecret).trim() : '';
+  if (!isValidEmail_(normalizedEmail) || !setupSecret) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'Email address and one-time bootstrap setupSecret are required.'
+    );
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var cache = CacheService.getScriptCache();
+    var emailHash = emailCacheKeyPart_(normalizedEmail);
+    var lockKey = 'bs_lock_' + emailHash;
+    var cdKey = 'bs_cd_' + emailHash;
+    var reqKey = 'bs_req_' + emailHash;
+    var otpKey = 'bs_otp_' + emailHash;
+
+    if (cache.get(lockKey)) {
+      throw trackerError_(
+        'RATE_LIMITED',
+        'Too many invalid bootstrap attempts. Wait 15 minutes and try again.'
+      );
+    }
+    if (cache.get(cdKey)) {
+      throw trackerError_(
+        'RATE_LIMITED',
+        'A bootstrap OTP was recently sent. Please wait 60 seconds.'
+      );
+    }
+
+    var nowMs = Date.now();
+    var windowStart = nowMs - TRACKER_AUTH_CONFIG.OTP_WINDOW_SECONDS * 1000;
+    var recentRequests = parseTimestampList_(cache.get(reqKey)).filter(function (ts) {
+      return ts >= windowStart;
+    });
+    if (recentRequests.length >= TRACKER_AUTH_CONFIG.OTP_MAX_REQUESTS_PER_WINDOW) {
+      throw trackerError_(
+        'RATE_LIMITED',
+        'Too many bootstrap verification code requests. Please wait 15 minutes and try again.'
+      );
+    }
+
+    var state = readSuperAdminBootstrapState_();
+    if (!state || state.consumed === true) {
+      throw trackerError_(
+        'BOOTSTRAP_LOCKED',
+        'Super Admin bootstrap is not active or has already been completed.'
+      );
+    }
+    if (!state.expiresAt || nowMs > Number(state.expiresAt)) {
+      throw trackerError_(
+        'BOOTSTRAP_EXPIRED',
+        'Bootstrap setup window has expired. Re-run prepareSuperAdminBootstrap_() in Apps Script.'
+      );
+    }
+
+    var ss = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var users = readUsersRows_(usersSheet);
+    for (var i = 0; i < users.length; i++) {
+      if (users[i].role === TRACKER_ROLES.SUPER_ADMIN) {
+        throw trackerError_('BOOTSTRAP_LOCKED', 'SUPER_ADMIN already exists. Bootstrap locked.');
+      }
+    }
+
+    var authSecret = getAuthHmacSecret_();
+    var expectedEmail = normalizeEmail_(state.email);
+    var candidateDigest = hmacSha256Base64Url_(normalizedEmail + ':' + setupSecret, authSecret);
+    if (
+      !constantTimeEquals_(normalizedEmail, expectedEmail) ||
+      !constantTimeEquals_(candidateDigest, String(state.secretDigest || ''))
+    ) {
+      recordBootstrapSecretFailure_(cache, lockKey, normalizedEmail);
+      throw trackerError_('NOT_AUTHORIZED', 'Invalid Super Admin bootstrap credentials.');
+    }
+
+    var otp = generateSecureOtp6_(authSecret);
+    var otpDigest = hmacSha256Base64Url_(
+      'bootstrap:' + normalizedEmail + ':' + otp,
+      authSecret
+    );
+    cache.put(
+      otpKey,
+      JSON.stringify({
+        digest: otpDigest,
+        attempts: 0,
+        issuedAt: nowMs,
+        expiresAt: nowMs + TRACKER_AUTH_CONFIG.OTP_TTL_SECONDS * 1000,
+      }),
+      TRACKER_AUTH_CONFIG.OTP_TTL_SECONDS
+    );
+
+    try {
+      MailApp.sendEmail({
+        to: expectedEmail,
+        subject: 'Credence TA360 — Super Admin Bootstrap Verification Code',
+        body: [
+          'Hello,',
+          '',
+          'Your one-time Credence TA360 Super Admin bootstrap verification code is:',
+          '',
+          '    ' + otp,
+          '',
+          'This code expires in 5 minutes and can only be used once to claim the platform SUPER_ADMIN account.',
+          'If you did not initiate this bootstrap, clear SUPER_ADMIN_BOOTSTRAP_STATE in Apps Script immediately.',
+        ].join('\n'),
+      });
+    } catch (mailErr) {
+      cache.remove(otpKey);
+      throw trackerError_(
+        'EMAIL_DELIVERY_FAILED',
+        'Unable to deliver Super Admin verification email.'
+      );
+    }
+
+    recentRequests.push(nowMs);
+    cache.remove('bs_sec_fail_' + emailHash);
+    cache.put(cdKey, '1', TRACKER_AUTH_CONFIG.OTP_COOLDOWN_SECONDS);
+    cache.put(reqKey, JSON.stringify(recentRequests), TRACKER_AUTH_CONFIG.OTP_WINDOW_SECONDS);
+    return {
+      email: expectedEmail,
+      expiresInSeconds: TRACKER_AUTH_CONFIG.OTP_TTL_SECONDS,
+      cooldownSeconds: TRACKER_AUTH_CONFIG.OTP_COOLDOWN_SECONDS,
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleTrackerBootstrapSuperAdminVerify_(body) {
+  var normalizedEmail = normalizeEmail_(body && body.email);
+  var setupSecret = body && body.setupSecret ? String(body.setupSecret).trim() : '';
+  var otp = body && body.otp != null ? String(body.otp).trim() : '';
+
+  if (!isValidEmail_(normalizedEmail) || !setupSecret) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'Email address and one-time bootstrap setupSecret are required.'
+    );
+  }
+  if (!/^\d{6}$/.test(otp)) {
+    throw trackerError_('VALIDATION_ERROR', 'Enter the 6-digit numeric verification code.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var cache = CacheService.getScriptCache();
+    var lockKey = 'bs_lock_' + emailCacheKeyPart_(normalizedEmail);
+    var otpKey = 'bs_otp_' + emailCacheKeyPart_(normalizedEmail);
+
+    if (cache.get(lockKey)) {
+      throw trackerError_(
+        'RATE_LIMITED',
+        'Too many invalid verification attempts. Please wait 15 minutes.'
+      );
+    }
+
+    var state = readSuperAdminBootstrapState_();
+    if (!state || state.consumed === true) {
+      throw trackerError_(
+        'BOOTSTRAP_LOCKED',
+        'Super Admin bootstrap is not active or has already been completed.'
+      );
+    }
+    var nowMs = Date.now();
+    if (!state.expiresAt || nowMs > Number(state.expiresAt)) {
+      throw trackerError_(
+        'BOOTSTRAP_EXPIRED',
+        'Bootstrap setup window has expired. Re-run prepareSuperAdminBootstrap_().'
+      );
+    }
+
+    var authSecret = getAuthHmacSecret_();
+    var expectedEmail = normalizeEmail_(state.email);
+    var candidateSecretDigest = hmacSha256Base64Url_(
+      normalizedEmail + ':' + setupSecret,
+      authSecret
+    );
+    if (
+      !constantTimeEquals_(normalizedEmail, expectedEmail) ||
+      !constantTimeEquals_(candidateSecretDigest, String(state.secretDigest || ''))
+    ) {
+      recordBootstrapSecretFailure_(cache, lockKey, normalizedEmail);
+      throw trackerError_('NOT_AUTHORIZED', 'Invalid Super Admin bootstrap credentials.');
+    }
+
+    var rawOtp = cache.get(otpKey);
+    if (!rawOtp) {
+      throw trackerError_(
+        'OTP_EXPIRED',
+        'Bootstrap verification code expired or was not requested.'
+      );
+    }
+    var otpRecord;
+    try {
+      otpRecord = JSON.parse(rawOtp);
+    } catch (e) {
+      cache.remove(otpKey);
+      throw trackerError_('OTP_EXPIRED', 'Bootstrap verification code is no longer valid.');
+    }
+    if (!otpRecord || !otpRecord.digest || nowMs > Number(otpRecord.expiresAt || 0)) {
+      cache.remove(otpKey);
+      throw trackerError_('OTP_EXPIRED', 'Bootstrap verification code has expired.');
+    }
+
+    var candidateOtpDigest = hmacSha256Base64Url_(
+      'bootstrap:' + normalizedEmail + ':' + otp,
+      authSecret
+    );
+    if (!constantTimeEquals_(candidateOtpDigest, String(otpRecord.digest))) {
+      var nextAttempts = (parseInt(otpRecord.attempts, 10) || 0) + 1;
+      if (nextAttempts >= TRACKER_AUTH_CONFIG.OTP_MAX_VERIFY_ATTEMPTS) {
+        cache.remove(otpKey);
+        cache.put(lockKey, '1', TRACKER_AUTH_CONFIG.OTP_WINDOW_SECONDS);
+        throw trackerError_(
+          'RATE_LIMITED',
+          'Maximum verification attempts exceeded. Wait 15 minutes before retrying.'
+        );
+      }
+      otpRecord.attempts = nextAttempts;
+      cache.put(
+        otpKey,
+        JSON.stringify(otpRecord),
+        Math.max(1, Math.ceil((Number(otpRecord.expiresAt) - nowMs) / 1000))
+      );
+      throw trackerError_(
+        'OTP_INVALID',
+        'Invalid verification code. ' +
+          (TRACKER_AUTH_CONFIG.OTP_MAX_VERIFY_ATTEMPTS - nextAttempts) +
+          ' attempt(s) remaining.'
+      );
+    }
+
+    var ss = getTrackerSpreadsheet_();
+    ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.COMPANIES, TRACKER_HEADERS.COMPANIES);
+    ensureDefaultCompanySeed_(ss);
+    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var users = readUsersRows_(usersSheet);
+
+    for (var i = 0; i < users.length; i++) {
+      if (users[i].role === TRACKER_ROLES.SUPER_ADMIN) {
+        cache.remove(otpKey);
+        throw trackerError_('BOOTSTRAP_LOCKED', 'SUPER_ADMIN already exists. Bootstrap locked.');
+      }
+    }
+
+    // Consume OTP immediately before writing SUPER_ADMIN user
+    cache.remove(otpKey);
+
+    var values = usersSheet.getDataRange().getValues();
+    var targetRowIndex = -1;
+    var existingUserId = '';
+    var existingName = 'Platform Super Admin';
+    var existingCreatedAt = new Date().toISOString();
+
+    for (var r = 1; r < values.length; r++) {
+      var rowEmail = unescapeCell_(values[r][2]).toLowerCase();
+      if (rowEmail === expectedEmail) {
+        targetRowIndex = r + 1;
+        existingUserId = String(values[r][0] || '').trim();
+        existingName = unescapeCell_(values[r][1]) || existingName;
+        existingCreatedAt = normalizeTimestamp_(values[r][5]) || existingCreatedAt;
+        break;
+      }
+    }
+
+    var nowIso = new Date().toISOString();
+    var finalUserId = existingUserId || 'USR-SUPERADMIN-01';
+    var rowData = [
+      finalUserId,
+      sanitizeCell_(existingName),
+      sanitizeCell_(expectedEmail),
+      TRACKER_ROLES.SUPER_ADMIN,
+      'Active',
+      existingCreatedAt,
+      PLATFORM_COMPANY_ID,
+      '',
+      nowIso,
+      'OTP_BOOTSTRAP',
+    ];
+
+    if (targetRowIndex > 0) {
+      usersSheet.getRange(targetRowIndex, 1, 1, rowData.length).setValues([rowData]);
+    } else {
+      usersSheet.appendRow(rowData);
+    }
+
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty('SUPER_ADMIN_EMAIL', expectedEmail);
+    props.setProperty('SUPER_ADMIN_USER_ID', finalUserId);
+    props.setProperty(
+      'SUPER_ADMIN_BOOTSTRAP_STATE',
+      JSON.stringify({
+        email: expectedEmail,
+        consumed: true,
+        bootstrappedAt: nowIso,
+        userId: finalUserId,
+      })
+    );
+
+    var superAdminUser = {
+      userId: finalUserId,
+      name: existingName,
+      email: expectedEmail,
+      role: TRACKER_ROLES.SUPER_ADMIN,
+      status: 'Active',
+      createdAt: existingCreatedAt,
+      companyId: PLATFORM_COMPANY_ID,
+      managerId: '',
+      updatedAt: nowIso,
+      createdBy: 'OTP_BOOTSTRAP',
+    };
+
+    var issued = mintSessionToken_(superAdminUser, authSecret);
+    return {
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+      user: {
+        id: superAdminUser.userId,
+        name: superAdminUser.name,
+        email: superAdminUser.email,
+        role: superAdminUser.role,
+        displayRole: getDisplayRoleLabel_(superAdminUser.role),
+        companyId: PLATFORM_COMPANY_ID,
+        companyName: 'Credence TA360 Platform',
+        managerId: '',
+      },
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /* -------------------------------------------------------------------------- */
 /*                       Email OTP & Session Auth Handlers                    */
 /* -------------------------------------------------------------------------- */
+
+function resolveCompanyForUser_(ss, user) {
+  if (user.role === TRACKER_ROLES.SUPER_ADMIN) {
+    return {
+      companyId: PLATFORM_COMPANY_ID,
+      companyName: 'Credence TA360 Platform',
+      status: 'Active',
+    };
+  }
+  var companyId = String(user.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  var compSheet = ss.getSheetByName(TRACKER_SHEET_NAMES.COMPANIES);
+  if (!compSheet || compSheet.getLastRow() <= 1) {
+    if (companyId === DEFAULT_COMPANY_ID) {
+      return {
+        companyId: DEFAULT_COMPANY_ID,
+        companyName: DEFAULT_COMPANY_NAME,
+        status: 'Active',
+      };
+    }
+    throw trackerError_(
+      'COMPANY_DISABLED',
+      'Your organization is not active. Contact Platform Super Admin.'
+    );
+  }
+
+  var companies = readCompaniesRows_(compSheet);
+  var matched = null;
+  for (var i = 0; i < companies.length; i++) {
+    if (companies[i].companyId === companyId) {
+      matched = companies[i];
+      break;
+    }
+  }
+  if (!matched) {
+    if (companyId === DEFAULT_COMPANY_ID) {
+      return {
+        companyId: DEFAULT_COMPANY_ID,
+        companyName: DEFAULT_COMPANY_NAME,
+        status: 'Active',
+      };
+    }
+    throw trackerError_(
+      'COMPANY_DISABLED',
+      'Your organization record was not found. Contact Platform Super Admin.'
+    );
+  }
+  if (matched.status !== 'Active') {
+    throw trackerError_(
+      'COMPANY_DISABLED',
+      'Your organization account is Inactive. Contact Platform Super Admin.'
+    );
+  }
+  return matched;
+}
+
+function validateLoginUserEligibility_(ss, matchedUser) {
+  if (!matchedUser) {
+    throw trackerError_(
+      'NOT_AUTHORIZED',
+      'This email address is not registered. Contact an Admin to create your account.'
+    );
+  }
+  if (ALL_TRACKER_ROLES.indexOf(matchedUser.role) === -1) {
+    throw trackerError_('NOT_AUTHORIZED', 'Account role is invalid.');
+  }
+  if (matchedUser.role === TRACKER_ROLES.SUPER_ADMIN && !isVerifiedSuperAdminRow_(matchedUser)) {
+    throw trackerError_(
+      'NOT_AUTHORIZED',
+      'Super Admin privileges require verified one-time Email OTP bootstrap.'
+    );
+  }
+  if (matchedUser.status !== 'Active') {
+    throw trackerError_(
+      'USER_DISABLED',
+      'Your account is currently Inactive. Contact an Admin.'
+    );
+  }
+  return resolveCompanyForUser_(ss, matchedUser);
+}
 
 function handleTrackerAuthRequestOtp_(body) {
   var normalizedEmail = normalizeEmail_(body && body.email);
@@ -324,18 +999,7 @@ function handleTrackerAuthRequestOtp_(body) {
 
     var users = readUsersRows_(usersSheet);
     var matchedUser = findUserByEmail_(users, normalizedEmail);
-    if (!matchedUser) {
-      throw trackerError_(
-        'NOT_AUTHORIZED',
-        'This email address is not registered. Contact an Admin to create your account.'
-      );
-    }
-    if (matchedUser.status !== 'Active') {
-      throw trackerError_(
-        'USER_DISABLED',
-        'Your account is currently Inactive. Contact an Admin.'
-      );
-    }
+    validateLoginUserEligibility_(ss, matchedUser);
 
     var secret = getAuthHmacSecret_();
     var otp = generateSecureOtp6_(secret);
@@ -450,19 +1114,12 @@ function handleTrackerAuthVerifyOtp_(body) {
     var users = readUsersRows_(usersSheet);
     var matchedUser = findUserByEmail_(users, normalizedEmail);
 
-    if (!matchedUser) {
+    var company;
+    try {
+      company = validateLoginUserEligibility_(ss, matchedUser);
+    } catch (eligErr) {
       cache.remove(otpKey);
-      throw trackerError_(
-        'NOT_AUTHORIZED',
-        'This email address is not registered. Contact an Admin.'
-      );
-    }
-    if (matchedUser.status !== 'Active') {
-      cache.remove(otpKey);
-      throw trackerError_(
-        'USER_DISABLED',
-        'Your account is currently Inactive. Contact an Admin.'
-      );
+      throw eligErr;
     }
 
     var secret = getAuthHmacSecret_();
@@ -504,6 +1161,10 @@ function handleTrackerAuthVerifyOtp_(body) {
         name: matchedUser.name,
         email: matchedUser.email,
         role: matchedUser.role,
+        displayRole: getDisplayRoleLabel_(matchedUser.role),
+        companyId: company.companyId,
+        companyName: company.companyName,
+        managerId: matchedUser.managerId || '',
       },
     };
   } finally {
@@ -512,7 +1173,7 @@ function handleTrackerAuthVerifyOtp_(body) {
 }
 
 function handleTrackerAuthMe_(body) {
-  var auth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+  var auth = authorizeTracker_(body, ALL_TRACKER_ROLES);
   return {
     expiresAt: auth.expiresAt,
     user: {
@@ -520,6 +1181,10 @@ function handleTrackerAuthMe_(body) {
       name: auth.name,
       email: auth.email,
       role: auth.role,
+      displayRole: auth.displayRole,
+      companyId: auth.companyId,
+      companyName: auth.companyName,
+      managerId: auth.managerId,
     },
   };
 }
@@ -530,71 +1195,90 @@ function handleTrackerAuthLogout_(body) {
     return { loggedOut: true };
   }
 
+  var payload = null;
   try {
-    var payload = verifySignedTokenSignature_(token, getAuthHmacSecret_());
-    if (payload && payload.jti) {
-      var jti = String(payload.jti);
-      var expMs = Number(payload.exp || 0);
-      var remainingSeconds = Math.ceil((expMs - Date.now()) / 1000);
-      if (remainingSeconds > 0) {
-        var ttlSeconds = Math.min(21600, Math.max(60, remainingSeconds));
-        CacheService.getScriptCache().put('revoked_jti_' + jti, '1', ttlSeconds);
-        // CacheService caps TTL at 6h; persist JTIs with >6h remaining so logout holds for the full 8h window.
-        if (remainingSeconds > 21600) {
+    payload = verifySignedTokenSignature_(token, getAuthHmacSecret_());
+  } catch (err) {
+    // Token already invalid or malformed; sign-out succeeds cleanly without persisting garbage.
+    return { loggedOut: true };
+  }
+
+  if (payload && payload.jti) {
+    var jti = String(payload.jti).trim();
+    var expMs = Number(payload.exp || 0);
+    var remainingSeconds = Math.ceil((expMs - Date.now()) / 1000);
+    if (jti && remainingSeconds > 0) {
+      var ttlSeconds = Math.min(21600, Math.max(60, remainingSeconds));
+      CacheService.getScriptCache().put('revoked_jti_' + jti, '1', ttlSeconds);
+      // CacheService caps TTL at 6h; persist JTIs with >6h remaining as per-JTI keys (avoids 9KB single-value cap).
+      if (remainingSeconds > 21600) {
+        try {
           recordDurableRevokedJti_(jti, expMs);
+        } catch (revErr) {
+          throw trackerError_(
+            'REVOCATION_FAILED',
+            'Unable to persist session revocation. Please retry sign-out.'
+          );
         }
       }
     }
-  } catch (err) {
-    // Token already invalid or expired; sign-out still succeeds cleanly
   }
 
   return { loggedOut: true };
 }
 
 function recordDurableRevokedJti_(jti, expiresAtMs) {
+  var cleanJti = String(jti || '').trim();
+  if (!cleanJti) {
+    throw trackerError_('VALIDATION_ERROR', 'Session identifier missing.');
+  }
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
     var props = PropertiesService.getScriptProperties();
-    var nowMs = Date.now();
-    var map = {};
-    var raw = props.getProperty('REVOKED_JTI_MAP');
-    if (raw) {
-      try {
-        var parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          var keys = Object.keys(parsed);
-          for (var i = 0; i < keys.length; i++) {
-            if (Number(parsed[keys[i]]) > nowMs) {
-              map[keys[i]] = Number(parsed[keys[i]]);
-            }
-          }
+    props.setProperty('rev_jti_' + cleanJti, String(Number(expiresAtMs)));
+    // Opportunistic pruning of expired per-JTI keys when getProperties is supported
+    if (typeof props.getProperties === 'function' && typeof props.deleteProperty === 'function') {
+      var allProps = props.getProperties() || {};
+      var nowMs = Date.now();
+      var keys = Object.keys(allProps);
+      for (var i = 0; i < keys.length; i++) {
+        if (keys[i].indexOf('rev_jti_') === 0 && Number(allProps[keys[i]]) <= nowMs) {
+          props.deleteProperty(keys[i]);
         }
-      } catch (e) {
-        map = {};
       }
     }
-    map[String(jti)] = Number(expiresAtMs);
-    props.setProperty('REVOKED_JTI_MAP', JSON.stringify(map));
   } finally {
     lock.releaseLock();
   }
 }
 
 function isTokenRevoked_(jti) {
-  var cleanJti = String(jti || '');
+  var cleanJti = String(jti || '').trim();
   if (!cleanJti) return true;
   if (CacheService.getScriptCache().get('revoked_jti_' + cleanJti)) {
     return true;
   }
-  var raw = PropertiesService.getScriptProperties().getProperty('REVOKED_JTI_MAP');
-  if (!raw) return false;
   try {
-    var parsed = JSON.parse(raw);
-    return Boolean(parsed && Number(parsed[cleanJti]) > Date.now());
+    var props = PropertiesService.getScriptProperties();
+    var perKeyExp = props.getProperty('rev_jti_' + cleanJti);
+    if (perKeyExp) {
+      if (Number(perKeyExp) > Date.now()) {
+        return true;
+      }
+      if (typeof props.deleteProperty === 'function') {
+        props.deleteProperty('rev_jti_' + cleanJti);
+      }
+    }
+    // Transition check for legacy REVOKED_JTI_MAP entries (fails closed on parse error)
+    var legacyRaw = props.getProperty('REVOKED_JTI_MAP');
+    if (!legacyRaw) return false;
+    var parsed = JSON.parse(legacyRaw);
+    if (!parsed || typeof parsed !== 'object') return true;
+    return Number(parsed[cleanJti]) > Date.now();
   } catch (e) {
-    return false;
+    // Fail closed if revocation store cannot be read or parsed
+    return true;
   }
 }
 
@@ -634,8 +1318,30 @@ function authorizeTracker_(body, allowedRoles) {
   if (!matchedUser) {
     throw trackerError_('UNAUTHORIZED', 'Account no longer exists. Sign in again.');
   }
+  if (matchedUser.role === TRACKER_ROLES.SUPER_ADMIN && !isVerifiedSuperAdminRow_(matchedUser)) {
+    throw trackerError_(
+      'NOT_AUTHORIZED',
+      'Super Admin privileges require verified one-time Email OTP bootstrap.'
+    );
+  }
   if (matchedUser.status !== 'Active') {
     throw trackerError_('USER_DISABLED', 'Your account is Inactive. Contact an Admin.');
+  }
+
+  var company = resolveCompanyForUser_(ss, matchedUser);
+
+  // Invalidate tokens minted prior to a role or company reassignment
+  if (payload.role && String(payload.role).trim() !== String(matchedUser.role).trim()) {
+    throw trackerError_(
+      'SESSION_REVOKED',
+      'Your role has changed. Please sign in again.'
+    );
+  }
+  if (payload.cid && String(payload.cid).trim() !== String(company.companyId).trim()) {
+    throw trackerError_(
+      'SESSION_REVOKED',
+      'Your organization assignment has changed. Please sign in again.'
+    );
   }
 
   if (allowedRoles && allowedRoles.length > 0 && allowedRoles.indexOf(matchedUser.role) === -1) {
@@ -647,24 +1353,122 @@ function authorizeTracker_(body, allowedRoles) {
     name: matchedUser.name,
     email: matchedUser.email,
     role: matchedUser.role,
+    displayRole: getDisplayRoleLabel_(matchedUser.role),
+    companyId: company.companyId,
+    companyName: company.companyName,
+    managerId: matchedUser.managerId || '',
     jti: String(payload.jti),
     expiresAt: Number(payload.exp),
   };
+}
+
+function isPlatformAdminRole_(role) {
+  return String(role || '').trim() === TRACKER_ROLES.SUPER_ADMIN;
+}
+
+function isCompanyAdminRole_(role) {
+  var r = String(role || '').trim();
+  return r === TRACKER_ROLES.ADMIN || r === TRACKER_ROLES.MANAGER || r === 'MANAGER';
+}
+
+function isRecruiterRole_(role) {
+  var r = String(role || '').trim();
+  return r === TRACKER_ROLES.RECRUITER || r === 'RECRUITER';
+}
+
+function isPhase2MigrationComplete_() {
+  return (
+    PropertiesService.getScriptProperties().getProperty('PHASE2_MIGRATION_COMPLETE') === 'true'
+  );
+}
+
+/**
+ * Resolves the effective companyId scope for list/workspace/read queries.
+ * - SUPER_ADMIN: '' (unrestricted across all companies) when omitted/'ALL'/'PLATFORM',
+ *   or a specific companyId when filtering.
+ * - Non-SUPER_ADMIN: always locked to auth.companyId; throws FORBIDDEN if caller
+ *   requests 'ALL' or another organization's companyId.
+ */
+function resolveEffectiveCompanyScope_(auth, requestedCompanyId) {
+  if (!auth) {
+    throw trackerError_('UNAUTHORIZED', 'Authentication required.');
+  }
+  var reqId = requestedCompanyId ? String(requestedCompanyId).trim() : '';
+  if (isPlatformAdminRole_(auth.role)) {
+    if (!reqId || reqId === 'ALL' || reqId === PLATFORM_COMPANY_ID) {
+      return '';
+    }
+    return reqId;
+  }
+  var ownCompanyId = String(auth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  if (reqId && reqId !== ownCompanyId) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'You do not have permission to access another organization.'
+    );
+  }
+  return ownCompanyId;
+}
+
+/**
+ * Enforces record-level tenant isolation for single-record reads & writes.
+ * - SUPER_ADMIN: unrestricted across all companies.
+ * - Non-SUPER_ADMIN: throws FORBIDDEN when recordCompanyId !== auth.companyId.
+ */
+function enforceRecordCompanyAccess_(auth, recordCompanyId, label) {
+  if (!auth) {
+    throw trackerError_('UNAUTHORIZED', 'Authentication required.');
+  }
+  if (isPlatformAdminRole_(auth.role)) {
+    return true;
+  }
+  var ownCompanyId = String(auth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  var targetCompanyId = String(recordCompanyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  if (targetCompanyId !== ownCompanyId) {
+    throw trackerError_(
+      'FORBIDDEN',
+      (label || 'Record') + ' belongs to another organization.'
+    );
+  }
+  return true;
+}
+
+/**
+ * Phase 1 Safety Gate for modules not yet migrated to multi-tenant schema/scoping
+ * (Profile Submissions, Offers & Onboarding, Interview Automation).
+ * Stays fail-closed until `migratePhase2MultiTenant_` marks `PHASE2_MIGRATION_COMPLETE = 'true'`.
+ * Preserves COMP-DEFAULT Admin & Recruiter access while preventing cross-tenant leakage.
+ */
+function enforcePhase1UnmigratedModuleGate_(auth, moduleLabel) {
+  if (!auth) {
+    throw trackerError_('UNAUTHORIZED', 'Authentication required.');
+  }
+  if (isPhase2MigrationComplete_()) {
+    return;
+  }
+  var companyId = String(auth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  var isLegacyRole = auth.role === TRACKER_ROLES.ADMIN || auth.role === TRACKER_ROLES.RECRUITER;
+  if (companyId !== DEFAULT_COMPANY_ID || !isLegacyRole) {
+    throw trackerError_(
+      'PHASE2_MIGRATION_PENDING',
+      (moduleLabel || 'This module') +
+        ' is restricted during Phase 1 for multi-tenant organizations until Phase 2 tenant isolation is completed.'
+    );
+  }
 }
 
 /* -------------------------------------------------------------------------- */
 /*                                Action Handlers                             */
 /* -------------------------------------------------------------------------- */
 
-function handleTrackerGetState_(auth) {
+function handleTrackerGetState_(auth, body) {
+  var requestedCompanyId =
+    body && body.companyId ? String(body.companyId).trim() : '';
   var fullState = readAllTrackerState_();
-  if (auth && auth.role === 'Recruiter') {
-    return scopeStateForRecruiter_(fullState, auth.userId);
-  }
-  return fullState;
+  return scopeTrackerStateForAuth_(fullState, auth, requestedCompanyId);
 }
 
-function handleTrackerUpsertUser_(input) {
+function handleTrackerUpsertUser_(input, auth) {
   if (!input || !input.name || !input.email) {
     throw trackerError_('VALIDATION_ERROR', 'User name and email are required.');
   }
@@ -674,9 +1478,12 @@ function handleTrackerUpsertUser_(input) {
     throw trackerError_('VALIDATION_ERROR', 'Enter a valid work email address.');
   }
 
-  var role = String(input.role || 'Recruiter').trim();
-  if (role !== 'Admin' && role !== 'Recruiter') {
-    throw trackerError_('VALIDATION_ERROR', 'Role must be Admin or Recruiter.');
+  var requestedRole = String(input.role || 'Recruiter').trim();
+  if (ALL_TRACKER_ROLES.indexOf(requestedRole) === -1) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'Role must be SUPER_ADMIN, Admin, Manager, or Recruiter.'
+    );
   }
 
   var status = String(input.status || 'Active').trim();
@@ -688,54 +1495,275 @@ function handleTrackerUpsertUser_(input) {
   lock.waitLock(15000);
   try {
     var ss = getTrackerSpreadsheet_();
+    ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.COMPANIES, TRACKER_HEADERS.COMPANIES);
+    ensureDefaultCompanySeed_(ss);
     var sheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
     ensureDefaultAdminSeed_(ss);
 
     var now = new Date().toISOString();
     var cleanName = String(input.name).trim();
     var requestedId = input.userId ? String(input.userId).trim() : '';
+    var requestedCompanyId = input.companyId ? String(input.companyId).trim() : '';
+    var hasManagerField = input.managerId !== undefined;
+    var requestedManagerId = hasManagerField ? String(input.managerId || '').trim() : '';
 
     var values = sheet.getDataRange().getValues();
-    var targetRowIndex = -1;
-    var existingUserId = '';
-    var existingCreatedAt = now;
-    var activeAdminsExcludingTarget = 0;
+    var allUsers = readUsersRows_(sheet);
+    var companies = readCompaniesRows_(ss.getSheetByName(TRACKER_SHEET_NAMES.COMPANIES));
+
+    var idMatchRowIndex = -1;
+    var idMatchUser = null;
+    var emailMatchRowIndex = -1;
+    var emailMatchUser = null;
+    var activeAdminsInExistingCompany = 0;
 
     for (var r = 1; r < values.length; r++) {
       var rowUserId = String(values[r][0] || '').trim();
       var rowEmail = unescapeCell_(values[r][2]).toLowerCase();
-      var rowRole = String(values[r][3] || '').trim();
-      var rowStatus = String(values[r][4] || '').trim();
-      var isMatch = (requestedId && rowUserId === requestedId) || rowEmail === normalizedEmail;
-
-      if (isMatch && targetRowIndex === -1) {
-        targetRowIndex = r + 1;
-        existingUserId = rowUserId;
-        existingCreatedAt = normalizeTimestamp_(values[r][5]) || now;
-      } else if (rowUserId && rowRole === 'Admin' && rowStatus === 'Active') {
-        activeAdminsExcludingTarget += 1;
+      if (requestedId && rowUserId === requestedId && idMatchRowIndex === -1) {
+        idMatchRowIndex = r + 1;
+        idMatchUser = findUserById_(allUsers, rowUserId);
+      }
+      if (rowEmail === normalizedEmail && emailMatchRowIndex === -1) {
+        emailMatchRowIndex = r + 1;
+        emailMatchUser = findUserById_(allUsers, rowUserId);
       }
     }
 
-    if (
-      targetRowIndex > 0 &&
-      activeAdminsExcludingTarget === 0 &&
-      (role !== 'Admin' || status !== 'Active')
-    ) {
+    if (idMatchUser && emailMatchUser && idMatchUser.userId !== emailMatchUser.userId) {
       throw trackerError_(
-        'VALIDATION_ERROR',
-        'At least one Active Admin account must remain in the system.'
+        'DUPLICATE_EMAIL',
+        'Another account already uses this email address.'
       );
     }
 
-    var finalUserId = existingUserId || requestedId || generateTrackerId_('USR');
+    var targetRowIndex = idMatchRowIndex !== -1 ? idMatchRowIndex : emailMatchRowIndex;
+    var existingUser = idMatchUser || emailMatchUser;
+
+    // Protect verified SUPER_ADMIN row from modification/deactivation by non-SUPER_ADMIN or demotion
+    if (existingUser && existingUser.role === TRACKER_ROLES.SUPER_ADMIN) {
+      if (!auth || auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Only Super Admin can update the Super Admin profile.'
+        );
+      }
+      if (requestedRole !== TRACKER_ROLES.SUPER_ADMIN || status !== 'Active') {
+        throw trackerError_(
+          'VALIDATION_ERROR',
+          'Super Admin account cannot be demoted or deactivated.'
+        );
+      }
+    } else if (requestedRole === TRACKER_ROLES.SUPER_ADMIN) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'SUPER_ADMIN accounts can only be created via one-time OTP bootstrap.'
+      );
+    }
+
+    // Fail closed if caller auth context is missing
+    if (!auth || !auth.role) {
+      throw trackerError_('UNAUTHORIZED', 'Authentication required.');
+    }
+    var callerRole = auth.role;
+    var callerCompanyId =
+      auth.companyId ? String(auth.companyId).trim() : DEFAULT_COMPANY_ID;
+    var targetCompanyId = '';
+
+    if (existingUser && existingUser.role === TRACKER_ROLES.SUPER_ADMIN) {
+      targetCompanyId = PLATFORM_COMPANY_ID;
+    } else if (callerRole === TRACKER_ROLES.SUPER_ADMIN) {
+      targetCompanyId =
+        requestedCompanyId ||
+        (existingUser ? existingUser.companyId : '') ||
+        DEFAULT_COMPANY_ID;
+    } else {
+      if (requestedCompanyId && requestedCompanyId !== callerCompanyId) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'You cannot create or manage users for another organization.'
+        );
+      }
+      if (existingUser && existingUser.companyId !== callerCompanyId) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'You cannot access or modify users from another organization.'
+        );
+      }
+      targetCompanyId = callerCompanyId;
+    }
+
+    // Verify target company exists and is not PLATFORM for tenant roles
+    if (targetCompanyId !== PLATFORM_COMPANY_ID) {
+      var matchedComp = null;
+      for (var c = 0; c < companies.length; c++) {
+        if (companies[c].companyId === targetCompanyId) {
+          matchedComp = companies[c];
+          break;
+        }
+      }
+      if (!matchedComp) {
+        throw trackerError_('VALIDATION_ERROR', 'Target company does not exist.');
+      }
+    }
+
+    // Strict role permission enforcement
+    if (callerRole === TRACKER_ROLES.ADMIN) {
+      if (
+        existingUser &&
+        (existingUser.role === TRACKER_ROLES.ADMIN || existingUser.role === TRACKER_ROLES.SUPER_ADMIN)
+      ) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Company Admins can only manage Manager and Recruiter accounts in their organization.'
+        );
+      }
+      if (requestedRole !== TRACKER_ROLES.MANAGER && requestedRole !== TRACKER_ROLES.RECRUITER) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Company Admins can only create or assign Manager and Recruiter roles.'
+        );
+      }
+    } else if (callerRole === TRACKER_ROLES.MANAGER) {
+      if (!existingUser) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Managers cannot create new user accounts; contact your Company Admin.'
+        );
+      }
+      if (
+        existingUser.role !== TRACKER_ROLES.RECRUITER ||
+        existingUser.companyId !== callerCompanyId ||
+        existingUser.managerId !== auth.userId
+      ) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Managers can only manage Recruiters assigned to them.'
+        );
+      }
+      if (requestedRole !== TRACKER_ROLES.RECRUITER) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Managers cannot promote or change roles to Admin or Manager.'
+        );
+      }
+      if (hasManagerField && requestedManagerId !== auth.userId) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Managers cannot reassign recruiters to another manager.'
+        );
+      }
+      if (normalizedEmail !== existingUser.email.toLowerCase()) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Managers cannot change recruiter login email addresses.'
+        );
+      }
+    }
+
+    // Validate managerId when role is Recruiter
+    var finalManagerId = '';
+    if (requestedRole === TRACKER_ROLES.RECRUITER) {
+      finalManagerId = hasManagerField
+        ? requestedManagerId
+        : existingUser
+          ? existingUser.managerId
+          : '';
+      if (finalManagerId) {
+        var matchedManager = null;
+        for (var m = 0; m < allUsers.length; m++) {
+          if (allUsers[m].userId === finalManagerId) {
+            matchedManager = allUsers[m];
+            break;
+          }
+        }
+        if (
+          !matchedManager ||
+          matchedManager.role !== TRACKER_ROLES.MANAGER ||
+          matchedManager.companyId !== targetCompanyId
+        ) {
+          throw trackerError_(
+            'VALIDATION_ERROR',
+            'Assigned managerId must reference a Manager in the same organization.'
+          );
+        }
+        if (matchedManager.status !== 'Active') {
+          throw trackerError_(
+            'VALIDATION_ERROR',
+            'Assigned manager account must be Active.'
+          );
+        }
+      }
+    }
+
+    // Preserve per-company Admin safeguard using the user's ORIGINAL companyId
+    // so moving/demoting/deactivating a sole Active Admin cannot orphan any company.
+    if (existingUser && existingUser.role === TRACKER_ROLES.ADMIN && existingUser.companyId !== PLATFORM_COMPANY_ID) {
+      var origAdminCompanyId = existingUser.companyId || DEFAULT_COMPANY_ID;
+      var leavingActiveAdminRole =
+        targetCompanyId !== origAdminCompanyId ||
+        requestedRole !== TRACKER_ROLES.ADMIN ||
+        status !== 'Active';
+      if (leavingActiveAdminRole) {
+        for (var k = 0; k < allUsers.length; k++) {
+          if (
+            allUsers[k].userId !== existingUser.userId &&
+            allUsers[k].companyId === origAdminCompanyId &&
+            allUsers[k].role === TRACKER_ROLES.ADMIN &&
+            allUsers[k].status === 'Active'
+          ) {
+            activeAdminsInExistingCompany += 1;
+          }
+        }
+        if (activeAdminsInExistingCompany === 0) {
+          throw trackerError_(
+            'VALIDATION_ERROR',
+            'At least one Active Company Admin must remain in this organization.'
+          );
+        }
+      }
+    }
+
+    // Prevent orphaned recruiter managerId links when demoting, deactivating, or moving a Manager
+    if (existingUser && existingUser.role === TRACKER_ROLES.MANAGER) {
+      var leavingActiveManagerRole =
+        targetCompanyId !== existingUser.companyId ||
+        requestedRole !== TRACKER_ROLES.MANAGER ||
+        status !== 'Active';
+      if (leavingActiveManagerRole) {
+        var assignedRecruiters = getManagedRecruiterIds_(
+          allUsers,
+          existingUser.companyId,
+          existingUser.userId
+        );
+        if (assignedRecruiters.length > 0) {
+          throw trackerError_(
+            'VALIDATION_ERROR',
+            'Reassign this Manager\'s ' +
+              assignedRecruiters.length +
+              ' recruiter(s) before changing role, status, or organization.'
+          );
+        }
+      }
+    }
+
+    var finalUserId =
+      (existingUser && existingUser.userId) || requestedId || generateTrackerId_('USR');
+    var existingCreatedAt = (existingUser && existingUser.createdAt) || now;
+    var existingCreatedBy =
+      (existingUser && existingUser.createdBy) || (auth && auth.userId) || 'SYSTEM';
+
     var rowData = [
       finalUserId,
       sanitizeCell_(cleanName),
       sanitizeCell_(normalizedEmail),
-      role,
+      requestedRole,
       status,
       existingCreatedAt,
+      targetCompanyId,
+      finalManagerId,
+      now,
+      existingCreatedBy,
     ];
 
     if (targetRowIndex > 0) {
@@ -748,21 +1776,31 @@ function handleTrackerUpsertUser_(input) {
       userId: finalUserId,
       name: cleanName,
       email: normalizedEmail,
-      role: role,
+      role: requestedRole,
+      displayRole: getDisplayRoleLabel_(requestedRole),
       status: status,
       createdAt: existingCreatedAt,
+      companyId: targetCompanyId,
+      managerId: finalManagerId,
+      updatedAt: now,
+      createdBy: existingCreatedBy,
     };
+
+    var fullState = readAllTrackerState_();
+    var scopedState = auth
+      ? scopeTrackerStateForAuth_(fullState, auth, targetCompanyId)
+      : fullState;
 
     return {
       user: savedUser,
-      state: readAllTrackerState_(),
+      state: scopedState,
     };
   } finally {
     lock.releaseLock();
   }
 }
 
-function handleTrackerUpsertRequirement_(input) {
+function handleTrackerUpsertRequirement_(input, auth) {
   if (!input || !input.jobTitle || !input.department || !input.location) {
     throw trackerError_('VALIDATION_ERROR', 'Job title, department, and location are required.');
   }
@@ -787,6 +1825,11 @@ function handleTrackerUpsertRequirement_(input) {
 
   var openings = Math.max(1, parseInt(input.openings, 10) || 1);
 
+  var effectiveAuth = normalizeCompatAuth_(auth);
+  if (!effectiveAuth || !effectiveAuth.role) {
+    throw trackerError_('UNAUTHORIZED', 'Authentication required.');
+  }
+
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
@@ -796,6 +1839,8 @@ function handleTrackerUpsertRequirement_(input) {
       TRACKER_SHEET_NAMES.REQUIREMENTS,
       TRACKER_HEADERS.REQUIREMENTS
     );
+    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var users = readUsersRows_(usersSheet);
 
     var now = new Date().toISOString();
     var requestedId = input.requirementId ? String(input.requirementId).trim() : '';
@@ -808,6 +1853,8 @@ function handleTrackerUpsertRequirement_(input) {
     var existingSkills = '';
     var existingJobDescription = '';
     var existingJdSource = '';
+    var existingCompanyId = '';
+    var existingAssignedRecruiters = [];
 
     if (requestedId) {
       for (var r = 1; r < values.length; r++) {
@@ -819,7 +1866,86 @@ function handleTrackerUpsertRequirement_(input) {
           existingSkills = unescapeCell_(values[r][12]);
           existingJobDescription = unescapeCell_(values[r][13]);
           existingJdSource = normalizeJdSource_(values[r][14]);
+          existingCompanyId = String(values[r][15] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+          var rawExistingRecs = String(values[r][5] || '').trim();
+          existingAssignedRecruiters = rawExistingRecs
+            ? rawExistingRecs
+                .split(',')
+                .map(function (s) {
+                  return s.trim();
+                })
+                .filter(Boolean)
+            : [];
           break;
+        }
+      }
+    }
+
+    var targetCompanyId = resolveWriteCompanyId_(
+      effectiveAuth,
+      input.companyId ? String(input.companyId).trim() : '',
+      existingCompanyId
+    );
+
+    if (targetRowIndex > 0 && existingCompanyId !== targetCompanyId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'You cannot modify a requirement belonging to another organization.'
+      );
+    }
+
+    // Validate assignedRecruiterIds belong to targetCompanyId (and Manager's assigned recruiters)
+    if (effectiveAuth) {
+      var managedIds =
+        effectiveAuth.role === TRACKER_ROLES.MANAGER
+          ? getManagedRecruiterIds_(users, targetCompanyId, effectiveAuth.userId)
+          : null;
+
+      if (effectiveAuth.role === TRACKER_ROLES.MANAGER) {
+        if (targetRowIndex > 0) {
+          if (existingAssignedRecruiters.length === 0) {
+            throw trackerError_(
+              'FORBIDDEN',
+              'Managers cannot modify requirements with no assigned recruiters.'
+            );
+          }
+          for (var er = 0; er < existingAssignedRecruiters.length; er++) {
+            if (managedIds.indexOf(existingAssignedRecruiters[er]) === -1) {
+              throw trackerError_(
+                'FORBIDDEN',
+                'Managers can only modify requirements scoped to their assigned recruiters.'
+              );
+            }
+          }
+        }
+        if (recruiterIds.length === 0) {
+          throw trackerError_(
+            'VALIDATION_ERROR',
+            'Managers must assign at least one of their managed recruiters to the requirement.'
+          );
+        }
+      }
+
+      for (var ri = 0; ri < recruiterIds.length; ri++) {
+        var recUser = findUserById_(users, recruiterIds[ri]);
+        if (recUser) {
+          if (recUser.companyId !== targetCompanyId || recUser.role !== TRACKER_ROLES.RECRUITER) {
+            throw trackerError_(
+              'FORBIDDEN',
+              'All assigned recruiters must belong to the same organization.'
+            );
+          }
+          if (managedIds && managedIds.indexOf(recUser.userId) === -1) {
+            throw trackerError_(
+              'FORBIDDEN',
+              'Managers can only assign requirements to recruiters assigned to them.'
+            );
+          }
+        } else {
+          throw trackerError_(
+            'FORBIDDEN',
+            'All assigned recruiters must belong to the same organization.'
+          );
         }
       }
     }
@@ -879,6 +2005,7 @@ function handleTrackerUpsertRequirement_(input) {
       sanitizeCell_(cleanSkills),
       sanitizeCell_(cleanJobDescription),
       cleanJdSource,
+      targetCompanyId,
     ];
 
     if (targetRowIndex > 0) {
@@ -903,18 +2030,24 @@ function handleTrackerUpsertRequirement_(input) {
       skills: cleanSkills,
       jobDescription: cleanJobDescription,
       jdSource: cleanJdSource,
+      companyId: targetCompanyId,
     };
+
+    var fullState = readAllTrackerState_();
+    var scopedState = effectiveAuth
+      ? scopeTrackerStateForAuth_(fullState, effectiveAuth, targetCompanyId)
+      : fullState;
 
     return {
       requirement: savedRequirement,
-      state: readAllTrackerState_(),
+      state: scopedState,
     };
   } finally {
     lock.releaseLock();
   }
 }
 
-function handleTrackerDeleteRequirement_(input) {
+function handleTrackerDeleteRequirement_(input, auth) {
   var reqId = '';
   if (typeof input === 'string') {
     reqId = input.trim();
@@ -944,15 +2077,32 @@ function handleTrackerDeleteRequirement_(input) {
 
     var values = sheet.getDataRange().getValues();
     var targetRowIndex = -1;
+    var rowCompanyId = DEFAULT_COMPANY_ID;
     for (var r = 1; r < values.length; r++) {
       if (String(values[r][0] || '').trim() === reqId) {
         targetRowIndex = r + 1;
+        rowCompanyId = String(values[r][15] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
         break;
       }
     }
 
     if (targetRowIndex < 2) {
       throw trackerError_('NOT_FOUND', 'Requirement not found: ' + reqId);
+    }
+
+    var effectiveDelAuth = normalizeCompatAuth_(auth);
+    if (!effectiveDelAuth || !effectiveDelAuth.role) {
+      throw trackerError_('UNAUTHORIZED', 'Authentication required.');
+    }
+    if (
+      effectiveDelAuth.companyId &&
+      effectiveDelAuth.role !== TRACKER_ROLES.SUPER_ADMIN &&
+      rowCompanyId !== effectiveDelAuth.companyId
+    ) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'You cannot delete a requirement belonging to another organization.'
+      );
     }
 
     // Delete only the targeted row in Requirements; preserve Profile_Submissions,
@@ -966,10 +2116,16 @@ function handleTrackerDeleteRequirement_(input) {
       SpreadsheetApp.flush();
     }
 
+    var fullState = readAllTrackerState_();
+    var scopedState =
+      effectiveDelAuth && effectiveDelAuth.role
+        ? scopeTrackerStateForAuth_(fullState, effectiveDelAuth, rowCompanyId)
+        : fullState;
+
     return {
       deleted: true,
       requirementId: reqId,
-      state: readAllTrackerState_(),
+      state: scopedState,
     };
   } finally {
     lock.releaseLock();
@@ -1107,13 +2263,7 @@ function handleTrackerSetDailyTarget_(input, auth) {
     var ss = getTrackerSpreadsheet_();
     var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
     var users = readUsersRows_(usersSheet);
-    var matchedRecruiter = null;
-    for (var uIdx = 0; uIdx < users.length; uIdx++) {
-      if (users[uIdx].userId === recruiterId) {
-        matchedRecruiter = users[uIdx];
-        break;
-      }
-    }
+    var matchedRecruiter = findUserById_(users, recruiterId);
     if (!matchedRecruiter) {
       throw trackerError_('VALIDATION_ERROR', 'Selected recruiter does not exist.');
     }
@@ -1125,6 +2275,28 @@ function handleTrackerSetDailyTarget_(input, auth) {
     }
     if (matchedRecruiter.status !== 'Active') {
       throw trackerError_('VALIDATION_ERROR', 'Selected recruiter account is Inactive.');
+    }
+
+    var targetCompanyId = resolveWriteCompanyId_(
+      auth,
+      input.companyId ? String(input.companyId).trim() : '',
+      matchedRecruiter.companyId
+    );
+    if (matchedRecruiter.companyId !== targetCompanyId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Cannot assign a daily target to a recruiter from another organization.'
+      );
+    }
+    if (
+      auth &&
+      auth.role === TRACKER_ROLES.MANAGER &&
+      matchedRecruiter.managerId !== auth.userId
+    ) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Managers can only set daily targets for recruiters assigned to them.'
+      );
     }
 
     var reqSheet = ensureTrackerSheet_(
@@ -1142,6 +2314,12 @@ function handleTrackerSetDailyTarget_(input, auth) {
     }
     if (!matchedRequirement) {
       throw trackerError_('VALIDATION_ERROR', 'Selected requirement does not exist.');
+    }
+    if (matchedRequirement.companyId !== targetCompanyId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Requirement belongs to a different organization.'
+      );
     }
     if (matchedRequirement.status !== 'Open') {
       throw trackerError_(
@@ -1188,6 +2366,7 @@ function handleTrackerSetDailyTarget_(input, auth) {
       dailyTarget,
       sanitizeCell_(updatedBy),
       now,
+      targetCompanyId,
     ];
 
     if (targetRowIndex > 0) {
@@ -1199,6 +2378,11 @@ function handleTrackerSetDailyTarget_(input, auth) {
       sheet.getRange(sheet.getLastRow(), 2).setNumberFormat('@');
     }
 
+    var fullState = readAllTrackerState_();
+    var scopedState = auth
+      ? scopeTrackerStateForAuth_(fullState, auth, targetCompanyId)
+      : fullState;
+
     return {
       target: {
         targetId: finalTargetId,
@@ -1208,8 +2392,9 @@ function handleTrackerSetDailyTarget_(input, auth) {
         dailyTarget: dailyTarget,
         updatedBy: updatedBy,
         updatedAt: now,
+        companyId: targetCompanyId,
       },
-      state: readAllTrackerState_(),
+      state: scopedState,
     };
   } finally {
     lock.releaseLock();
@@ -1271,13 +2456,7 @@ function handleTrackerSetMonthlyTarget_(input, auth) {
     var ss = getTrackerSpreadsheet_();
     var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
     var users = readUsersRows_(usersSheet);
-    var matchedRecruiter = null;
-    for (var uIdx = 0; uIdx < users.length; uIdx++) {
-      if (users[uIdx].userId === recruiterId) {
-        matchedRecruiter = users[uIdx];
-        break;
-      }
-    }
+    var matchedRecruiter = findUserById_(users, recruiterId);
     if (!matchedRecruiter) {
       throw trackerError_('VALIDATION_ERROR', 'Selected recruiter does not exist.');
     }
@@ -1289,6 +2468,28 @@ function handleTrackerSetMonthlyTarget_(input, auth) {
     }
     if (matchedRecruiter.status !== 'Active') {
       throw trackerError_('VALIDATION_ERROR', 'Selected recruiter account is Inactive.');
+    }
+
+    var targetCompanyId = resolveWriteCompanyId_(
+      auth,
+      input.companyId ? String(input.companyId).trim() : '',
+      matchedRecruiter.companyId
+    );
+    if (matchedRecruiter.companyId !== targetCompanyId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Cannot assign a monthly target to a recruiter from another organization.'
+      );
+    }
+    if (
+      auth &&
+      auth.role === TRACKER_ROLES.MANAGER &&
+      matchedRecruiter.managerId !== auth.userId
+    ) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Managers can only set monthly targets for recruiters assigned to them.'
+      );
     }
 
     var sheet = ensureTrackerSheet_(
@@ -1337,6 +2538,7 @@ function handleTrackerSetMonthlyTarget_(input, auth) {
       finalCreatedAt,
       now,
       sanitizeCell_(updatedBy),
+      targetCompanyId,
     ];
 
     if (targetRowIndex > 0) {
@@ -1344,6 +2546,11 @@ function handleTrackerSetMonthlyTarget_(input, auth) {
     } else {
       sheet.appendRow(rowData);
     }
+
+    var fullState = readAllTrackerState_();
+    var scopedState = auth
+      ? scopeTrackerStateForAuth_(fullState, auth, targetCompanyId)
+      : fullState;
 
     return {
       monthlyTarget: {
@@ -1355,8 +2562,9 @@ function handleTrackerSetMonthlyTarget_(input, auth) {
         createdAt: finalCreatedAt,
         updatedAt: now,
         updatedBy: updatedBy,
+        companyId: targetCompanyId,
       },
-      state: readAllTrackerState_(),
+      state: scopedState,
     };
   } finally {
     lock.releaseLock();
@@ -1376,6 +2584,9 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
   lock.waitLock(15000);
   try {
     var ss = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var users = readUsersRows_(usersSheet);
+
     var sheet = ensureTrackerSheet_(
       ss,
       TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
@@ -1387,6 +2598,7 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
     var existingMonth = 0;
     var existingYear = 0;
     var existingCreatedAt = '';
+    var existingCompanyId = DEFAULT_COMPANY_ID;
 
     for (var r = 1; r < values.length; r++) {
       if (String(values[r][0] || '').trim() === requestedTargetId) {
@@ -1395,12 +2607,39 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
         existingMonth = parseInt(values[r][2], 10);
         existingYear = parseInt(values[r][3], 10);
         existingCreatedAt = normalizeTimestamp_(values[r][5]);
+        existingCompanyId = String(values[r][8] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
         break;
       }
     }
 
     if (targetRowIndex === -1) {
       throw trackerError_('NOT_FOUND', 'Monthly target record not found.');
+    }
+
+    var targetCompanyId = resolveWriteCompanyId_(
+      auth,
+      input.companyId ? String(input.companyId).trim() : '',
+      existingCompanyId
+    );
+    if (existingCompanyId !== targetCompanyId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Cannot update a monthly target belonging to another organization.'
+      );
+    }
+
+    var existingRecruiter = findUserById_(users, existingRecruiterId);
+    if (
+      auth &&
+      auth.role === TRACKER_ROLES.MANAGER &&
+      (!existingRecruiter ||
+        existingRecruiter.companyId !== targetCompanyId ||
+        existingRecruiter.managerId !== auth.userId)
+    ) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Managers can only update monthly targets for recruiters assigned to them.'
+      );
     }
 
     var finalRecruiterId = input.recruiterId
@@ -1414,19 +2653,26 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
       : existingYear;
 
     if (finalRecruiterId !== existingRecruiterId) {
-      var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
-      var users = readUsersRows_(usersSheet);
-      var matchedRecruiter = null;
-      for (var uIdx = 0; uIdx < users.length; uIdx++) {
-        if (users[uIdx].userId === finalRecruiterId) {
-          matchedRecruiter = users[uIdx];
-          break;
-        }
-      }
-      if (!matchedRecruiter || matchedRecruiter.role !== 'Recruiter' || matchedRecruiter.status !== 'Active') {
+      var matchedRecruiter = findUserById_(users, finalRecruiterId);
+      if (
+        !matchedRecruiter ||
+        matchedRecruiter.role !== 'Recruiter' ||
+        matchedRecruiter.status !== 'Active' ||
+        matchedRecruiter.companyId !== targetCompanyId
+      ) {
         throw trackerError_(
-          'VALIDATION_ERROR',
-          'Selected recruiter must be an Active Recruiter account.'
+          'FORBIDDEN',
+          'Selected recruiter must be an Active Recruiter in the same organization.'
+        );
+      }
+      if (
+        auth &&
+        auth.role === TRACKER_ROLES.MANAGER &&
+        matchedRecruiter.managerId !== auth.userId
+      ) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Managers can only update monthly targets for recruiters assigned to them.'
         );
       }
     }
@@ -1458,9 +2704,15 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
       finalCreatedAt,
       now,
       sanitizeCell_(updatedBy),
+      targetCompanyId,
     ];
 
     sheet.getRange(targetRowIndex, 1, 1, rowData.length).setValues([rowData]);
+
+    var fullState = readAllTrackerState_();
+    var scopedState = auth
+      ? scopeTrackerStateForAuth_(fullState, auth, targetCompanyId)
+      : fullState;
 
     return {
       monthlyTarget: {
@@ -1472,8 +2724,9 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
         createdAt: finalCreatedAt,
         updatedAt: now,
         updatedBy: updatedBy,
+        companyId: targetCompanyId,
       },
-      state: readAllTrackerState_(),
+      state: scopedState,
     };
   } finally {
     lock.releaseLock();
@@ -1482,14 +2735,49 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
 
 function handleTrackerGetMonthlyTargets_(filters, auth) {
   var requestedRecruiterId = filters && filters.recruiterId ? String(filters.recruiterId).trim() : '';
-  if (auth && auth.role === 'Recruiter') {
-    if (requestedRecruiterId && requestedRecruiterId !== auth.userId) {
-      throw trackerError_(
-        'FORBIDDEN',
-        'Recruiters can only view their own monthly targets.'
-      );
+  var requestedCompanyId = filters && filters.companyId ? String(filters.companyId).trim() : '';
+  var ss = getTrackerSpreadsheet_();
+  var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+  var users = readUsersRows_(usersSheet);
+
+  var effectiveCompanyId = '';
+  var allowedRecruiterIds = null;
+
+  if (auth) {
+    if (auth.role === TRACKER_ROLES.SUPER_ADMIN) {
+      effectiveCompanyId = requestedCompanyId;
+    } else {
+      if (requestedCompanyId && requestedCompanyId !== auth.companyId) {
+        throw trackerError_('FORBIDDEN', 'Cannot view monthly targets for another organization.');
+      }
+      effectiveCompanyId = auth.companyId;
     }
-    requestedRecruiterId = auth.userId;
+
+    if (auth.role === TRACKER_ROLES.RECRUITER) {
+      if (requestedRecruiterId && requestedRecruiterId !== auth.userId) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Recruiters can only view their own monthly targets.'
+        );
+      }
+      requestedRecruiterId = auth.userId;
+    } else if (auth.role === TRACKER_ROLES.MANAGER) {
+      allowedRecruiterIds = getManagedRecruiterIds_(users, auth.companyId, auth.userId);
+      if (requestedRecruiterId && allowedRecruiterIds.indexOf(requestedRecruiterId) === -1) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Managers can only view monthly targets for recruiters assigned to them.'
+        );
+      }
+    } else if (auth.role === TRACKER_ROLES.ADMIN && requestedRecruiterId) {
+      var targetRec = findUserById_(users, requestedRecruiterId);
+      if (!targetRec || targetRec.companyId !== auth.companyId) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Cannot view monthly targets for a recruiter outside your organization.'
+        );
+      }
+    }
   }
 
   var filterMonth =
@@ -1501,7 +2789,6 @@ function handleTrackerGetMonthlyTargets_(filters, auth) {
       ? parseYearInt_(filters.targetYear)
       : null;
 
-  var ss = getTrackerSpreadsheet_();
   var sheet = ensureTrackerSheet_(
     ss,
     TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
@@ -1510,6 +2797,8 @@ function handleTrackerGetMonthlyTargets_(filters, auth) {
   var rows = readMonthlyTargetsRows_(sheet);
 
   var filtered = rows.filter(function (row) {
+    if (effectiveCompanyId && row.companyId !== effectiveCompanyId) return false;
+    if (allowedRecruiterIds && allowedRecruiterIds.indexOf(row.recruiterId) === -1) return false;
     if (requestedRecruiterId && row.recruiterId !== requestedRecruiterId) return false;
     if (filterMonth !== null && row.targetMonth !== filterMonth) return false;
     if (filterYear !== null && row.targetYear !== filterYear) return false;
@@ -1523,7 +2812,11 @@ function handleTrackerGetMonthlyTargets_(filters, auth) {
 
 function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
   var requestedRecruiterId = input && input.recruiterId ? String(input.recruiterId).trim() : '';
-  if (auth && auth.role === 'Recruiter') {
+  var ss = getTrackerSpreadsheet_();
+  var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+  var users = readUsersRows_(usersSheet);
+
+  if (auth && auth.role === TRACKER_ROLES.RECRUITER) {
     if (requestedRecruiterId && requestedRecruiterId !== auth.userId) {
       throw trackerError_(
         'FORBIDDEN',
@@ -1537,12 +2830,39 @@ function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
     throw trackerError_('VALIDATION_ERROR', 'recruiterId is required.');
   }
 
+  var targetUser = findUserById_(users, requestedRecruiterId);
+  if (!targetUser) {
+    if (auth && auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'You do not have permission to view performance for this recruiter.'
+      );
+    }
+    throw trackerError_('NOT_FOUND', 'Recruiter not found.');
+  }
+  if (auth) {
+    if (auth.role !== TRACKER_ROLES.SUPER_ADMIN && targetUser.companyId !== auth.companyId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'You do not have permission to view performance for this recruiter.'
+      );
+    }
+    if (
+      auth.role === TRACKER_ROLES.MANAGER &&
+      (targetUser.role !== TRACKER_ROLES.RECRUITER || targetUser.managerId !== auth.userId)
+    ) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Managers can only view performance for recruiters assigned to them.'
+      );
+    }
+  }
+
   var targetMonth = parseMonthInt_(input.targetMonth);
   var targetYear = parseYearInt_(input.targetYear);
   var monthPrefix =
     String(targetYear) + '-' + ('00' + String(targetMonth)).slice(-2);
 
-  var ss = getTrackerSpreadsheet_();
   var mtSheet = ensureTrackerSheet_(
     ss,
     TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
@@ -1560,6 +2880,7 @@ function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
     var row = monthlyTargets[i];
     if (
       row.recruiterId === requestedRecruiterId &&
+      row.companyId === targetUser.companyId &&
       row.targetMonth === targetMonth &&
       row.targetYear === targetYear
     ) {
@@ -1575,6 +2896,7 @@ function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
     var sub = dedupedSubmissions[s];
     if (
       sub.recruiterId === requestedRecruiterId &&
+      sub.companyId === targetUser.companyId &&
       sub.submissionDate.indexOf(monthPrefix) === 0
     ) {
       actualSubmitted += Math.max(0, sub.profilesSubmitted);
@@ -1591,6 +2913,7 @@ function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
 
   return {
     recruiterId: requestedRecruiterId,
+    companyId: targetUser.companyId,
     targetMonth: targetMonth,
     targetYear: targetYear,
     targetId: hasTarget ? matchedTarget.targetId : null,
@@ -1609,6 +2932,12 @@ function handleTrackerUpsertSubmission_(input, auth) {
     throw trackerError_(
       'VALIDATION_ERROR',
       'submissionDate and requirementId are required.'
+    );
+  }
+  if (auth && auth.role === TRACKER_ROLES.MANAGER) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'Managers have view-only access to recruiter submissions.'
     );
   }
 
@@ -1634,23 +2963,62 @@ function handleTrackerUpsertSubmission_(input, auth) {
   lock.waitLock(15000);
   try {
     var ss = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var users = readUsersRows_(usersSheet);
+    var matchedRecruiter = findUserById_(users, recruiterId);
+    if (!matchedRecruiter) {
+      throw trackerError_('VALIDATION_ERROR', 'Selected recruiter does not exist.');
+    }
+    if (matchedRecruiter.role !== TRACKER_ROLES.RECRUITER) {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'Submissions can only be recorded for Recruiter accounts.'
+      );
+    }
+    if (matchedRecruiter.status !== 'Active') {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'Selected recruiter account is Inactive.'
+      );
+    }
+
+    var targetCompanyId = resolveWriteCompanyId_(
+      auth,
+      input.companyId ? String(input.companyId).trim() : '',
+      matchedRecruiter.companyId
+    );
+    if (matchedRecruiter.companyId !== targetCompanyId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Recruiter does not belong to the target organization.'
+      );
+    }
+
     var reqSheet = ensureTrackerSheet_(
       ss,
       TRACKER_SHEET_NAMES.REQUIREMENTS,
       TRACKER_HEADERS.REQUIREMENTS
     );
+    var requirements = readRequirementsRows_(reqSheet);
+    var targetReq = null;
+    for (var i = 0; i < requirements.length; i++) {
+      if (requirements[i].requirementId === requirementId) {
+        targetReq = requirements[i];
+        break;
+      }
+    }
+    if (!targetReq) {
+      throw trackerError_('VALIDATION_ERROR', 'Selected requirement does not exist.');
+    }
+    if (targetReq.companyId !== targetCompanyId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Requirement belongs to a different organization.'
+      );
+    }
 
     if (auth && auth.role === 'Recruiter') {
-      var requirements = readRequirementsRows_(reqSheet);
-      var targetReq = null;
-      for (var i = 0; i < requirements.length; i++) {
-        if (requirements[i].requirementId === requirementId) {
-          targetReq = requirements[i];
-          break;
-        }
-      }
-
-      if (!targetReq || targetReq.assignedRecruiterIds.indexOf(auth.userId) === -1) {
+      if (targetReq.assignedRecruiterIds.indexOf(auth.userId) === -1) {
         throw trackerError_(
           'FORBIDDEN',
           'You can only submit profiles for requirements assigned to you.'
@@ -1692,10 +3060,8 @@ function handleTrackerUpsertSubmission_(input, auth) {
       }
     }
 
-    var finalSubmissionId =
-      existingSubmissionId ||
-      (input.submissionId ? String(input.submissionId).trim() : '') ||
-      generateTrackerId_('SUB');
+    // Always generate submissionId server-side on insert to prevent cross-company ID collisions.
+    var finalSubmissionId = existingSubmissionId || generateTrackerId_('SUB');
 
     var rowData = [
       finalSubmissionId,
@@ -1705,6 +3071,7 @@ function handleTrackerUpsertSubmission_(input, auth) {
       profilesSubmitted,
       sanitizeCell_(notes),
       now,
+      targetCompanyId,
     ];
 
     if (targetRowIndex > 0) {
@@ -1715,10 +3082,10 @@ function handleTrackerUpsertSubmission_(input, auth) {
       sheet.getRange(sheet.getLastRow(), 2).setNumberFormat('@');
     }
 
-    var nextState = readAllTrackerState_();
-    if (auth && auth.role === 'Recruiter') {
-      nextState = scopeStateForRecruiter_(nextState, auth.userId);
-    }
+    var fullState = readAllTrackerState_();
+    var nextState = auth
+      ? scopeTrackerStateForAuth_(fullState, auth, targetCompanyId)
+      : fullState;
 
     return {
       submission: {
@@ -1729,8 +3096,238 @@ function handleTrackerUpsertSubmission_(input, auth) {
         profilesSubmitted: profilesSubmitted,
         notes: notes,
         updatedAt: now,
+        companyId: targetCompanyId,
       },
       state: nextState,
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                     Company & Platform Settings Handlers                   */
+/* -------------------------------------------------------------------------- */
+
+function handleTrackerCompanyList_(auth) {
+  var ss = getTrackerSpreadsheet_();
+  var compSheet = ensureTrackerSheet_(
+    ss,
+    TRACKER_SHEET_NAMES.COMPANIES,
+    TRACKER_HEADERS.COMPANIES
+  );
+  ensureDefaultCompanySeed_(ss);
+  var companies = readCompaniesRows_(compSheet);
+
+  if (auth && auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
+    companies = companies.filter(function (c) {
+      return c.companyId === auth.companyId;
+    });
+  }
+
+  return {
+    companies: companies,
+  };
+}
+
+function handleTrackerCompanyUpsert_(input, auth) {
+  if (!auth || auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
+    throw trackerError_('FORBIDDEN', 'Only Super Admin can manage client companies.');
+  }
+  if (!input || !input.companyName || !String(input.companyName).trim()) {
+    throw trackerError_('VALIDATION_ERROR', 'companyName is required.');
+  }
+
+  var cleanName = String(input.companyName).trim();
+  var requestedId = input.companyId ? String(input.companyId).trim() : '';
+  if (requestedId) {
+    if (requestedId === PLATFORM_COMPANY_ID) {
+      throw trackerError_('VALIDATION_ERROR', 'PLATFORM is reserved and cannot be used as a client company.');
+    }
+    if (!/^[A-Z0-9][A-Z0-9_-]{1,39}$/.test(requestedId)) {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'companyId must be 2–40 characters using uppercase letters, numbers, hyphens, or underscores.'
+      );
+    }
+  }
+
+  var status = String(input.status || 'Active').trim();
+  if (status !== 'Active' && status !== 'Inactive') {
+    throw trackerError_('VALIDATION_ERROR', 'Company status must be Active or Inactive.');
+  }
+  if (requestedId === DEFAULT_COMPANY_ID && status !== 'Active') {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'COMP-DEFAULT cannot be set to Inactive while legacy modules rely on it.'
+    );
+  }
+
+  var primaryAdminEmail = input.primaryAdminEmail ? normalizeEmail_(input.primaryAdminEmail) : '';
+  if (primaryAdminEmail && !isValidEmail_(primaryAdminEmail)) {
+    throw trackerError_('VALIDATION_ERROR', 'primaryAdminEmail must be a valid email address.');
+  }
+
+  var domain = input.domain ? String(input.domain).trim() : '';
+  var notes = input.notes ? String(input.notes).trim() : '';
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    var sheet = ensureTrackerSheet_(
+      ss,
+      TRACKER_SHEET_NAMES.COMPANIES,
+      TRACKER_HEADERS.COMPANIES
+    );
+    ensureDefaultCompanySeed_(ss);
+
+    var values = sheet.getDataRange().getValues();
+    var targetRowIndex = -1;
+    var existingCreatedAt = new Date().toISOString();
+    var existingCreatedBy = auth.userId;
+    var existingDomain = '';
+    var existingNotes = '';
+    var existingAdminEmail = '';
+
+    for (var r = 1; r < values.length; r++) {
+      var rowId = String(values[r][0] || '').trim();
+      var rowName = unescapeCell_(values[r][1]).toLowerCase();
+      if (requestedId && rowId === requestedId) {
+        targetRowIndex = r + 1;
+        existingCreatedAt = normalizeTimestamp_(values[r][6]) || existingCreatedAt;
+        existingCreatedBy = unescapeCell_(values[r][8]) || auth.userId;
+        existingAdminEmail = unescapeCell_(values[r][3]);
+        existingDomain = unescapeCell_(values[r][4]);
+        existingNotes = unescapeCell_(values[r][5]);
+      } else if (rowId && rowName === cleanName.toLowerCase()) {
+        throw trackerError_(
+          'DUPLICATE_COMPANY',
+          'A company with this name already exists.'
+        );
+      }
+    }
+
+    var finalCompanyId = requestedId || generateTrackerId_('COMP');
+    var now = new Date().toISOString();
+    var finalPrimaryEmail =
+      input.primaryAdminEmail !== undefined ? primaryAdminEmail : existingAdminEmail;
+    var finalDomain = input.domain !== undefined ? domain : existingDomain;
+    var finalNotes = input.notes !== undefined ? notes : existingNotes;
+
+    var rowData = [
+      finalCompanyId,
+      sanitizeCell_(cleanName),
+      status,
+      sanitizeCell_(finalPrimaryEmail),
+      sanitizeCell_(finalDomain),
+      sanitizeCell_(finalNotes),
+      existingCreatedAt,
+      now,
+      sanitizeCell_(existingCreatedBy),
+    ];
+
+    if (targetRowIndex > 0) {
+      sheet.getRange(targetRowIndex, 1, 1, rowData.length).setValues([rowData]);
+    } else {
+      sheet.appendRow(rowData);
+    }
+
+    var companies = readCompaniesRows_(sheet);
+    var savedCompany = null;
+    for (var i = 0; i < companies.length; i++) {
+      if (companies[i].companyId === finalCompanyId) {
+        savedCompany = companies[i];
+        break;
+      }
+    }
+
+    return {
+      company: savedCompany,
+      companies: companies,
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleTrackerSettingsGet_(auth) {
+  if (!auth || auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
+    throw trackerError_('FORBIDDEN', 'Only Super Admin can view platform settings.');
+  }
+  var ss = getTrackerSpreadsheet_();
+  var sheet = ensureTrackerSheet_(
+    ss,
+    TRACKER_SHEET_NAMES.PLATFORM_SETTINGS,
+    TRACKER_HEADERS.PLATFORM_SETTINGS
+  );
+  return {
+    settings: readPlatformSettingsRows_(sheet),
+  };
+}
+
+function handleTrackerSettingsUpsert_(input, auth) {
+  if (!auth || auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
+    throw trackerError_('FORBIDDEN', 'Only Super Admin can modify platform settings.');
+  }
+  var items = Array.isArray(input) ? input : [input];
+  if (items.length === 0 || !items[0] || !items[0].settingKey) {
+    throw trackerError_('VALIDATION_ERROR', 'settingKey and settingValue are required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    var sheet = ensureTrackerSheet_(
+      ss,
+      TRACKER_SHEET_NAMES.PLATFORM_SETTINGS,
+      TRACKER_HEADERS.PLATFORM_SETTINGS
+    );
+    var now = new Date().toISOString();
+
+    for (var k = 0; k < items.length; k++) {
+      var item = items[k] || {};
+      var key = String(item.settingKey || '').trim();
+      if (!key) {
+        throw trackerError_('VALIDATION_ERROR', 'settingKey cannot be empty.');
+      }
+      if (/(SECRET|PASSWORD|PRIVATE_KEY|API_KEY|TOKEN)/i.test(key)) {
+        throw trackerError_(
+          'VALIDATION_ERROR',
+          'Secrets and API keys must be stored in Script Properties, not Platform_Settings.'
+        );
+      }
+      var val = item.settingValue == null ? '' : String(item.settingValue).trim();
+      var desc = item.description == null ? '' : String(item.description).trim();
+
+      var values = sheet.getDataRange().getValues();
+      var targetRowIndex = -1;
+      var existingDesc = '';
+      for (var r = 1; r < values.length; r++) {
+        if (String(values[r][0] || '').trim() === key) {
+          targetRowIndex = r + 1;
+          existingDesc = unescapeCell_(values[r][2]);
+          break;
+        }
+      }
+
+      var rowData = [
+        sanitizeCell_(key),
+        sanitizeCell_(val),
+        sanitizeCell_(item.description !== undefined ? desc : existingDesc),
+        now,
+        sanitizeCell_(auth.email || auth.userId),
+      ];
+      if (targetRowIndex > 0) {
+        sheet.getRange(targetRowIndex, 1, 1, rowData.length).setValues([rowData]);
+      } else {
+        sheet.appendRow(rowData);
+      }
+    }
+
+    return {
+      settings: readPlatformSettingsRows_(sheet),
     };
   } finally {
     lock.releaseLock();
@@ -1743,6 +3340,13 @@ function handleTrackerUpsertSubmission_(input, auth) {
 
 function readAllTrackerState_() {
   var ss = getTrackerSpreadsheet_();
+  var compSheet = ensureTrackerSheet_(
+    ss,
+    TRACKER_SHEET_NAMES.COMPANIES,
+    TRACKER_HEADERS.COMPANIES
+  );
+  ensureDefaultCompanySeed_(ss);
+
   var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
   ensureDefaultAdminSeed_(ss);
 
@@ -1764,6 +3368,7 @@ function readAllTrackerState_() {
   );
 
   return {
+    companies: readCompaniesRows_(compSheet),
     users: readUsersRows_(usersSheet),
     requirements: readRequirementsRows_(reqSheet),
     targets: readTargetsRows_(tgtSheet),
@@ -1772,9 +3377,204 @@ function readAllTrackerState_() {
   };
 }
 
-function scopeStateForRecruiter_(fullState, recruiterId) {
+function resolveWriteCompanyId_(auth, requestedCompanyId, fallbackCompanyId) {
+  if (!auth || !auth.role) {
+    throw trackerError_('UNAUTHORIZED', 'Authentication required.');
+  }
+  if (auth.role === TRACKER_ROLES.SUPER_ADMIN) {
+    var chosen = requestedCompanyId || fallbackCompanyId || '';
+    if (!chosen || chosen === PLATFORM_COMPANY_ID) {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'A valid client companyId is required for this operation.'
+      );
+    }
+    return chosen;
+  }
+  var callerComp = String(auth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  if (requestedCompanyId && requestedCompanyId !== callerComp) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'You cannot access or modify records belonging to another organization.'
+    );
+  }
+  return callerComp;
+}
+
+function findUserById_(users, userId) {
+  var cleanId = String(userId || '').trim();
+  if (!cleanId) return null;
+  for (var i = 0; i < users.length; i++) {
+    if (users[i].userId === cleanId) {
+      return users[i];
+    }
+  }
+  return null;
+}
+
+function getManagedRecruiterIds_(users, companyId, managerId) {
+  var out = [];
+  for (var i = 0; i < users.length; i++) {
+    if (
+      users[i].companyId === companyId &&
+      users[i].role === TRACKER_ROLES.RECRUITER &&
+      users[i].managerId === managerId
+    ) {
+      out.push(users[i].userId);
+    }
+  }
+  return out;
+}
+
+function normalizeCompatAuth_(auth) {
+  if (!auth) return null;
+  if (!auth.role && auth.user) {
+    return {
+      userId: auth.user.userId,
+      name: auth.user.name,
+      email: auth.user.email,
+      role: auth.user.role,
+      companyId: auth.user.companyId || DEFAULT_COMPANY_ID,
+      managerId: auth.user.managerId || '',
+    };
+  }
+  return auth;
+}
+
+function scopeTrackerStateForAuth_(fullState, auth, requestedCompanyId) {
+  var allCompanies = fullState.companies || [];
+  var effectiveAuth = normalizeCompatAuth_(auth);
+  if (!effectiveAuth) {
+    return fullState;
+  }
+
+  if (effectiveAuth.role === TRACKER_ROLES.SUPER_ADMIN) {
+    var filterCompId = requestedCompanyId ? String(requestedCompanyId).trim() : '';
+    if (!filterCompId || filterCompId === 'ALL' || filterCompId === PLATFORM_COMPANY_ID) {
+      return {
+        companies: allCompanies,
+        activeCompanyId: filterCompId === 'ALL' ? 'ALL' : filterCompId || null,
+        users: fullState.users,
+        requirements: fullState.requirements,
+        targets: fullState.targets,
+        monthlyTargets: fullState.monthlyTargets || [],
+        submissions: fullState.submissions,
+      };
+    }
+    return {
+      companies: allCompanies,
+      activeCompanyId: filterCompId,
+      users: fullState.users.filter(function (u) {
+        return u.companyId === filterCompId;
+      }),
+      requirements: fullState.requirements.filter(function (r) {
+        return r.companyId === filterCompId;
+      }),
+      targets: fullState.targets.filter(function (t) {
+        return t.companyId === filterCompId;
+      }),
+      monthlyTargets: (fullState.monthlyTargets || []).filter(function (mt) {
+        return mt.companyId === filterCompId;
+      }),
+      submissions: fullState.submissions.filter(function (s) {
+        return s.companyId === filterCompId;
+      }),
+    };
+  }
+
+  var companyId = String(effectiveAuth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  if (requestedCompanyId && requestedCompanyId !== companyId) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'You do not have permission to access another organization.'
+    );
+  }
+  var ownCompanies = allCompanies.filter(function (c) {
+    return c.companyId === companyId;
+  });
+
+  if (effectiveAuth.role === TRACKER_ROLES.ADMIN) {
+    return {
+      companies: ownCompanies,
+      activeCompanyId: companyId,
+      users: fullState.users.filter(function (u) {
+        return u.companyId === companyId;
+      }),
+      requirements: fullState.requirements.filter(function (r) {
+        return r.companyId === companyId;
+      }),
+      targets: fullState.targets.filter(function (t) {
+        return t.companyId === companyId;
+      }),
+      monthlyTargets: (fullState.monthlyTargets || []).filter(function (mt) {
+        return mt.companyId === companyId;
+      }),
+      submissions: fullState.submissions.filter(function (s) {
+        return s.companyId === companyId;
+      }),
+    };
+  }
+
+  if (effectiveAuth.role === TRACKER_ROLES.MANAGER) {
+    var managedIds = getManagedRecruiterIds_(fullState.users, companyId, effectiveAuth.userId);
+    var managedSet = {};
+    for (var m = 0; m < managedIds.length; m++) {
+      managedSet[managedIds[m]] = true;
+    }
+
+    var mgrReqIds = {};
+    var mgrReqs = fullState.requirements.filter(function (req) {
+      if (req.companyId !== companyId) return false;
+      for (var i = 0; i < req.assignedRecruiterIds.length; i++) {
+        if (managedSet[req.assignedRecruiterIds[i]]) {
+          mgrReqIds[req.requirementId] = true;
+          return true;
+        }
+      }
+      return false;
+    });
+
+    return {
+      companies: ownCompanies,
+      activeCompanyId: companyId,
+      users: fullState.users.filter(function (u) {
+        return (
+          u.companyId === companyId &&
+          (u.userId === effectiveAuth.userId || managedSet[u.userId])
+        );
+      }),
+      requirements: mgrReqs,
+      targets: fullState.targets.filter(function (t) {
+        return (
+          t.companyId === companyId &&
+          managedSet[t.recruiterId] &&
+          mgrReqIds[t.requirementId]
+        );
+      }),
+      monthlyTargets: (fullState.monthlyTargets || []).filter(function (mt) {
+        return mt.companyId === companyId && managedSet[mt.recruiterId];
+      }),
+      submissions: fullState.submissions.filter(function (s) {
+        return (
+          s.companyId === companyId &&
+          managedSet[s.recruiterId] &&
+          mgrReqIds[s.requirementId]
+        );
+      }),
+    };
+  }
+
+  var scopedRec = scopeStateForRecruiter_(fullState, effectiveAuth.userId, companyId);
+  scopedRec.companies = ownCompanies;
+  scopedRec.activeCompanyId = companyId;
+  return scopedRec;
+}
+
+function scopeStateForRecruiter_(fullState, recruiterId, companyId) {
+  var filterComp = companyId || DEFAULT_COMPANY_ID;
   var assignedReqIds = {};
   var scopedRequirements = fullState.requirements.filter(function (req) {
+    if ((req.companyId || DEFAULT_COMPANY_ID) !== filterComp) return false;
     var assigned = req.assignedRecruiterIds.indexOf(recruiterId) !== -1;
     if (assigned) {
       assignedReqIds[req.requirementId] = true;
@@ -1784,40 +3584,99 @@ function scopeStateForRecruiter_(fullState, recruiterId) {
 
   return {
     users: fullState.users.filter(function (u) {
-      return u.userId === recruiterId;
+      return u.userId === recruiterId && (u.companyId || DEFAULT_COMPANY_ID) === filterComp;
     }),
     requirements: scopedRequirements,
     targets: fullState.targets.filter(function (t) {
-      return t.recruiterId === recruiterId && assignedReqIds[t.requirementId];
+      return (
+        (t.companyId || DEFAULT_COMPANY_ID) === filterComp &&
+        t.recruiterId === recruiterId &&
+        assignedReqIds[t.requirementId]
+      );
     }),
     monthlyTargets: (fullState.monthlyTargets || []).filter(function (t) {
-      return t.recruiterId === recruiterId;
+      return (t.companyId || DEFAULT_COMPANY_ID) === filterComp && t.recruiterId === recruiterId;
     }),
     submissions: fullState.submissions.filter(function (s) {
-      return s.recruiterId === recruiterId && assignedReqIds[s.requirementId];
+      return (
+        (s.companyId || DEFAULT_COMPANY_ID) === filterComp &&
+        s.recruiterId === recruiterId &&
+        assignedReqIds[s.requirementId]
+      );
     }),
   };
 }
 
+function readCompaniesRows_(sheet) {
+  if (!sheet) return [];
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var companyId = String(values[r][0] || '').trim();
+    if (!companyId) continue;
+    out.push({
+      companyId: companyId,
+      companyName: unescapeCell_(values[r][1]),
+      status: String(values[r][2] || 'Active').trim(),
+      primaryAdminEmail: unescapeCell_(values[r][3]).toLowerCase(),
+      domain: unescapeCell_(values[r][4]),
+      notes: unescapeCell_(values[r][5]),
+      createdAt: normalizeTimestamp_(values[r][6]),
+      updatedAt: normalizeTimestamp_(values[r][7]),
+      createdBy: unescapeCell_(values[r][8]),
+    });
+  }
+  return out;
+}
+
+function readPlatformSettingsRows_(sheet) {
+  if (!sheet) return [];
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var settingKey = unescapeCell_(values[r][0]);
+    if (!settingKey) continue;
+    out.push({
+      settingKey: settingKey,
+      settingValue: unescapeCell_(values[r][1]),
+      description: unescapeCell_(values[r][2]),
+      updatedAt: normalizeTimestamp_(values[r][3]),
+      updatedBy: unescapeCell_(values[r][4]),
+    });
+  }
+  return out;
+}
+
 function readUsersRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
     var userId = String(values[r][0] || '').trim();
     if (!userId) continue;
+    var role = String(values[r][3] || 'Recruiter').trim();
+    var rawCompanyId = String(values[r][6] || '').trim();
+    var companyId =
+      rawCompanyId || (role === TRACKER_ROLES.SUPER_ADMIN ? '' : DEFAULT_COMPANY_ID);
     out.push({
       userId: userId,
       name: unescapeCell_(values[r][1]),
       email: unescapeCell_(values[r][2]).toLowerCase(),
-      role: String(values[r][3] || 'Recruiter').trim(),
+      role: role,
+      displayRole: getDisplayRoleLabel_(role),
       status: String(values[r][4] || 'Active').trim(),
       createdAt: normalizeTimestamp_(values[r][5]),
+      companyId: companyId,
+      managerId: String(values[r][7] || '').trim(),
+      updatedAt: normalizeTimestamp_(values[r][8]),
+      createdBy: unescapeCell_(values[r][9]),
     });
   }
   return out;
 }
 
 function readRequirementsRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -1849,12 +3708,14 @@ function readRequirementsRows_(sheet) {
       skills: unescapeCell_(values[r][12]),
       jobDescription: unescapeCell_(values[r][13]),
       jdSource: normalizeJdSource_(values[r][14]),
+      companyId: String(values[r][15] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID,
     });
   }
   return out;
 }
 
 function readTargetsRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -1868,12 +3729,14 @@ function readTargetsRows_(sheet) {
       dailyTarget: Math.max(0, parseInt(values[r][4], 10) || 0),
       updatedBy: unescapeCell_(values[r][5]),
       updatedAt: normalizeTimestamp_(values[r][6]),
+      companyId: String(values[r][7] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID,
     });
   }
   return out;
 }
 
 function readMonthlyTargetsRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -1894,6 +3757,7 @@ function readMonthlyTargetsRows_(sheet) {
       createdAt: normalizeTimestamp_(values[r][5]),
       updatedAt: normalizeTimestamp_(values[r][6]),
       updatedBy: unescapeCell_(values[r][7]),
+      companyId: String(values[r][8] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -1918,6 +3782,7 @@ function dedupeSubmissionsServer_(submissions) {
 }
 
 function readSubmissionsRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -1931,6 +3796,7 @@ function readSubmissionsRows_(sheet) {
       profilesSubmitted: Math.max(0, parseInt(values[r][4], 10) || 0),
       notes: unescapeCell_(values[r][5]),
       updatedAt: normalizeTimestamp_(values[r][6]),
+      companyId: String(values[r][7] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -1987,11 +3853,15 @@ function generateSecureOtp6_(secret) {
 function mintSessionToken_(user, secret) {
   var nowMs = Date.now();
   var expiresAt = nowMs + TRACKER_AUTH_CONFIG.SESSION_TTL_MS;
+  var cid =
+    user.companyId ||
+    (user.role === TRACKER_ROLES.SUPER_ADMIN ? PLATFORM_COMPANY_ID : DEFAULT_COMPANY_ID);
   var payload = {
     jti: Utilities.getUuid(),
     uid: user.userId,
     email: user.email,
     role: user.role,
+    cid: cid,
     iat: nowMs,
     exp: expiresAt,
   };
@@ -2092,6 +3962,32 @@ function ensureTrackerSheet_(ss, name, headers) {
   return sheet;
 }
 
+function ensureDefaultCompanySeed_(ss) {
+  var sheet = ensureTrackerSheet_(
+    ss,
+    TRACKER_SHEET_NAMES.COMPANIES,
+    TRACKER_HEADERS.COMPANIES
+  );
+  if (sheet.getLastRow() <= 1) {
+    var now = new Date().toISOString();
+    var configuredCompanyName = PropertiesService.getScriptProperties().getProperty(
+      'DEFAULT_COMPANY_NAME'
+    );
+    var defaultName = String(configuredCompanyName || DEFAULT_COMPANY_NAME).trim() || DEFAULT_COMPANY_NAME;
+    sheet.appendRow([
+      DEFAULT_COMPANY_ID,
+      sanitizeCell_(defaultName),
+      'Active',
+      '',
+      '',
+      'Auto-created default organization preserving existing single-tenant records.',
+      now,
+      now,
+      'SYSTEM_SEED',
+    ]);
+  }
+}
+
 function ensureDefaultAdminSeed_(ss) {
   var sheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
   if (sheet.getLastRow() <= 1) {
@@ -2106,6 +4002,7 @@ function ensureDefaultAdminSeed_(ss) {
     if (!isValidEmail_(adminEmail)) {
       adminEmail = 'admin@credenceta360.local';
     }
+    var now = new Date().toISOString();
 
     sheet.appendRow([
       'USR-ADMIN-01',
@@ -2113,9 +4010,588 @@ function ensureDefaultAdminSeed_(ss) {
       sanitizeCell_(adminEmail),
       'Admin',
       'Active',
-      new Date().toISOString(),
+      now,
+      DEFAULT_COMPANY_ID,
+      '',
+      now,
+      'SYSTEM_SEED',
     ]);
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                Backup, Read-Only Dry-Run & Phase 1 Migration               */
+/* -------------------------------------------------------------------------- */
+
+function createPreMigrationSheetBackup_(options) {
+  var ss = getTrackerSpreadsheet_();
+  var fileId = ss.getId();
+  var sourceFile = DriveApp.getFileById(fileId);
+  var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'UTC', 'yyyyMMdd_HHmmss');
+  var backupName = sourceFile.getName() + ' — Phase1_Backup_' + stamp;
+  var backupFile = sourceFile.makeCopy(backupName);
+  var result = {
+    sourceSpreadsheetId: fileId,
+    backupFileId: backupFile.getId(),
+    backupFileName: backupFile.getName(),
+    backupUrl: backupFile.getUrl(),
+    createdAt: new Date().toISOString(),
+  };
+  if (options && options.recordInProperties === true) {
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty('LAST_PHASE1_BACKUP_FILE_ID', result.backupFileId);
+    props.setProperty('LAST_PHASE1_BACKUP_AT', result.createdAt);
+  }
+  return result;
+}
+
+function normalizeHeaderToken_(val) {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+}
+
+function inspectSheetHeaderCompatibility_(sheet, expectedHeaders) {
+  var lastCol = sheet.getLastColumn();
+  if (lastCol === 0 || sheet.getLastRow() === 0) {
+    return {
+      mismatches: [],
+      columnsToAppend: expectedHeaders.slice(),
+      headerIndexMap: {},
+    };
+  }
+  var headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0] || [];
+  var mismatches = [];
+  var headerIndexMap = {};
+  var checkLen = Math.min(headerRow.length, expectedHeaders.length);
+  for (var c = 0; c < checkLen; c++) {
+    var actual = String(headerRow[c] || '').trim();
+    var expected = expectedHeaders[c];
+    if (actual) {
+      headerIndexMap[actual] = c;
+    }
+    if (normalizeHeaderToken_(actual) !== normalizeHeaderToken_(expected)) {
+      mismatches.push({
+        columnNumber: c + 1,
+        expected: expected,
+        actual: actual || '(blank)',
+      });
+    }
+  }
+  for (var extra = checkLen; extra < headerRow.length; extra++) {
+    var extraVal = String(headerRow[extra] || '').trim();
+    if (extraVal) {
+      headerIndexMap[extraVal] = extra;
+    }
+  }
+  var columnsToAppend =
+    lastCol < expectedHeaders.length ? expectedHeaders.slice(lastCol) : [];
+  return {
+    mismatches: mismatches,
+    columnsToAppend: columnsToAppend,
+    headerIndexMap: headerIndexMap,
+  };
+}
+
+/**
+ * 100% read-only Phase 1 migration dry-run. Does NOT insert sheets, modify headers,
+ * write cells, or change Script Properties.
+ */
+function dryRunPhase1Migration_() {
+  var ss = getTrackerSpreadsheet_();
+  var props = PropertiesService.getScriptProperties();
+
+  var phase1Specs = [
+    { key: 'COMPANIES', name: TRACKER_SHEET_NAMES.COMPANIES, headers: TRACKER_HEADERS.COMPANIES, companyColIdx: 0 },
+    { key: 'PLATFORM_SETTINGS', name: TRACKER_SHEET_NAMES.PLATFORM_SETTINGS, headers: TRACKER_HEADERS.PLATFORM_SETTINGS, companyColIdx: -1 },
+    { key: 'USERS', name: TRACKER_SHEET_NAMES.USERS, headers: TRACKER_HEADERS.USERS, companyColIdx: 6 },
+    { key: 'REQUIREMENTS', name: TRACKER_SHEET_NAMES.REQUIREMENTS, headers: TRACKER_HEADERS.REQUIREMENTS, companyColIdx: 15 },
+    { key: 'TARGETS', name: TRACKER_SHEET_NAMES.TARGETS, headers: TRACKER_HEADERS.TARGETS, companyColIdx: 7 },
+    { key: 'MONTHLY_TARGETS', name: TRACKER_SHEET_NAMES.MONTHLY_TARGETS, headers: TRACKER_HEADERS.MONTHLY_TARGETS, companyColIdx: 8 },
+    { key: 'SUBMISSIONS', name: TRACKER_SHEET_NAMES.SUBMISSIONS, headers: TRACKER_HEADERS.SUBMISSIONS, companyColIdx: 7 },
+  ];
+
+  var report = {
+    mode: 'DRY_RUN_READ_ONLY',
+    generatedAt: new Date().toISOString(),
+    readyToMigrate: true,
+    missingSheetsToCreate: [],
+    columnsToAppend: {},
+    headerMismatches: {},
+    duplicateUserEmails: [],
+    rowsToBackfillToDefaultCompany: {},
+    preservedUnmodifiedTabs: {},
+    superAdminTargetEmail: getConfiguredSuperAdminEmail_(),
+    superAdminExistingRow: null,
+    bootstrapState: readSuperAdminBootstrapState_(),
+    backupRecorded: Boolean(props.getProperty('LAST_PHASE1_BACKUP_FILE_ID')),
+    scriptPropertiesStatus: {
+      AUTH_HMAC_SECRET: Boolean(props.getProperty('AUTH_HMAC_SECRET')),
+      TRACKER_SHEET_ID: Boolean(props.getProperty('TRACKER_SHEET_ID')),
+      SUPER_ADMIN_EMAIL: Boolean(props.getProperty('SUPER_ADMIN_EMAIL')),
+      GEMINI_API_KEY: Boolean(props.getProperty('GEMINI_API_KEY')),
+      RESUME_FOLDER_ID: Boolean(props.getProperty('RESUME_FOLDER_ID') || props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID')),
+    },
+    warnings: [],
+  };
+
+  for (var i = 0; i < phase1Specs.length; i++) {
+    var spec = phase1Specs[i];
+    var sheet = ss.getSheetByName(spec.name);
+    if (!sheet) {
+      report.missingSheetsToCreate.push(spec.name);
+      report.columnsToAppend[spec.name] = spec.headers.slice();
+      report.rowsToBackfillToDefaultCompany[spec.name] = 0;
+      continue;
+    }
+
+    var compat = inspectSheetHeaderCompatibility_(sheet, spec.headers);
+    report.columnsToAppend[spec.name] = compat.columnsToAppend;
+    if (compat.mismatches.length > 0) {
+      report.headerMismatches[spec.name] = compat.mismatches;
+      report.readyToMigrate = false;
+      report.warnings.push(
+        'Header order mismatch detected on ' +
+          spec.name +
+          '. Resolve before running migratePhase1MultiTenant_().'
+      );
+    }
+
+    var vals = sheet.getDataRange().getValues();
+    var backfillCount = 0;
+    var seenEmails = {};
+    for (var r = 1; r < vals.length; r++) {
+      var idCell = String(vals[r][0] || '').trim();
+      if (!idCell) continue;
+      if (spec.name === TRACKER_SHEET_NAMES.USERS) {
+        var rowEmail = unescapeCell_(vals[r][2]).toLowerCase();
+        var rowRole = String(vals[r][3] || '').trim();
+        var rowStatus = String(vals[r][4] || '').trim();
+        if (rowEmail) {
+          if (seenEmails[rowEmail]) {
+            report.duplicateUserEmails.push(rowEmail);
+            report.readyToMigrate = false;
+          } else {
+            seenEmails[rowEmail] = true;
+          }
+        }
+        if (rowEmail === report.superAdminTargetEmail) {
+          report.superAdminExistingRow = {
+            userId: idCell,
+            email: rowEmail,
+            currentRole: rowRole,
+            currentStatus: rowStatus,
+          };
+        }
+        if (rowRole !== TRACKER_ROLES.SUPER_ADMIN && spec.companyColIdx >= 0 && !String(vals[r][spec.companyColIdx] || '').trim()) {
+          backfillCount += 1;
+        }
+      } else if (spec.companyColIdx >= 0 && !String(vals[r][spec.companyColIdx] || '').trim()) {
+        backfillCount += 1;
+      }
+    }
+    report.rowsToBackfillToDefaultCompany[spec.name] = backfillCount;
+  }
+
+  if (report.duplicateUserEmails.length > 0) {
+    report.warnings.push(
+      'Duplicate email address(es) detected in Tracker_Users: ' +
+        report.duplicateUserEmails.join(', ') +
+        '. Deduplicate before migrating.'
+    );
+  }
+
+  // Count active COMP-DEFAULT admins excluding target Super Admin email
+  var usersSheet = ss.getSheetByName(TRACKER_SHEET_NAMES.USERS);
+  var remainingActiveAdmins = 0;
+  if (usersSheet) {
+    var userVals = usersSheet.getDataRange().getValues();
+    for (var u = 1; u < userVals.length; u++) {
+      var uId = String(userVals[u][0] || '').trim();
+      var uEmail = unescapeCell_(userVals[u][2]).toLowerCase();
+      var uRole = String(userVals[u][3] || '').trim();
+      var uStatus = String(userVals[u][4] || '').trim();
+      if (uId && uRole === 'Admin' && uStatus === 'Active' && uEmail !== report.superAdminTargetEmail) {
+        remainingActiveAdmins += 1;
+      }
+    }
+  }
+  report.activeCompDefaultAdminsAfterBootstrap = remainingActiveAdmins;
+  if (report.superAdminExistingRow && report.superAdminExistingRow.currentRole === 'Admin' && remainingActiveAdmins === 0) {
+    report.warnings.push(
+      'Current sole Active Admin (' +
+        report.superAdminTargetEmail +
+        ') will become platform SUPER_ADMIN after OTP bootstrap; create or designate a separate Company Admin for COMP-DEFAULT if needed.'
+    );
+  }
+
+  // Verify Phase-2 / Registration tabs are untouched
+  var preservedNames = [
+    'Submissions',
+    'Profile_Submissions',
+    'Profile_Stage_History',
+    'Resume_Text_Cache',
+    'Interviews',
+    'Offers',
+    'Offer_Audit_History',
+    'Onboarding_Documents',
+    'Employee_Onboarding',
+    'Calendar_Connections_Meta',
+    'Interview_Schedules',
+    'Followup_Schedules',
+    'Candidate_Consents',
+    'Followup_Conversations',
+    'Communication_Logs',
+  ];
+  for (var p = 0; p < preservedNames.length; p++) {
+    var ps = ss.getSheetByName(preservedNames[p]);
+    if (ps) {
+      report.preservedUnmodifiedTabs[preservedNames[p]] = Math.max(0, ps.getLastRow() - 1);
+    }
+  }
+
+  return report;
+}
+
+/**
+ * Idempotent Phase 1 schema & COMP-DEFAULT backfill migration using header verification
+ * and bulk column writes. Does NOT auto-grant SUPER_ADMIN; follow with
+ * prepareSuperAdminBootstrap_() + Email OTP claim.
+ */
+function migratePhase1MultiTenant_(options) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var hasBackupEvidence = Boolean(
+      (options && (options.backupFileId || options.confirmBackupCompleted === true)) ||
+        props.getProperty('LAST_PHASE1_BACKUP_FILE_ID')
+    );
+    if (!hasBackupEvidence) {
+      throw trackerError_(
+        'MIGRATION_BACKUP_REQUIRED',
+        'Run createPreMigrationSheetBackup_() first and pass { backupFileId } (or { confirmBackupCompleted: true }) before executing migration.'
+      );
+    }
+
+    var preflight = dryRunPhase1Migration_();
+    if (Object.keys(preflight.headerMismatches).length > 0) {
+      throw trackerError_(
+        'SCHEMA_MISMATCH',
+        'Migration aborted because existing sheet headers do not match expected Phase 1 order: ' +
+          Object.keys(preflight.headerMismatches).join(', ')
+      );
+    }
+    if (preflight.duplicateUserEmails.length > 0) {
+      throw trackerError_(
+        'DUPLICATE_EMAIL',
+        'Migration aborted because Tracker_Users contains duplicate email(s): ' +
+          preflight.duplicateUserEmails.join(', ')
+      );
+    }
+
+    var ss = getTrackerSpreadsheet_();
+    setupPhase1TrackerSheets_(ss);
+
+    var now = new Date().toISOString();
+    var backfilled = {
+      Tracker_Users: 0,
+      Requirements: 0,
+      Daily_Targets: 0,
+      Monthly_Targets: 0,
+      Daily_Submissions: 0,
+    };
+
+    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var userVals = usersSheet.getDataRange().getValues();
+    if (userVals.length > 1) {
+      var dataRowCount = userVals.length - 1;
+      var compCol = [];
+      var updatedAtCol = [];
+      var createdByCol = [];
+      var compDirty = false;
+      var updatedDirty = false;
+      var createdDirty = false;
+
+      for (var u = 1; u < userVals.length; u++) {
+        var uId = String(userVals[u][0] || '').trim();
+        var uRole = String(userVals[u][3] || '').trim();
+        var currentComp = String(userVals[u][6] || '').trim();
+        var currentUpdated = String(userVals[u][8] || '').trim();
+        var currentCreatedBy = String(userVals[u][9] || '').trim();
+
+        if (uId && uRole !== TRACKER_ROLES.SUPER_ADMIN && !currentComp) {
+          compCol.push([DEFAULT_COMPANY_ID]);
+          compDirty = true;
+          backfilled.Tracker_Users += 1;
+          if (!currentUpdated) {
+            updatedAtCol.push([now]);
+            updatedDirty = true;
+          } else {
+            updatedAtCol.push([userVals[u][8]]);
+          }
+          if (!currentCreatedBy) {
+            createdByCol.push(['PHASE1_MIGRATION']);
+            createdDirty = true;
+          } else {
+            createdByCol.push([userVals[u][9]]);
+          }
+        } else {
+          compCol.push([userVals[u][6] == null ? '' : userVals[u][6]]);
+          updatedAtCol.push([userVals[u][8] == null ? '' : userVals[u][8]]);
+          createdByCol.push([userVals[u][9] == null ? '' : userVals[u][9]]);
+        }
+      }
+
+      if (compDirty) {
+        usersSheet.getRange(2, 7, dataRowCount, 1).setValues(compCol);
+      }
+      if (updatedDirty) {
+        usersSheet.getRange(2, 9, dataRowCount, 1).setValues(updatedAtCol);
+      }
+      if (createdDirty) {
+        usersSheet.getRange(2, 10, dataRowCount, 1).setValues(createdByCol);
+      }
+    }
+
+    var singleColSpecs = [
+      { key: 'Requirements', sheetName: TRACKER_SHEET_NAMES.REQUIREMENTS, headers: TRACKER_HEADERS.REQUIREMENTS, colNum: 16 },
+      { key: 'Daily_Targets', sheetName: TRACKER_SHEET_NAMES.TARGETS, headers: TRACKER_HEADERS.TARGETS, colNum: 8 },
+      { key: 'Monthly_Targets', sheetName: TRACKER_SHEET_NAMES.MONTHLY_TARGETS, headers: TRACKER_HEADERS.MONTHLY_TARGETS, colNum: 9 },
+      { key: 'Daily_Submissions', sheetName: TRACKER_SHEET_NAMES.SUBMISSIONS, headers: TRACKER_HEADERS.SUBMISSIONS, colNum: 8 },
+    ];
+
+    for (var s = 0; s < singleColSpecs.length; s++) {
+      var spec = singleColSpecs[s];
+      var sh = ensureTrackerSheet_(ss, spec.sheetName, spec.headers);
+      var vals = sh.getDataRange().getValues();
+      if (vals.length <= 1) continue;
+      var colValues = [];
+      var colDirty = false;
+      for (var r = 1; r < vals.length; r++) {
+        var rowId = String(vals[r][0] || '').trim();
+        var rawCell = vals[r][spec.colNum - 1];
+        if (rowId && !String(rawCell || '').trim()) {
+          colValues.push([DEFAULT_COMPANY_ID]);
+          colDirty = true;
+          backfilled[spec.key] += 1;
+        } else {
+          colValues.push([rawCell == null ? '' : rawCell]);
+        }
+      }
+      if (colDirty) {
+        sh.getRange(2, spec.colNum, colValues.length, 1).setValues(colValues);
+      }
+    }
+
+    return {
+      migratedAt: now,
+      defaultCompanyId: DEFAULT_COMPANY_ID,
+      backupFileId:
+        (options && options.backupFileId) || props.getProperty('LAST_PHASE1_BACKUP_FILE_ID') || null,
+      backfilledRows: backfilled,
+      verification: dryRunPhase1Migration_(),
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Phase 2 read-only preflight across Profile Submissions, Offers & Onboarding,
+ * and Interview Automation tabs. Verifies header compatibility and counts rows
+ * missing a `companyId` value before any migration writes.
+ */
+function dryRunPhase2Migration_() {
+  var ss = getTrackerSpreadsheet_();
+  var modules = {};
+  var hasHeaderMismatch = false;
+
+  if (typeof dryRunPhase2ProfileSubmissions_ === 'function') {
+    modules.profileSubmissions = dryRunPhase2ProfileSubmissions_(ss);
+    if (modules.profileSubmissions.hasHeaderMismatch) hasHeaderMismatch = true;
+  }
+  if (typeof dryRunPhase2OffersOnboarding_ === 'function') {
+    modules.offersOnboarding = dryRunPhase2OffersOnboarding_(ss);
+    if (modules.offersOnboarding.hasHeaderMismatch) hasHeaderMismatch = true;
+  }
+  if (typeof dryRunPhase2InterviewAutomation_ === 'function') {
+    modules.interviewAutomation = dryRunPhase2InterviewAutomation_(ss);
+    if (modules.interviewAutomation.hasHeaderMismatch) hasHeaderMismatch = true;
+  }
+
+  return {
+    spreadsheetId: ss.getId(),
+    phase2Complete: isPhase2MigrationComplete_(),
+    hasHeaderMismatch: hasHeaderMismatch,
+    modules: modules,
+  };
+}
+
+/**
+ * Idempotent Phase 2 tenant-isolation migration across all 3 downstream modules.
+ * Requires explicit backup confirmation (or prior backup evidence) and matching headers.
+ * Sets `PHASE2_MIGRATION_COMPLETE = 'true'` ONLY after every module succeeds.
+ */
+function migratePhase2MultiTenant_(options) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var confirmed = Boolean(options && options.confirmBackupCompleted === true);
+    var hasBackupEvidence =
+      Boolean(options && options.backupFileId) ||
+      Boolean(props.getProperty('LAST_PHASE2_BACKUP_FILE_ID')) ||
+      Boolean(props.getProperty('LAST_PHASE1_BACKUP_FILE_ID'));
+
+    if (!confirmed && !hasBackupEvidence) {
+      throw trackerError_(
+        'BACKUP_REQUIRED',
+        'Phase 2 migration aborted: confirm backup completed or run createMigrationBackup_() first.'
+      );
+    }
+
+    var preflight = dryRunPhase2Migration_();
+    if (preflight.hasHeaderMismatch) {
+      throw trackerError_(
+        'SCHEMA_MISMATCH',
+        'Phase 2 migration aborted because one or more module sheet headers do not match expected order.'
+      );
+    }
+
+    var ss = getTrackerSpreadsheet_();
+    var results = {};
+
+    if (typeof migratePhase2ProfileSubmissions_ === 'function') {
+      results.profileSubmissions = migratePhase2ProfileSubmissions_(ss);
+    }
+    if (typeof migratePhase2OffersOnboarding_ === 'function') {
+      results.offersOnboarding = migratePhase2OffersOnboarding_(ss);
+    }
+    if (typeof migratePhase2InterviewAutomation_ === 'function') {
+      results.interviewAutomation = migratePhase2InterviewAutomation_(ss);
+    }
+
+    var now = new Date().toISOString();
+    if (options && options.backupFileId) {
+      props.setProperty('LAST_PHASE2_BACKUP_FILE_ID', String(options.backupFileId));
+    }
+    props.setProperty('PHASE2_MIGRATION_COMPLETE', 'true');
+    props.setProperty('PHASE2_MIGRATED_AT', now);
+
+    return {
+      migratedAt: now,
+      defaultCompanyId: DEFAULT_COMPANY_ID,
+      phase2Complete: true,
+      backupFileId:
+        (options && options.backupFileId) ||
+        props.getProperty('LAST_PHASE2_BACKUP_FILE_ID') ||
+        props.getProperty('LAST_PHASE1_BACKUP_FILE_ID') ||
+        null,
+      results: results,
+      verification: dryRunPhase2Migration_(),
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Shared Phase 2 helper used by downstream modules to inspect trailing `companyId`
+ * columns without modifying any sheet.
+ */
+function inspectModuleCompanyIdTabs_(ss, specs) {
+  var tabs = {};
+  var hasHeaderMismatch = false;
+  for (var i = 0; i < specs.length; i++) {
+    var spec = specs[i];
+    var sh = ss.getSheetByName(spec.sheetName);
+    if (!sh) {
+      tabs[spec.sheetName] = { exists: false, rows: 0, missingCompanyId: 0, headerOk: true };
+      continue;
+    }
+    var lastCol = Math.max(sh.getLastColumn(), spec.headers.length);
+    var existingHeaders =
+      sh.getLastRow() >= 1 ? sh.getRange(1, 1, 1, lastCol).getValues()[0] : [];
+    var headerOk = true;
+    for (var h = 0; h < spec.headers.length - 1; h++) {
+      var found = String(existingHeaders[h] || '').trim();
+      if (found && found !== spec.headers[h]) {
+        headerOk = false;
+        hasHeaderMismatch = true;
+        break;
+      }
+    }
+    var trailingFound = String(existingHeaders[spec.headers.length - 1] || '').trim();
+    if (trailingFound && trailingFound !== 'companyId') {
+      headerOk = false;
+      hasHeaderMismatch = true;
+    }
+    var missing = 0;
+    var lastRow = sh.getLastRow();
+    var dataRows = Math.max(0, lastRow - 1);
+    if (dataRows > 0) {
+      var vals = sh.getRange(2, 1, dataRows, Math.max(spec.headers.length, 1)).getValues();
+      for (var r = 0; r < vals.length; r++) {
+        var rowId = String(vals[r][0] || '').trim();
+        var compCell = String(vals[r][spec.headers.length - 1] || '').trim();
+        if (rowId && !compCell) {
+          missing += 1;
+        }
+      }
+    }
+    tabs[spec.sheetName] = {
+      exists: true,
+      rows: dataRows,
+      missingCompanyId: missing,
+      headerOk: headerOk,
+    };
+  }
+  return { hasHeaderMismatch: hasHeaderMismatch, tabs: tabs };
+}
+
+/**
+ * Shared Phase 2 helper that appends the trailing `companyId` header if absent
+ * and idempotently backfills blank `companyId` cells using an optional resolver
+ * (e.g., inheriting `companyId` from a parent requirement/submission row) or COMP-DEFAULT.
+ */
+function backfillModuleCompanyIdTabs_(ss, specs, resolveFn) {
+  var backfilled = {};
+  for (var i = 0; i < specs.length; i++) {
+    var spec = specs[i];
+    var sh = ensureTrackerSheet_(ss, spec.sheetName, spec.headers);
+    var colNum = spec.headers.length;
+    var headerVal = String(sh.getRange(1, colNum).getValue() || '').trim();
+    if (!headerVal) {
+      sh.getRange(1, colNum).setValue('companyId');
+    }
+    var lastRow = sh.getLastRow();
+    backfilled[spec.sheetName] = 0;
+    if (lastRow <= 1) continue;
+
+    var vals = sh.getRange(2, 1, lastRow - 1, colNum).getValues();
+    var colValues = [];
+    var dirty = false;
+    for (var r = 0; r < vals.length; r++) {
+      var rowId = String(vals[r][0] || '').trim();
+      var rawComp = vals[r][colNum - 1];
+      if (rowId && !String(rawComp || '').trim()) {
+        var resolved =
+          typeof resolveFn === 'function' ? resolveFn(spec.sheetName, vals[r]) : '';
+        var compId = String(resolved || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+        colValues.push([compId]);
+        dirty = true;
+        backfilled[spec.sheetName] += 1;
+      } else {
+        colValues.push([rawComp == null ? '' : rawComp]);
+      }
+    }
+    if (dirty) {
+      sh.getRange(2, colNum, colValues.length, 1).setValues(colValues);
+    }
+  }
+  return backfilled;
 }
 
 function findUserByEmail_(users, normalizedEmail) {

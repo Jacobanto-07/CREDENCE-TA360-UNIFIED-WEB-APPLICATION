@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ArrowRight, Calendar, ExternalLink, Video } from 'lucide-react';
+import { getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
+import { useTracker } from '../../context/TrackerContext';
 import { fetchInterviewSchedules } from '../../services/interviewAutomationApi';
 import type { InterviewScheduleRecord } from '../../types/interviewAutomation';
 
@@ -28,7 +30,11 @@ function meetingBadgeLabel(provider: string): string {
 }
 
 export function UpcomingInterviewsWidget({ mode }: UpcomingInterviewsWidgetProps) {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
+  const { selectedCompanyId } = useTracker();
+  const location = useLocation();
+  const basePath = getWorkspaceBasePath(location.pathname);
+  const companyScopeFilter = user?.role === 'SUPER_ADMIN' ? selectedCompanyId : undefined;
   const [schedules, setSchedules] = useState<InterviewScheduleRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -39,7 +45,7 @@ export function UpcomingInterviewsWidget({ mode }: UpcomingInterviewsWidgetProps
     }
     let cancelled = false;
     setLoading(true);
-    fetchInterviewSchedules(token)
+    fetchInterviewSchedules(token, undefined, companyScopeFilter)
       .then((res) => {
         if (!cancelled) {
           setSchedules(res.schedules);
@@ -59,7 +65,7 @@ export function UpcomingInterviewsWidget({ mode }: UpcomingInterviewsWidgetProps
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, companyScopeFilter]);
 
   const upcoming = useMemo(() => {
     const cutoff = Date.now() - 60 * 60 * 1000;
@@ -72,7 +78,7 @@ export function UpcomingInterviewsWidget({ mode }: UpcomingInterviewsWidgetProps
       .slice(0, 5);
   }, [schedules]);
 
-  const targetPath = mode === 'admin' ? '/admin/interviews' : '/recruiter/interviews';
+  const targetPath = mode === 'admin' ? `${basePath}/interviews` : '/recruiter/interviews';
 
   return (
     <section

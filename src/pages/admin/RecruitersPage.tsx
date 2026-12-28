@@ -1,29 +1,49 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useLocation } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Edit3, Plus, Trash2, X } from 'lucide-react';
 import { DeleteConfirmModal } from '../../components/tracker/DeleteConfirmModal';
+import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import type { TrackerRole, TrackerUser, UserStatus } from '../../types/tracker';
 
 export function RecruitersPage() {
-  const { hasRole } = useAuth();
-  const isAdmin = hasRole(['Admin']);
-  const { state, saveUser } = useTracker();
+  const { user, hasRole } = useAuth();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const isAdmin = hasRole(['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER']);
+  const { state, companies, selectedCompanyId, saveUser } = useTracker();
+  const location = useLocation();
+  const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<TrackerRole>('Recruiter');
   const [status, setStatus] = useState<UserStatus>('Active');
+  const [companyId, setCompanyId] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [deletingUser, setDeletingUser] = useState<TrackerUser | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
 
+  const companyNameMap = useMemo(
+    () => new Map(companies.map((c) => [c.companyId, c.companyName])),
+    [companies]
+  );
+
   useEffect(() => {
-    document.title = 'Recruiters — Admin Portal | Credence TA360';
-  }, []);
+    document.title = `Recruiters — ${portalLabel} | Credence TA360`;
+  }, [portalLabel]);
+
+  useEffect(() => {
+    if (!isSuperAdmin || editingId) return;
+    if (selectedCompanyId && selectedCompanyId !== 'ALL') {
+      setCompanyId(selectedCompanyId);
+    } else if (!companyId && companies.length > 0) {
+      setCompanyId(companies[0].companyId);
+    }
+  }, [isSuperAdmin, editingId, selectedCompanyId, companies, companyId]);
 
   const assignedCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -42,6 +62,13 @@ export function RecruitersPage() {
     setEmail('');
     setRole('Recruiter');
     setStatus('Active');
+    if (isSuperAdmin) {
+      setCompanyId(
+        selectedCompanyId && selectedCompanyId !== 'ALL'
+          ? selectedCompanyId
+          : companies[0]?.companyId ?? ''
+      );
+    }
   }
 
   function startEdit(u: TrackerUser) {
@@ -50,6 +77,9 @@ export function RecruitersPage() {
     setEmail(u.email);
     setRole(u.role);
     setStatus(u.status);
+    if (isSuperAdmin) {
+      setCompanyId(u.companyId ?? companies[0]?.companyId ?? '');
+    }
     setFeedback(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -71,10 +101,13 @@ export function RecruitersPage() {
         email,
         role,
         status,
+        ...(isSuperAdmin && role !== 'SUPER_ADMIN' && companyId
+          ? { companyId }
+          : {}),
       });
       setFeedback({
         type: 'success',
-        text: editingId ? 'Team member updated.' : 'Recruiter added successfully.',
+        text: editingId ? 'Team member updated.' : 'Team member added successfully.',
       });
       resetForm();
     } catch (err) {
@@ -96,6 +129,7 @@ export function RecruitersPage() {
         email: u.email,
         role: u.role,
         status: nextStatus,
+        ...(isSuperAdmin && u.companyId ? { companyId: u.companyId } : {}),
       });
     } catch (err) {
       setFeedback({
@@ -152,7 +186,12 @@ export function RecruitersPage() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
+        <form
+          onSubmit={handleSubmit}
+          className={`mt-5 grid grid-cols-1 sm:grid-cols-2 ${
+            isSuperAdmin ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
+          } gap-4 items-end`}
+        >
           <div>
             <label htmlFor="user-name" className="block text-xs font-medium text-slate-700 mb-1.5">
               Full Name <span className="text-red-600">*</span>
@@ -194,9 +233,34 @@ export function RecruitersPage() {
               className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
             >
               <option value="Recruiter">Recruiter</option>
-              <option value="Admin">Admin</option>
+              <option value="MANAGER">Manager</option>
+              <option value="Admin">Admin (Legacy)</option>
             </select>
           </div>
+
+          {isSuperAdmin && (
+            <div>
+              <label
+                htmlFor="user-company"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Company
+              </label>
+              <select
+                id="user-company"
+                value={companyId}
+                onChange={(e) => setCompanyId(e.target.value)}
+                disabled={role === 'SUPER_ADMIN'}
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+              >
+                {companies.map((c) => (
+                  <option key={c.companyId} value={c.companyId}>
+                    {c.companyName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div>
             <label htmlFor="user-status" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -234,6 +298,7 @@ export function RecruitersPage() {
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
                 <th className="py-3 px-6">Name</th>
                 <th className="py-3 px-4">Role</th>
+                {isSuperAdmin && <th className="py-3 px-4">Company</th>}
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Active Reqs</th>
                 <th className="py-3 px-6 text-right">Actions</th>
@@ -249,6 +314,15 @@ export function RecruitersPage() {
                   <td className="py-3.5 px-4 text-xs font-medium text-slate-700">
                     {u.role}
                   </td>
+                  {isSuperAdmin && (
+                    <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                      {u.companyId === 'PLATFORM'
+                        ? 'Platform'
+                        : (u.companyId ? companyNameMap.get(u.companyId) : undefined) ??
+                          u.companyId ??
+                          '—'}
+                    </td>
+                  )}
                   <td className="py-3.5 px-4 text-xs font-medium">
                     <span
                       className={
@@ -259,7 +333,9 @@ export function RecruitersPage() {
                     </span>
                   </td>
                   <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-900">
-                    {u.role === 'Recruiter' ? (assignedCounts.get(u.userId) ?? 0) : '—'}
+                    {u.role === 'Recruiter' || u.role === 'RECRUITER'
+                      ? (assignedCounts.get(u.userId) ?? 0)
+                      : '—'}
                   </td>
                   <td className="py-3.5 px-6 text-right whitespace-nowrap">
                     <div className="inline-flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">

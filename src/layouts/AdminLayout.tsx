@@ -15,7 +15,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { ADMIN_NAV_ITEMS } from '../config/portalModules';
+import { ADMIN_NAV_ITEMS, MANAGER_NAV_ITEMS } from '../config/portalModules';
 import { useAuth } from '../context/AuthContext';
 import {
   getCandidateRegistrationPath,
@@ -60,13 +60,23 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   return false;
 }
 
-export function AdminLayout() {
+interface AdminLayoutProps {
+  variant?: 'admin' | 'manager';
+}
+
+export function AdminLayout({ variant = 'admin' }: AdminLayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
   const copyTimerRef = useRef<number | null>(null);
   const { user, signOut } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+
+  const isManagerPortal =
+    variant === 'manager' || user?.role === 'MANAGER' || user?.role === 'Manager';
+  const navItems = variant === 'manager' ? MANAGER_NAV_ITEMS : ADMIN_NAV_ITEMS;
+  const homePath = variant === 'manager' ? '/manager' : '/admin';
+  const portalLabel = isManagerPortal ? 'Manager Portal' : 'Admin Portal';
 
   const registrationPath = getCandidateRegistrationPath();
 
@@ -79,11 +89,11 @@ export function AdminLayout() {
   }, []);
 
   const currentNav =
-    ADMIN_NAV_ITEMS.find((item) => item.path === location.pathname) ??
-    ADMIN_NAV_ITEMS.filter(
-      (item) => item.path !== '/admin' && location.pathname.startsWith(`${item.path}/`)
+    navItems.find((item) => item.path === location.pathname) ??
+    navItems.filter(
+      (item) => item.path !== homePath && location.pathname.startsWith(`${item.path}/`)
     ).sort((a, b) => b.path.length - a.path.length)[0] ??
-    ADMIN_NAV_ITEMS[0];
+    navItems[0];
 
   function handleSignOut() {
     signOut();
@@ -105,16 +115,16 @@ export function AdminLayout() {
 
   const sidebarNav = (
     <nav
-      aria-label="Admin Navigation"
+      aria-label={`${portalLabel} Navigation`}
       className="flex-1 overflow-y-auto px-3 py-4 space-y-1"
     >
-      {ADMIN_NAV_ITEMS.map((item) => {
+      {navItems.map((item) => {
         const Icon = ADMIN_ICONS[item.id] ?? LayoutDashboard;
         return (
           <NavLink
             key={item.id}
             to={item.path}
-            end={item.path === '/admin'}
+            end={item.path === homePath}
             onClick={() => setMobileMenuOpen(false)}
             className={({ isActive }) =>
               `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
@@ -137,7 +147,7 @@ export function AdminLayout() {
       <aside className="hidden lg:flex lg:w-[252px] lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
         <div className="h-14 px-5 border-b border-slate-200 flex items-center">
           <Link
-            to="/admin"
+            to={homePath}
             className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
             Credence TA360
@@ -145,7 +155,7 @@ export function AdminLayout() {
         </div>
 
         <div className="px-5 pt-4 pb-1">
-          <p className="text-xs font-medium text-slate-500">Admin Portal</p>
+          <p className="text-xs font-medium text-slate-500">{portalLabel}</p>
         </div>
 
         {sidebarNav}
@@ -153,11 +163,14 @@ export function AdminLayout() {
         <div className="p-4 border-t border-slate-200 space-y-3">
           <div className="min-w-0">
             <p className="text-sm font-medium text-slate-900 truncate">
-              {user?.name ?? 'Admin'}
+              {user?.name ?? (isManagerPortal ? 'Manager' : 'Admin')}
             </p>
             <p className="text-xs text-slate-500 truncate">
               {user?.role ?? 'Admin'} · {user?.email}
             </p>
+            {user?.companyName && (
+              <p className="text-xs text-slate-400 truncate mt-0.5">{user.companyName}</p>
+            )}
           </div>
           <Link
             to={registrationPath}
@@ -193,7 +206,7 @@ export function AdminLayout() {
               </button>
             </div>
             <div className="px-4 pt-4 pb-1">
-              <p className="text-xs font-medium text-slate-500">Admin Portal</p>
+              <p className="text-xs font-medium text-slate-500">{portalLabel}</p>
             </div>
             {sidebarNav}
           </aside>
@@ -214,7 +227,7 @@ export function AdminLayout() {
 
             <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
               <span className="text-slate-500 hidden sm:inline whitespace-nowrap">
-                Admin Portal
+                {portalLabel}
               </span>
               <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
                 /

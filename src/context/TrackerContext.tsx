@@ -26,6 +26,7 @@ import {
   type UpsertUserInput,
 } from '../services/trackerApi';
 import type {
+  CompanyRecord,
   HiringRequirement,
   MonthlyTarget,
   TrackerState,
@@ -35,6 +36,9 @@ import { useAuth } from './AuthContext';
 
 interface TrackerContextValue {
   state: TrackerState;
+  companies: CompanyRecord[];
+  selectedCompanyId: string;
+  setSelectedCompanyId: (companyId: string) => void;
   loading: boolean;
   error: string | null;
   backendSynced: boolean;
@@ -60,11 +64,19 @@ const EMPTY_STATE: TrackerState = {
 const TrackerContext = createContext<TrackerContextValue | null>(null);
 
 export function TrackerProvider({ children }: { children: ReactNode }) {
-  const { token, isAuthenticated, handleAuthFailure } = useAuth();
+  const { token, user, isAuthenticated, handleAuthFailure } = useAuth();
   const [state, setState] = useState<TrackerState>(EMPTY_STATE);
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string>('ALL');
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [backendSynced, setBackendSynced] = useState<boolean>(false);
+
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const effectiveCompanyFilter = isSuperAdmin ? selectedCompanyId : undefined;
+  const companies = useMemo<CompanyRecord[]>(
+    () => (Array.isArray(state.companies) ? state.companies : []),
+    [state.companies]
+  );
 
   const refresh = useCallback(async () => {
     if (!isAuthenticated || !token) {
@@ -78,7 +90,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchTrackerState(token);
+      const res = await fetchTrackerState(token, effectiveCompanyFilter);
       setState(res.state);
       setBackendSynced(res.meta.backendSynced);
     } catch (err) {
@@ -91,11 +103,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [isAuthenticated, token, handleAuthFailure]);
+  }, [isAuthenticated, token, effectiveCompanyFilter, handleAuthFailure]);
 
   useEffect(() => {
     if (!isAuthenticated || !token) {
       setState(EMPTY_STATE);
+      setSelectedCompanyId('ALL');
       setBackendSynced(false);
       setError(null);
       setLoading(false);
@@ -245,6 +258,9 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   const value = useMemo<TrackerContextValue>(
     () => ({
       state,
+      companies,
+      selectedCompanyId,
+      setSelectedCompanyId,
       loading,
       error,
       backendSynced,
@@ -260,6 +276,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     }),
     [
       state,
+      companies,
+      selectedCompanyId,
       loading,
       error,
       backendSynced,

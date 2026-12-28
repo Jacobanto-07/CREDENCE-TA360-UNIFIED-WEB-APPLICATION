@@ -5,6 +5,7 @@ import {
   Briefcase,
   Calendar,
   ExternalLink,
+  FileSignature,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -20,6 +21,7 @@ const RECRUITER_ICONS: Record<string, typeof LayoutDashboard> = {
   requirements: Briefcase,
   profiles: UserCheck,
   interviews: Calendar,
+  'offers-onboarding': FileSignature,
   reports: BarChart3,
 };
 

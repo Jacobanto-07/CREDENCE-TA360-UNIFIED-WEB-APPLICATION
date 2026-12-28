@@ -118,6 +118,19 @@ function createTrackerDeleteHarness() {
   vm.runInContext(gsCode, sandbox);
 
   (sandbox.setupTrackerSheets as () => void)();
+  const usersSheet = ss.getSheetByName('Tracker_Users');
+  usersSheet?.appendRow([
+    'USR-REC',
+    'Recruiter User',
+    'recruiter@example.com',
+    'Recruiter',
+    'Active',
+    '2026-01-01T00:00:00.000Z',
+    'COMP-DEFAULT',
+    '',
+    '2026-01-01T00:00:00.000Z',
+    'TEST_SEED',
+  ]);
 
   // Override authorizeTracker_ strictly to simulate Admin / Recruiter / Unauthenticated calls
   sandbox.authorizeTracker_ = (_body: unknown, allowedRoles: string[]) => {

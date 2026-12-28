@@ -23,6 +23,7 @@ import { OfferFormModal } from '../../components/offers/OfferFormModal';
 import { OnboardingModal } from '../../components/offers/OnboardingModal';
 import { WorkflowStepper } from '../../components/offers/WorkflowStepper';
 import { useAuth } from '../../context/AuthContext';
+import { useTracker } from '../../context/TrackerContext';
 import {
   approveOffer,
   fetchOffersOnboardingWorkspace,
@@ -98,7 +99,9 @@ const EMPTY_WORKSPACE: OffersOnboardingWorkspace = {
 
 export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   const isAdmin = mode === 'admin';
-  const { token, handleAuthFailure } = useAuth();
+  const { token, user, handleAuthFailure } = useAuth();
+  const { selectedCompanyId } = useTracker();
+  const companyScopeFilter = user?.role === 'SUPER_ADMIN' ? selectedCompanyId : undefined;
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedSubmissionId = searchParams.get('submissionId')?.trim() || '';
 
@@ -128,7 +131,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
     setLoadError(null);
     setModuleMissing(false);
     try {
-      const data = await fetchOffersOnboardingWorkspace(token);
+      const data = await fetchOffersOnboardingWorkspace(token, companyScopeFilter);
       setWorkspace(data);
     } catch (err) {
       if (
@@ -151,7 +154,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [token, handleAuthFailure]);
+  }, [token, companyScopeFilter, handleAuthFailure]);
 
   useEffect(() => {
     void loadWorkspace();

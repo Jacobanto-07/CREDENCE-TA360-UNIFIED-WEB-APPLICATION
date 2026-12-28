@@ -8,6 +8,7 @@ All existing **Public Registration (`doGet ?action=companyDetails`, `doPost` can
 
 The complete, drop-in Google Apps Script module is saved at:
 - **`docs/Code.tracker.gs`**
+- **Phase 1 Multi-Tenant Migration & Rollback Runbook:** **`docs/PHASE1_MIGRATION_RUNBOOK.md`**
 
 ### Deployment Steps (Google Apps Script Editor)
 1. Open your existing Google Apps Script project (deployed at your `/exec` URL).
@@ -30,21 +31,26 @@ if (trackerResponse) return trackerResponse;
 
 ---
 
-## 2. Five-Tab Google Sheets Schema (Auto-Created by `setupTrackerSheets`)
+## 2. Phase 1 Multi-Tenant Google Sheets Schema (`docs/Code.tracker.gs`)
 
-1. **`Tracker_Users`** (`A1:F1`):
-   `userId | name | email | role | status | createdAt`
-2. **`Requirements`** (`A1:O1`):
-   `requirementId | jobTitle | department | location | openings | assignedRecruiterIds | priority | status | createdAt | updatedAt | companyName | experience | skills | jobDescription | jdSource`
-3. **`Daily_Targets`** (`A1:G1`):
-   `targetId | targetDate | recruiterId | requirementId | dailyTarget | updatedBy | updatedAt`
-   - Keyed uniquely by `(targetDate, recruiterId, requirementId)` under `LockService`.
-4. **`Monthly_Targets`** (`A1:H1`):
-   `targetId | recruiterId | targetMonth | targetYear | monthlyTarget | createdAt | updatedAt | updatedBy`
-   - Keyed uniquely by `(recruiterId, targetMonth, targetYear)` under `LockService`.
-   - Separate from `Daily_Targets`; positive whole numbers (`>= 1`) enforced server-side.
-5. **`Daily_Submissions`** (`A1:G1`):
-   `submissionId | submissionDate | recruiterId | requirementId | profilesSubmitted | notes | updatedAt`
+> **Migration note:** Existing single-tenant deployments should follow **`docs/PHASE1_MIGRATION_RUNBOOK.md`** (and **`docs/PHASE1_STAGING_PREPARATION.md`** first). Existing columns remain in their original positions; Phase 1 appends trailing multi-tenant columns safely.
+
+1. **`Tracker_Companies`** (`A1:I1`):
+   `companyId | companyName | status | primaryAdminEmail | domain | notes | createdAt | updatedAt | createdBy`
+   - Seeds `COMP-DEFAULT` for existing records without breaking legacy workflows.
+2. **`Platform_Settings`** (`A1:E1`):
+   `settingKey | settingValue | description | updatedAt | updatedBy`
+3. **`Tracker_Users`** (`A1:J1`, legacy `A1:F1` preserved):
+   `userId | name | email | role | status | createdAt | companyId | managerId | updatedAt | createdBy`
+   - Supports 4 roles: `SUPER_ADMIN` (`companyId = PLATFORM`), `Admin` (displayed as **Company Admin**), `Manager`, and `Recruiter`.
+4. **`Requirements`** (`A1:P1`, legacy `A1:O1` preserved):
+   `requirementId | jobTitle | department | location | openings | assignedRecruiterIds | priority | status | createdAt | updatedAt | companyName | experience | skills | jobDescription | jdSource | companyId`
+5. **`Daily_Targets`** (`A1:H1`, legacy `A1:G1` preserved — **product feature retired; historical data preserved**):
+   `targetId | targetDate | recruiterId | requirementId | dailyTarget | updatedBy | updatedAt | companyId`
+6. **`Monthly_Targets`** (`A1:I1`, legacy `A1:H1` preserved — **product feature retired; historical data preserved**):
+   `targetId | recruiterId | targetMonth | targetYear | monthlyTarget | createdAt | updatedAt | updatedBy | companyId`
+7. **`Daily_Submissions`** (`A1:H1`, legacy `A1:G1` preserved):
+   `submissionId | submissionDate | recruiterId | requirementId | profilesSubmitted | notes | updatedAt | companyId`
    - Keyed uniquely by `(submissionDate, recruiterId, requirementId)` under `LockService` — **repeated saves update the same dated row in place so counts never inflate**.
 
 ---
@@ -52,13 +58,15 @@ if (trackerResponse) return trackerResponse;
 ## 3. Authentication & Role-Based Access Control (Email OTP)
 
 - **Registered Users Only:** Only emails present in `Tracker_Users` with `status === 'Active'` can request an OTP. Public self-registration is disabled.
+- **One-Time Super Admin Bootstrap:** `SUPER_ADMIN` privileges are never granted from an unverified email alone; bootstrap requires `prepareSuperAdminBootstrap_()` plus `setupSecret` and Email OTP verification (`tracker.bootstrapSuperAdminRequestOtp` / `tracker.bootstrapSuperAdminVerify`).
 - **Cryptographic 6-Digit OTP:** Generated via Java `SecureRandom` (`Utilities.getUuid()`) whitened with HMAC-SHA256 and unbiased rejection sampling, then emailed using `MailApp.sendEmail`.
 - **Single-Use & Expiry:** OTP HMAC digests are stored exclusively in `CacheService.getScriptCache()` for **5 minutes (300s)** and deleted immediately upon successful verification. Never stored in Google Sheets or returned in API JSON.
 - **Rate Limits & Lockouts:**
   - `60s` cooldown between resend requests per email.
   - Maximum `3` OTP requests per 15-minute window per email.
   - Maximum `5` failed verification attempts per OTP before invalidating the code and enforcing a 15-minute lockout.
-- **Session Tokens & Revocation:** Successful verification returns an HMAC-SHA256 signed session token (`6h` TTL). Every tracker endpoint verifies signature, expiration, `CacheService` `jti` revocation (`tracker.authLogout`), and live `Tracker_Users` `Active` status + role.
+  - Bootstrap `setupSecret`: 5 invalid attempts trigger a 15-minute lockout.
+- **Session Tokens & Durable Revocation:** Successful verification returns an HMAC-SHA256 signed session token (`6h` TTL) bound to `jti`, `cid` (`companyId`), and `role`. Every tracker endpoint verifies signature, expiration, **durable per-JTI revocation (`rev_jti_<jti>`) in `PropertiesService.getScriptProperties()`** (fail-closed if revocation read fails), `cid`/`role` claim match, company status (`Active`), and live `Tracker_Users` `Active` status + role.
 
 ---
 
@@ -66,26 +74,35 @@ if (trackerResponse) return trackerResponse;
 
 | Action | Access | Behavior & Response |
 | :--- | :--- | :--- |
+| `tracker.bootstrapSuperAdminRequestOtp` | One-time `setupSecret` + target email | Sends 6-digit bootstrap OTP via `MailApp` (locks permanently after completion) |
+| `tracker.bootstrapSuperAdminVerify` | One-time `setupSecret` + valid OTP | Grants `SUPER_ADMIN` (`companyId = PLATFORM`, `createdBy = OTP_BOOTSTRAP`) and consumes bootstrap state |
 | `tracker.authRequestOtp` | Registered `Active` email | Sends single-use 6-digit OTP via `MailApp`; returns `{ email, expiresInSeconds, cooldownSeconds }` |
 | `tracker.authVerifyOtp` | Registered `Active` email | Verifies OTP digest, invalidates OTP, returns `{ token, expiresAt, user }` |
-| `tracker.authMe` | `Admin`, `Recruiter` | Validates active session token and returns `{ expiresAt, user }` |
-| `tracker.authLogout` | Signed-in user | Revokes token `jti` in `CacheService` immediately; returns `{ loggedOut: true }` |
-| `tracker.getState` | `Admin`, `Recruiter` | Returns full 4 tabs for `Admin`; scopes `users`, `requirements`, `targets`, and `submissions` to assigned records only for `Recruiter` |
-| `tracker.upsertUser` | `Admin` only | Creates/updates staff accounts (`Admin` / `Recruiter`, `Active` / `Inactive`) |
-| `tracker.upsertRequirement` | `Admin` only | Creates/updates hiring requirements, assigned recruiter IDs, and saved Job Descriptions (`companyName`, `experience`, `skills`, `jobDescription`, `jdSource`) |
-| `tracker.generateJd` | `Admin` only | Optional Apps Script fallback for AI JD generation when `GEMINI_API_KEY` is configured in Script Properties |
-| `tracker.setDailyTarget` | `Admin` only | Sets daily target per `(targetDate, recruiterId, requirementId)` |
-| `tracker.setMonthlyTarget` | `Admin` only | Creates or updates a monthly target per `(recruiterId, targetMonth, targetYear)` (pass `createOnly: true` to reject duplicates) |
-| `tracker.updateMonthlyTarget` | `Admin` only | Updates an existing `Monthly_Targets` record by `targetId` with duplicate-key protection |
-| `tracker.getMonthlyTargets` | `Admin`, `Recruiter` | Lists monthly targets filtered by `recruiterId`, `targetMonth`, `targetYear` (scoped to self for `Recruiter`) |
-| `tracker.getRecruiterMonthlyPerformance` | `Admin`, `Recruiter` | Calculates monthly target vs actual submitted profiles from deduplicated `Daily_Submissions` (scoped to self for `Recruiter`) |
-| `tracker.upsertSubmission` | `Admin`, `Recruiter` | Recruiters can only submit for their own `userId` on assigned `Open` requirements |
+| `tracker.authMe` | `SUPER_ADMIN`, `Admin`, `Manager`, `Recruiter` | Validates active session token and returns `{ expiresAt, user }` (includes `companyId`, `companyName`, `displayRole`, `managerId`) |
+| `tracker.authLogout` | Signed-in user | Persists durable `rev_jti_<jti>` revocation immediately; returns `{ loggedOut: true }` |
+| `tracker.getState` | `SUPER_ADMIN`, `Admin`, `Manager`, `Recruiter` | Strictly tenant-scoped; Managers see assigned recruiters' data; Recruiters see self/assigned records only |
+| `tracker.upsertUser` | `SUPER_ADMIN`, `Admin` | Manages users within authorized scope (duplicate-email protection, sole-Admin guard, Manager orphan guard) |
+| `tracker.upsertRequirement` | `SUPER_ADMIN`, `Admin`, `Manager` | Creates/updates hiring requirements, assigned recruiter IDs, and saved Job Descriptions within tenant/Manager scope |
+| `tracker.deleteRequirement` | `SUPER_ADMIN`, `Admin` | Deletes a requirement within authorized tenant scope |
+| `tracker.generateJd` | `SUPER_ADMIN`, `Admin`, `Manager` | Apps Script AI JD generation using `GEMINI_API_KEY` Script Property |
+| `tracker.setDailyTarget` | *(Legacy — slated for retirement)* | Preserved temporarily for backward compatibility; UI removed; historical `Daily_Targets` tab preserved |
+| `tracker.setMonthlyTarget` | *(Legacy — slated for retirement)* | Preserved temporarily for backward compatibility; UI removed; historical `Monthly_Targets` tab preserved |
+| `tracker.updateMonthlyTarget` | *(Legacy — slated for retirement)* | Preserved temporarily for backward compatibility; UI removed; historical `Monthly_Targets` tab preserved |
+| `tracker.getMonthlyTargets` | *(Legacy — slated for retirement)* | Preserved temporarily for backward compatibility; UI removed; historical `Monthly_Targets` tab preserved |
+| `tracker.getRecruiterMonthlyPerformance` | *(Legacy — slated for retirement)* | Preserved temporarily for backward compatibility; uniform `FORBIDDEN` on unauthorized lookups |
+| `tracker.upsertSubmission` | `SUPER_ADMIN`, `Admin`, `Manager`, `Recruiter` | Server-generated `submissionId`; Recruiters can only submit for their own `userId` on assigned `Open` requirements |
+| `tracker.company.list` | `SUPER_ADMIN` | Lists client companies in `Tracker_Companies` |
+| `tracker.company.upsert` | `SUPER_ADMIN` | Creates/updates client company records and status |
+| `tracker.settings.get` | `SUPER_ADMIN` | Reads platform-wide settings from `Platform_Settings` |
+| `tracker.settings.upsert` | `SUPER_ADMIN` | Creates/updates platform-wide settings in `Platform_Settings` |
 
 ---
 
 ## 5. Profile Submission Management Module (`docs/Code.profileSubmissions.gs`)
 
 Save `docs/Code.profileSubmissions.gs` as a new Apps Script file named **`ProfileSubmissions`** in the same project. Re-run `setupTrackerSheets()` once to auto-create these tabs and append the optional `location` column on existing `Profile_Submissions` sheets (existing rows remain untouched):
+
+> **Phase 1 safety gate:** Until Phase 2 adds `companyId` to these tabs, non-`COMP-DEFAULT` users and `Manager` accounts receive `PHASE2_MIGRATION_PENDING`.
 
 1. **`Profile_Submissions`** (`A1:Y1`):
    `submissionId | requirementId | recruiterId | candidateName | mobile | email | totalExperience | currentCompany | currentCtc | expectedCtc | noticePeriod | resumeFileName | resumeFileId | resumeUrl | remarks | shortlistStatus | interviewStatus | selectionStatus | offerStatus | doj | sourceRegistrationId | createdAt | updatedAt | updatedBy | location`
@@ -97,7 +114,7 @@ Save `docs/Code.profileSubmissions.gs` as a new Apps Script file named **`Profil
 Optional Script Properties & Services:
 - `PROFILE_RESUMES_DRIVE_FOLDER_ID` (reuses `RESUME_FOLDER_ID` if set, or auto-creates `Credence_TA360_Profile_Resumes`).
 - **Google Drive API (Advanced Service)** in Apps Script (`Services +` → `Drive API`): optional for **PDF** text extraction (DOCX extraction uses built-in `Utilities.unzip` and needs no extra service). Unreadable or missing files are gracefully marked in `Resume_Text_Cache` without failing searches.
-- `GEMINI_API_KEY` (and optional `GEMINI_MODEL`, default `gemini-2.5-flash`): required only if running AI matching directly on Apps Script (static SPA deployments without the Express `/api/tracker/match-candidates` proxy).
+- `GEMINI_API_KEY` (and optional `GEMINI_MODEL`, default `gemini-2.5-flash`): required for direct Apps Script AI matching.
 
 | Action | Access | Behavior |
 | :--- | :--- | :--- |
@@ -109,18 +126,13 @@ Optional Script Properties & Services:
 | `tracker.profile.updateStage` | `Admin`, `Recruiter` | Independently updates `shortlistStatus`, `interviewStatus`, `selectionStatus`, `offerStatus`, and `doj`, logging one immutable row per changed field in `Profile_Stage_History` |
 | `tracker.profile.getStageHistory` | `Admin`, `Recruiter` | Returns chronological stage change history for a submission (owner-only for `Recruiter`) |
 | `tracker.profile.getSummary` | `Admin`, `Recruiter` | Returns aggregated stage totals, recruiter-wise counts, requirement-wise counts, and compact date+recruiter tracking rows |
-| `tracker.profile.getResumeCorpus` | `Admin` | Returns submitted candidate profiles with cached/extracted PDF & DOCX resume text (re-extracting only when Drive `lastUpdated` or `sizeBytes` changes) and an extraction coverage summary |
-| `tracker.profile.matchCandidates` | `Admin` | Direct Apps Script Gemini matching fallback for static deployments using `GEMINI_API_KEY` Script Property; verifies every returned match against authoritative Sheet records |
+| `tracker.profile.getResumeCorpus` | `Admin`, `Recruiter` (scoped) | Returns submitted candidate profiles with cached/extracted PDF & DOCX resume text (re-extracting only when Drive `lastUpdated` or `sizeBytes` changes) and an extraction coverage summary |
+| `tracker.profile.matchCandidates` | `Admin`, `Recruiter` (scoped) | Direct Apps Script Gemini matching using `GEMINI_API_KEY` Script Property; verifies every returned match against authoritative Sheet records |
+| `tracker.profile.parseResume` | Authenticated | Parses an uploaded resume via Gemini REST API (never auto-fills CTC or Notice Period) |
 
 ---
 
-## 6. Job Distribution Module (Independent Apps Script Project)
+## 6. Product Scope Note — Out-of-Scope Modules
 
-The **Job Distribution** module does **not** live inside the existing TA360 Apps Script project and does **not** touch the existing tracker spreadsheet.
-
-- **Separate backend source files:** `docs/job-distribution-apps-script/` (`Code.gs`, `Spreadsheet.gs`, `Auth.gs`, `appsscript.json`)
-- **Separate Google Sheet:** `Credence TA360 - Job Distribution` (`JOB_DISTRIBUTION_SHEET_ID`)
-- **Separate frontend endpoint env var:** `VITE_JOB_DISTRIBUTION_API_URL`
-- **Deployment instructions:** See `docs/job-distribution-apps-script/DEPLOYMENT.md`
-
-Admin authorization on the standalone Job Distribution backend verifies the signed-in TA360 Admin token via a read-only server-to-server call to this project's existing `tracker.authMe` endpoint — no modifications to `Code.gs` or `Tracker.gs` are required.
+- **Job Distribution** has been **removed from the Credence TA360 product scope and architecture**. Its previously created standalone Apps Script project, spreadsheet, and Drive folder remain untouched and outside TA360.
+- **Daily/Monthly Targets** are **slated for retirement from TA360 product UI and APIs**; historical `Daily_Targets` and `Monthly_Targets` tabs are preserved read-only.

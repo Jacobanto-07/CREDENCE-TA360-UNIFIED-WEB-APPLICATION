@@ -127,6 +127,7 @@ export interface UpdateProfileStageInput {
 }
 
 export interface ProfileListFilters {
+  companyId?: string;
   recruiterId?: string;
   requirementId?: string;
   dateFrom?: string;

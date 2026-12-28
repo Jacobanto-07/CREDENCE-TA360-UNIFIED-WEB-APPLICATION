@@ -14,6 +14,7 @@ import { RequirementMatchModal } from '../../components/profiles/RequirementMatc
 import { DeleteConfirmModal } from '../../components/tracker/DeleteConfirmModal';
 import { EditRequirementModal } from '../../components/tracker/EditRequirementModal';
 import { JobDescriptionModal } from '../../components/tracker/JobDescriptionModal';
+import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import { updateProfileStage } from '../../services/profileSubmissionApi';
@@ -32,10 +33,12 @@ interface RequirementsLocationState {
 
 export function RequirementsPage() {
   const { token, hasRole } = useAuth();
-  const isAdmin = hasRole(['Admin']);
+  const isAdmin = hasRole(['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER']);
   const { state, removeRequirement, refresh } = useTracker();
   const location = useLocation();
   const navigate = useNavigate();
+  const basePath = getWorkspaceBasePath(location.pathname);
+  const portalLabel = getPortalLabelFromPath(basePath);
 
   const userNameMap = useMemo(
     () => new Map(state.users.map((u) => [u.userId, u.name])),
@@ -60,8 +63,8 @@ export function RequirementsPage() {
   );
 
   useEffect(() => {
-    document.title = 'Requirements — Admin Portal | Credence TA360';
-  }, []);
+    document.title = `Requirements — ${portalLabel} | Credence TA360`;
+  }, [portalLabel]);
 
   useEffect(() => {
     const navState = location.state as RequirementsLocationState | null;
@@ -153,7 +156,7 @@ export function RequirementsPage() {
         </div>
 
         <Link
-          to="/admin/requirements/new"
+          to={`${basePath}/requirements/new`}
           className="min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap self-start sm:self-auto"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
@@ -255,7 +258,7 @@ export function RequirementsPage() {
                     <tr key={req.requirementId} className="hover:bg-slate-50/70">
                       <td className="py-3.5 px-6">
                         <Link
-                          to={`/admin/requirements/${encodeURIComponent(req.requirementId)}`}
+                          to={`${basePath}/requirements/${encodeURIComponent(req.requirementId)}`}
                           className="font-medium text-slate-900 hover:text-blue-700 hover:underline"
                         >
                           {req.jobTitle}

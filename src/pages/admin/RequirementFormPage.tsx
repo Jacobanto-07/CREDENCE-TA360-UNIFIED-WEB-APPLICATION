@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -12,6 +12,8 @@ import {
   Save,
   Sparkles,
 } from 'lucide-react';
+import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
+import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import type {
   JdSource,
@@ -25,11 +27,18 @@ type JdEditorMode = 'Manual' | 'AI';
 export function RequirementFormPage() {
   const { requirementId } = useParams();
   const navigate = useNavigate();
+  const routeLocation = useLocation();
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const basePath = getWorkspaceBasePath(routeLocation.pathname);
+  const portalLabel = getPortalLabelFromPath(basePath);
   const decodedId = requirementId ? decodeURIComponent(requirementId) : null;
   const isEditMode = Boolean(decodedId);
 
   const {
     state,
+    companies,
+    selectedCompanyId,
     loading: trackerLoading,
     error: trackerError,
     backendSynced,
@@ -47,6 +56,7 @@ export function RequirementFormPage() {
   }, [decodedId, state.requirements]);
 
   const [jobTitle, setJobTitle] = useState('');
+  const [targetCompanyId, setTargetCompanyId] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [department, setDepartment] = useState('');
   const [location, setLocation] = useState('');
@@ -74,14 +84,19 @@ export function RequirementFormPage() {
 
   useEffect(() => {
     document.title = isEditMode
-      ? `Edit Requirement${decodedId ? ` (${decodedId})` : ''} — Admin Portal | Credence TA360`
-      : 'Create Requirement — Admin Portal | Credence TA360';
-  }, [isEditMode, decodedId]);
+      ? `Edit Requirement${decodedId ? ` (${decodedId})` : ''} — ${portalLabel} | Credence TA360`
+      : `Create Requirement — ${portalLabel} | Credence TA360`;
+  }, [isEditMode, decodedId, portalLabel]);
 
   useEffect(() => {
     if (!isEditMode) {
       if (initializedForId !== '__new__') {
         setJobTitle('');
+        setTargetCompanyId(
+          selectedCompanyId && selectedCompanyId !== 'ALL'
+            ? selectedCompanyId
+            : companies[0]?.companyId ?? ''
+        );
         setCompanyName('');
         setDepartment('');
         setLocation('');
@@ -103,6 +118,7 @@ export function RequirementFormPage() {
 
     if (existingRequirement && initializedForId !== existingRequirement.requirementId) {
       setJobTitle(existingRequirement.jobTitle);
+      setTargetCompanyId(existingRequirement.companyId ?? companies[0]?.companyId ?? '');
       setCompanyName(existingRequirement.companyName ?? '');
       setDepartment(existingRequirement.department);
       setLocation(existingRequirement.location);
@@ -122,7 +138,7 @@ export function RequirementFormPage() {
       setFeedback(null);
       setInitializedForId(existingRequirement.requirementId);
     }
-  }, [isEditMode, existingRequirement, initializedForId]);
+  }, [isEditMode, existingRequirement, initializedForId, selectedCompanyId, companies]);
 
   function toggleRecruiter(recruiterId: string) {
     setAssignedRecruiterIds((prev) =>
@@ -253,6 +269,7 @@ export function RequirementFormPage() {
       const saved = await saveRequirement({
         requirementId: isEditMode && existingRequirement ? existingRequirement.requirementId : undefined,
         jobTitle,
+        ...(isSuperAdmin && targetCompanyId ? { companyId: targetCompanyId } : {}),
         companyName,
         department,
         location,
@@ -265,7 +282,7 @@ export function RequirementFormPage() {
         jobDescription: trimmedJd,
         jdSource: jdSourceToSave,
       });
-      navigate('/admin/requirements', {
+      navigate(`${basePath}/requirements`, {
         replace: true,
         state: {
           feedback: {
@@ -293,7 +310,7 @@ export function RequirementFormPage() {
     return (
       <div className="space-y-4">
         <Link
-          to="/admin/requirements"
+          to={`${basePath}/requirements`}
           className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:underline"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -323,7 +340,7 @@ export function RequirementFormPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1.5">
           <Link
-            to="/admin/requirements"
+            to={`${basePath}/requirements`}
             className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:underline"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -379,6 +396,29 @@ export function RequirementFormPage() {
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
               />
             </div>
+
+            {isSuperAdmin && companies.length > 0 && (
+              <div>
+                <label
+                  htmlFor="req-company-id"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  Client Organization
+                </label>
+                <select
+                  id="req-company-id"
+                  value={targetCompanyId}
+                  onChange={(e) => setTargetCompanyId(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                >
+                  {companies.map((c) => (
+                    <option key={c.companyId} value={c.companyId}>
+                      {c.companyName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label htmlFor="req-company" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -708,7 +748,7 @@ export function RequirementFormPage() {
               </span>
               {activeRecruiters.length === 0 && (
                 <Link
-                  to="/admin/recruiters"
+                  to={`${basePath}/recruiters`}
                   className="text-xs font-medium text-blue-700 hover:underline"
                 >
                   Add Recruiters
@@ -749,7 +789,7 @@ export function RequirementFormPage() {
 
           <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
             <Link
-              to="/admin/requirements"
+              to={`${basePath}/requirements`}
               className="min-h-[42px] px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium text-slate-700 inline-flex items-center justify-center whitespace-nowrap"
             >
               Cancel

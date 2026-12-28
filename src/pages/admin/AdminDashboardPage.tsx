@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ArrowRight, Plus } from 'lucide-react';
 import { UpcomingInterviewsWidget } from '../../components/interviews/UpcomingInterviewsWidget';
 import { DashboardResumeSearchCard } from '../../components/profiles/DashboardResumeSearchCard';
 import { ProfilePipelineSummaryCard } from '../../components/profiles/ProfilePipelineSummaryCard';
+import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
 import { useTracker } from '../../context/TrackerContext';
 import {
   computeDashboardSummary,
@@ -16,11 +17,14 @@ import {
 export function AdminDashboardPage() {
   const { state, loading } = useTracker();
   const [selectedDate, setSelectedDate] = useState<string>(getTodayIsoDate);
+  const location = useLocation();
+  const basePath = getWorkspaceBasePath(location.pathname);
+  const portalLabel = getPortalLabelFromPath(basePath);
   const currentMonth = getCurrentMonthPrefix();
 
   useEffect(() => {
-    document.title = 'Dashboard — Admin Portal | Credence TA360';
-  }, []);
+    document.title = `Dashboard — ${portalLabel} | Credence TA360`;
+  }, [portalLabel]);
 
   const summary = useMemo(
     () => computeDashboardSummary(state, selectedDate),
@@ -73,7 +77,7 @@ export function AdminDashboardPage() {
             className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
           />
           <Link
-            to="/admin/requirements"
+            to={`${basePath}/requirements`}
             className="min-h-[40px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -127,7 +131,7 @@ export function AdminDashboardPage() {
             </p>
           </div>
           <Link
-            to="/admin/recruiters"
+            to={`${basePath}/recruiters`}
             className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
           >
             <span>Manage Recruiters</span>
@@ -142,7 +146,7 @@ export function AdminDashboardPage() {
               Add active recruiters to assign hiring requirements and track submissions.
             </p>
             <Link
-              to="/admin/recruiters"
+              to={`${basePath}/recruiters`}
               className="mt-4 min-h-[38px] px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium inline-flex items-center gap-1.5"
             >
               <span>Manage Recruiters</span>
@@ -194,7 +198,7 @@ export function AdminDashboardPage() {
             </p>
           </div>
           <Link
-            to="/admin/requirements"
+            to={`${basePath}/requirements`}
             className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
           >
             <span>Manage Requirements</span>
@@ -209,7 +213,7 @@ export function AdminDashboardPage() {
               Create your first hiring requirement and assign recruiters to start tracking submissions.
             </p>
             <Link
-              to="/admin/requirements"
+              to={`${basePath}/requirements`}
               className="mt-4 min-h-[38px] px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium inline-flex items-center gap-1.5"
             >
               <span>Create Requirement</span>

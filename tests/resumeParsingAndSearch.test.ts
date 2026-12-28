@@ -183,8 +183,11 @@ test('ProfileSubmissions.gs allows RBAC-scoped Recruiter resume search and handl
     'utf8'
   );
 
-  assert.match(gs, /authorizeTracker_\(body, \['Admin', 'Recruiter'\]\)/);
-  assert.match(gs, /p\.recruiterId === auth\.userId/);
+  assert.match(
+    gs,
+    /authorizeTracker_\(body, \['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER', 'Recruiter', 'RECRUITER'\]\)/
+  );
+  assert.match(gs, /if \(isCorpusRecruiter && p\.recruiterId !== auth\.userId\) return false;/);
   assert.match(gs, /mimeType === 'application\/msword'/);
   assert.match(gs, /isPdf \|\| isDoc/);
   assert.match(gs, /matchedEducation/);

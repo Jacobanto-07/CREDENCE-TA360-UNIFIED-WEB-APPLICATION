@@ -125,8 +125,10 @@ function writePersistedSession(
 }
 
 export function getPortalPathForRole(role?: UserRole): string {
+  if (role === 'SUPER_ADMIN') return '/super-admin';
+  if (role === 'Manager' || role === 'MANAGER') return '/manager';
   if (role === 'Admin') return '/admin';
-  if (role === 'Recruiter') return '/recruiter';
+  if (role === 'Recruiter' || role === 'RECRUITER') return '/recruiter';
   return '/login';
 }
 
@@ -292,7 +294,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (allowedRoles?: readonly UserRole[]) => {
       if (!session?.user) return false;
       if (!allowedRoles || allowedRoles.length === 0) return true;
-      return allowedRoles.includes(session.user.role);
+      const userRole = session.user.role;
+      if (allowedRoles.includes(userRole)) return true;
+      // Treat Manager/MANAGER as company-admin alias when Admin routes are allowed
+      if (
+        (userRole === 'Manager' || userRole === 'MANAGER') &&
+        allowedRoles.includes('Admin')
+      ) {
+        return true;
+      }
+      if (userRole === 'RECRUITER' && allowedRoles.includes('Recruiter')) {
+        return true;
+      }
+      return false;
     },
     [session]
   );

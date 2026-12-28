@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -14,6 +14,7 @@ import {
 import { ProfileDetailModal } from '../../components/profiles/ProfileDetailModal';
 import { ProfileFormModal } from '../../components/profiles/ProfileFormModal';
 import { RequirementMatchModal } from '../../components/profiles/RequirementMatchModal';
+import { getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
@@ -42,6 +43,8 @@ interface RequirementDetailsPageProps {
 
 export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDetailsPageProps) {
   const { requirementId = '' } = useParams();
+  const location = useLocation();
+  const basePath = getWorkspaceBasePath(location.pathname);
   const decodedReqId = decodeURIComponent(requirementId);
   const { token, user, handleAuthFailure } = useAuth();
   const {
@@ -122,7 +125,7 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
       .filter(Boolean);
   }, [requirement, userNameMap]);
 
-  const backPath = scopedToSelf ? '/recruiter/requirements' : '/admin/requirements';
+  const backPath = scopedToSelf ? '/recruiter/requirements' : `${basePath}/requirements`;
 
   async function handleCreate(input: CreateProfileSubmissionInput) {
     if (!token) throw new Error('Authentication required.');

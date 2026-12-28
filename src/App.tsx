@@ -4,12 +4,16 @@ import { RouteSeoManager } from './components/seo/RouteSeoManager';
 import { AuthProvider } from './context/AuthContext';
 import { TrackerProvider } from './context/TrackerContext';
 import { AdminLayout } from './layouts/AdminLayout';
+import { ManagerLayout } from './layouts/ManagerLayout';
 import { PublicRegistrationLayout } from './layouts/PublicRegistrationLayout';
 import { RecruiterLayout } from './layouts/RecruiterLayout';
+import { SuperAdminLayout } from './layouts/SuperAdminLayout';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { RecruitersPage } from './pages/admin/RecruitersPage';
 import { RequirementFormPage } from './pages/admin/RequirementFormPage';
 import { RequirementsPage } from './pages/admin/RequirementsPage';
+import { CompaniesPage } from './pages/superAdmin/CompaniesPage';
+import { PlatformSettingsPage } from './pages/superAdmin/PlatformSettingsPage';
 import { LoginPage } from './pages/LoginPage';
 import { PublicRegistrationPage } from './pages/PublicRegistrationPage';
 import { RecruiterDashboardPage } from './pages/recruiter/RecruiterDashboardPage';
@@ -54,8 +58,46 @@ export default function App() {
             <Route path="/login" element={<LoginPage />} />
             <Route path="/unauthorized" element={<UnauthorizedPage />} />
 
-            {/* Admin Portal */}
-            <Route element={<ProtectedRoute allowedRoles={['Admin']} />}>
+            {/* Super Admin Portal — unrestricted multi-company management */}
+            <Route element={<ProtectedRoute allowedRoles={['SUPER_ADMIN']} />}>
+              <Route path="/super-admin" element={<SuperAdminLayout />}>
+                <Route index element={<AdminDashboardPage />} />
+                <Route path="companies" element={<CompaniesPage />} />
+                <Route path="requirements" element={<RequirementsPage />} />
+                <Route path="requirements/new" element={<RequirementFormPage />} />
+                <Route path="requirements/:requirementId/edit" element={<RequirementFormPage />} />
+                <Route path="requirements/:requirementId" element={<RequirementDetailsPage />} />
+                <Route path="profiles" element={<ProfileSubmissionsPage mode="admin" />} />
+                <Route path="interviews" element={<InterviewsAutomationPage mode="admin" />} />
+                <Route path="offers-onboarding" element={<OffersOnboardingPage mode="admin" />} />
+                <Route path="recruiters" element={<RecruitersPage />} />
+                <Route path="reports" element={<ReportsPage />} />
+                <Route path="settings" element={<PlatformSettingsPage />} />
+                <Route path="*" element={<Navigate to="/super-admin" replace />} />
+              </Route>
+            </Route>
+
+            {/* Manager Portal — single company administrator */}
+            <Route element={<ProtectedRoute allowedRoles={['Admin', 'Manager', 'MANAGER']} />}>
+              <Route path="/manager" element={<ManagerLayout />}>
+                <Route index element={<AdminDashboardPage />} />
+                <Route path="requirements" element={<RequirementsPage />} />
+                <Route path="requirements/new" element={<RequirementFormPage />} />
+                <Route path="requirements/:requirementId/edit" element={<RequirementFormPage />} />
+                <Route path="requirements/:requirementId" element={<RequirementDetailsPage />} />
+                <Route path="profiles" element={<ProfileSubmissionsPage mode="admin" />} />
+                <Route path="interviews" element={<InterviewsAutomationPage mode="admin" />} />
+                <Route path="offers-onboarding" element={<OffersOnboardingPage mode="admin" />} />
+                <Route path="recruiters" element={<RecruitersPage />} />
+                <Route path="targets" element={<Navigate to="/manager" replace />} />
+                <Route path="monthly-targets" element={<Navigate to="/manager" replace />} />
+                <Route path="reports" element={<ReportsPage />} />
+                <Route path="*" element={<Navigate to="/manager" replace />} />
+              </Route>
+            </Route>
+
+            {/* Admin / Manager Portal (legacy /admin routes preserved) */}
+            <Route element={<ProtectedRoute allowedRoles={['Admin', 'Manager', 'MANAGER']} />}>
               <Route path="/admin" element={<AdminLayout />}>
                 <Route index element={<AdminDashboardPage />} />
                 <Route path="requirements" element={<RequirementsPage />} />
@@ -74,7 +116,7 @@ export default function App() {
             </Route>
 
             {/* Recruiter Portal */}
-            <Route element={<ProtectedRoute allowedRoles={['Recruiter']} />}>
+            <Route element={<ProtectedRoute allowedRoles={['Recruiter', 'RECRUITER']} />}>
               <Route path="/recruiter" element={<RecruiterLayout />}>
                 <Route index element={<RecruiterDashboardPage />} />
                 <Route path="requirements" element={<RecruiterRequirementsPage />} />

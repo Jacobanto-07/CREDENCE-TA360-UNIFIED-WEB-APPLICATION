@@ -94,8 +94,9 @@ The candidate registration fields (9 profile fields + mandatory resume upload) a
 
 ---
 
-## 3. Netlify Deployment & Versioning
+## 3. Cloudflare Workers Deployment & Versioning
 
 1. In the Google Apps Script editor, click **Deploy > Manage deployments > Edit (pencil icon) > Version: New version > Deploy** so the live `/exec` endpoint serves the updated `companyDetails` response.
-2. In **Netlify Dashboard -> Site configuration -> Environment variables**, ensure `VITE_APPS_SCRIPT_URL` and `VITE_COMPANY_DETAILS_URL` point to your `/exec` deployment URL.
+2. In **Cloudflare Workers Dashboard -> Settings -> Builds -> Build variables**, ensure `VITE_APPS_SCRIPT_URL` and `VITE_COMPANY_DETAILS_URL` point to your `/exec` deployment URL.
 3. Share candidate registration links using `?companyId=<COMPANY_ID>&interview=...&website=...` or configured directly in your backend.
+*(Note: `netlify.toml` is a legacy config slated for removal after confirming no active Netlify site remains; see `docs/PHASE0_BASELINE_AUDIT.md`.)*

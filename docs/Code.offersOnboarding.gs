@@ -42,6 +42,7 @@ var OO_HEADERS = {
     'createdAt',
     'updatedAt',
     'updatedBy',
+    'companyId',
   ],
   OFFERS: [
     'offerId',
@@ -73,6 +74,7 @@ var OO_HEADERS = {
     'createdAt',
     'updatedAt',
     'updatedBy',
+    'companyId',
   ],
   OFFER_AUDIT: [
     'historyId',
@@ -85,6 +87,7 @@ var OO_HEADERS = {
     'changedAt',
     'changedBy',
     'notes',
+    'companyId',
   ],
   DOCUMENTS: [
     'documentId',
@@ -104,6 +107,7 @@ var OO_HEADERS = {
     'uploadedAt',
     'updatedAt',
     'updatedBy',
+    'companyId',
   ],
   ONBOARDING: [
     'onboardingId',
@@ -122,6 +126,7 @@ var OO_HEADERS = {
     'createdAt',
     'updatedAt',
     'updatedBy',
+    'companyId',
   ],
 };
 
@@ -161,104 +166,125 @@ function dispatchOffersOnboardingAction_(action, body) {
   }
 
   try {
-    // Workspace read (Admin: full data; Recruiter: own candidates with salary redacted)
+    var ooAuth =
+      typeof enforcePhase1UnmigratedModuleGate_ === 'function'
+        ? authorizeTracker_(body)
+        : authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER', 'Recruiter', 'RECRUITER']);
+    if (typeof enforcePhase1UnmigratedModuleGate_ === 'function') {
+      enforcePhase1UnmigratedModuleGate_(ooAuth, 'Offers & Onboarding');
+    }
+    var ooAllowed =
+      typeof isPlatformAdminRole_ === 'function'
+        ? isPlatformAdminRole_(ooAuth.role) ||
+          isCompanyAdminRole_(ooAuth.role) ||
+          isRecruiterRole_(ooAuth.role)
+        : ooAuth.role === 'SUPER_ADMIN' ||
+          ooAuth.role === 'Admin' ||
+          ooAuth.role === 'Manager' ||
+          ooAuth.role === 'Recruiter';
+    if (!ooAllowed) {
+      throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
+    }
+
+    function requireOoAdmin_() {
+      var isOoAdmin =
+        typeof isPlatformAdminRole_ === 'function'
+          ? isPlatformAdminRole_(ooAuth.role) || isCompanyAdminRole_(ooAuth.role)
+          : ooAuth.role === 'SUPER_ADMIN' ||
+            ooAuth.role === 'Admin' ||
+            ooAuth.role === 'Manager';
+      if (!ooAuth || !isOoAdmin) {
+        throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
+      }
+      return ooAuth;
+    }
+
+    // Workspace read (SUPER_ADMIN: all companies + optional companyId filter; Admin/Manager: own company; Recruiter: own candidates with salary redacted)
     if (action === 'tracker.offer.getWorkspace') {
-      var wsAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoGetWorkspace_(wsAuth),
+        data: handleOoGetWorkspace_(ooAuth, body && body.companyId),
       });
     }
 
     // Interview tracking (Admin: all; Recruiter: own candidates)
     if (action === 'tracker.interview.upsert') {
-      var intAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoUpsertInterview_(body.interview || body, intAuth),
+        data: handleOoUpsertInterview_(body.interview || body, ooAuth),
       });
     }
 
     // Offer management (Admin only — confidential salary & approval controls)
     if (action === 'tracker.offer.save') {
-      var offerSaveAuth = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoSaveOffer_(body.offer || body, offerSaveAuth),
+        data: handleOoSaveOffer_(body.offer || body, requireOoAdmin_()),
       });
     }
 
     if (action === 'tracker.offer.submitForApproval') {
-      var submitAuth = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoSubmitOfferForApproval_(body, submitAuth),
+        data: handleOoSubmitOfferForApproval_(body, requireOoAdmin_()),
       });
     }
 
     if (action === 'tracker.offer.approve') {
-      var approveAuth = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoDecideOffer_(body, 'Approved', approveAuth),
+        data: handleOoDecideOffer_(body, 'Approved', requireOoAdmin_()),
       });
     }
 
     if (action === 'tracker.offer.reject') {
-      var rejectAuth = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoDecideOffer_(body, 'Rejected', rejectAuth),
+        data: handleOoDecideOffer_(body, 'Rejected', requireOoAdmin_()),
       });
     }
 
     if (action === 'tracker.offer.generatePdf') {
-      var pdfAuth = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoGenerateOfferPdf_(body, pdfAuth),
+        data: handleOoGenerateOfferPdf_(body, requireOoAdmin_()),
       });
     }
 
     if (action === 'tracker.offer.markSent') {
-      var sentAuth = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoMarkOfferSent_(body, sentAuth),
+        data: handleOoMarkOfferSent_(body, requireOoAdmin_()),
       });
     }
 
     if (action === 'tracker.offer.recordResponse') {
-      var respAuth = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoRecordCandidateResponse_(body, respAuth),
+        data: handleOoRecordCandidateResponse_(body, requireOoAdmin_()),
       });
     }
 
     if (action === 'tracker.offer.getAuditHistory') {
-      var auditAuth = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoGetOfferAuditHistory_(body, auditAuth),
+        data: handleOoGetOfferAuditHistory_(body, requireOoAdmin_()),
       });
     }
 
     // Document collection (Admin: all + verify/reject; Recruiter: own accepted candidates, upload & submit)
     if (action === 'tracker.doc.upsert') {
-      var docAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoUpsertDocument_(body.document || body, docAuth),
+        data: handleOoUpsertDocument_(body.document || body, ooAuth),
       });
     }
 
     // Employee onboarding (Admin only)
     if (action === 'tracker.onboarding.upsert') {
-      var onbAuth = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleOoUpsertOnboarding_(body.onboarding || body, onbAuth),
+        data: handleOoUpsertOnboarding_(body.onboarding || body, requireOoAdmin_()),
       });
     }
 
@@ -293,18 +319,32 @@ function setupOffersOnboardingSheets_(ss) {
 /*                               Workspace Loader                             */
 /* -------------------------------------------------------------------------- */
 
-function handleOoGetWorkspace_(auth) {
+function handleOoGetWorkspace_(auth, requestedCompanyId) {
   var ss = getTrackerSpreadsheet_();
   setupOffersOnboardingSheets_(ss);
 
-  var isAdmin = auth.role === 'Admin';
+  var isAdmin =
+    typeof isPlatformAdminRole_ === 'function'
+      ? isPlatformAdminRole_(auth.role) || isCompanyAdminRole_(auth.role)
+      : auth.role === 'SUPER_ADMIN' || auth.role === 'Admin' || auth.role === 'Manager';
+  var companyScope =
+    typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(auth, requestedCompanyId)
+      : '';
+
   var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
   var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
   var userSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
 
-  var allProfiles = readProfileSubmissionRows_(profileSheet);
-  var requirements = readRequirementsRows_(reqSheet);
-  var users = readUsersRows_(userSheet);
+  var allProfiles = readProfileSubmissionRows_(profileSheet).filter(function (p) {
+    return !companyScope || (p.companyId || DEFAULT_COMPANY_ID) === companyScope;
+  });
+  var requirements = readRequirementsRows_(reqSheet).filter(function (r) {
+    return !companyScope || (r.companyId || DEFAULT_COMPANY_ID) === companyScope;
+  });
+  var users = readUsersRows_(userSheet).filter(function (u) {
+    return !companyScope || u.companyId === companyScope;
+  });
 
   var scopedProfiles = isAdmin
     ? allProfiles
@@ -316,10 +356,12 @@ function handleOoGetWorkspace_(auth) {
   }
 
   var interviews = readOoInterviewRows_(ss.getSheetByName(OO_SHEET_NAMES.INTERVIEWS)).filter(function (item) {
+    if (companyScope && (item.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
     return isAdmin || Boolean(allowedSubmissionIds[item.submissionId]);
   });
 
   var rawOffers = readOoOfferRows_(ss.getSheetByName(OO_SHEET_NAMES.OFFERS)).filter(function (item) {
+    if (companyScope && (item.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
     return isAdmin || Boolean(allowedSubmissionIds[item.submissionId]);
   });
 
@@ -357,19 +399,25 @@ function handleOoGetWorkspace_(auth) {
           createdAt: offer.createdAt,
           updatedAt: offer.updatedAt,
           updatedBy: '',
+          companyId: offer.companyId || DEFAULT_COMPANY_ID,
         };
       });
 
   var documents = readOoDocumentRows_(ss.getSheetByName(OO_SHEET_NAMES.DOCUMENTS)).filter(function (doc) {
+    if (companyScope && (doc.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
     return isAdmin || Boolean(allowedSubmissionIds[doc.submissionId]);
   });
 
   var onboarding = isAdmin
-    ? readOoOnboardingRows_(ss.getSheetByName(OO_SHEET_NAMES.ONBOARDING))
+    ? readOoOnboardingRows_(ss.getSheetByName(OO_SHEET_NAMES.ONBOARDING)).filter(function (row) {
+        return !companyScope || (row.companyId || DEFAULT_COMPANY_ID) === companyScope;
+      })
     : [];
 
   var auditHistory = isAdmin
-    ? readOoAuditRows_(ss.getSheetByName(OO_SHEET_NAMES.OFFER_AUDIT))
+    ? readOoAuditRows_(ss.getSheetByName(OO_SHEET_NAMES.OFFER_AUDIT)).filter(function (row) {
+        return !companyScope || (row.companyId || DEFAULT_COMPANY_ID) === companyScope;
+      })
     : [];
 
   // Recruiters only receive non-sensitive candidate fields
@@ -401,11 +449,12 @@ function handleOoGetWorkspace_(auth) {
       updatedAt: p.updatedAt,
       updatedBy: p.updatedBy,
       location: p.location || '',
+      companyId: p.companyId || DEFAULT_COMPANY_ID,
     };
   });
 
   var recruiterDirectory = users.map(function (u) {
-    return { userId: u.userId, name: u.name, role: u.role, status: u.status };
+    return { userId: u.userId, name: u.name, role: u.role, status: u.status, companyId: u.companyId };
   });
 
   var companyInfo = getOoCompanyBranding_();
@@ -420,6 +469,7 @@ function handleOoGetWorkspace_(auth) {
     onboarding: onboarding,
     auditHistory: auditHistory,
     companyBranding: companyInfo,
+    activeCompanyId: companyScope || 'ALL',
   };
 }
 
@@ -470,7 +520,15 @@ function handleOoUpsertInterview_(input, auth) {
       throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
     }
     var profile = profiles[pIdx];
-    if (auth.role === 'Recruiter' && profile.recruiterId !== auth.userId) {
+    var profileCompanyId = String(profile.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, profileCompanyId, 'Candidate profile');
+    }
+    var isRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'Recruiter';
+    if (isRecruiter && profile.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only record interviews for your own submitted candidates.');
     }
 
@@ -491,7 +549,10 @@ function handleOoUpsertInterview_(input, auth) {
       if (!existing) {
         throw trackerError_('NOT_FOUND', 'Interview record not found: ' + interviewId);
       }
-      if (auth.role === 'Recruiter' && existing.recruiterId !== auth.userId) {
+      if (typeof enforceRecordCompanyAccess_ === 'function') {
+        enforceRecordCompanyAccess_(auth, existing.companyId, 'Interview record');
+      }
+      if (isRecruiter && existing.recruiterId !== auth.userId) {
         throw trackerError_('FORBIDDEN', 'You can only edit interviews for your own candidates.');
       }
     }
@@ -510,6 +571,7 @@ function handleOoUpsertInterview_(input, auth) {
       createdAt: existing ? existing.createdAt : now,
       updatedAt: now,
       updatedBy: actor,
+      companyId: existing ? existing.companyId || profileCompanyId : profileCompanyId,
     };
 
     if (existing) {
@@ -583,6 +645,10 @@ function handleOoSaveOffer_(input, auth) {
       throw trackerError_('NOT_FOUND', 'Candidate not found in Profile Submissions: ' + submissionId);
     }
     var profile = profiles[pIdx];
+    var profileCompanyId = String(profile.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, profileCompanyId, 'Candidate profile');
+    }
     var req = findRequirementById_(requirements, profile.requirementId);
     var appliedPosition = req && req.jobTitle ? req.jobTitle : profile.requirementId;
 
@@ -600,6 +666,9 @@ function handleOoSaveOffer_(input, auth) {
       }
       if (!current) {
         throw trackerError_('NOT_FOUND', 'Offer record not found: ' + offerId);
+      }
+      if (typeof enforceRecordCompanyAccess_ === 'function') {
+        enforceRecordCompanyAccess_(auth, current.companyId, 'Offer');
       }
       if (current.offerStatus === 'Accepted') {
         throw trackerError_('VALIDATION_ERROR', 'Accepted offers cannot be overwritten. Create a new offer version instead.');
@@ -668,6 +737,7 @@ function handleOoSaveOffer_(input, auth) {
       createdAt: current ? current.createdAt : now,
       updatedAt: now,
       updatedBy: actor,
+      companyId: current ? current.companyId || profileCompanyId : profileCompanyId,
     };
 
     if (current) {
@@ -706,6 +776,9 @@ function handleOoSubmitOfferForApproval_(body, auth) {
     var sheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
     var offer = findOoOfferById_(sheet, offerId);
     if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
+    }
 
     if (offer.offerStatus !== 'Draft' && offer.offerStatus !== 'Rejected') {
       throw trackerError_('VALIDATION_ERROR', 'Only Draft or Rejected offers can be submitted for approval.');
@@ -744,6 +817,9 @@ function handleOoDecideOffer_(body, decision, auth) {
     var sheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
     var offer = findOoOfferById_(sheet, offerId);
     if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
+    }
 
     if (offer.offerStatus !== 'Draft' && offer.offerStatus !== 'Pending Approval') {
       throw trackerError_('VALIDATION_ERROR', 'Offer is already ' + offer.offerStatus + ' and cannot be approved/rejected again.');
@@ -781,6 +857,9 @@ function handleOoGenerateOfferPdf_(body, auth) {
     var sheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
     var offer = findOoOfferById_(sheet, offerId);
     if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
+    }
 
     // Enforce Admin Approval Gate before PDF generation
     if (
@@ -837,6 +916,9 @@ function handleOoMarkOfferSent_(body, auth) {
     var sheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
     var offer = findOoOfferById_(sheet, offerId);
     if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
+    }
 
     // Enforce Admin Approval Gate before sending
     if (offer.offerStatus !== 'Approved' && offer.offerStatus !== 'Sent') {
@@ -898,6 +980,9 @@ function handleOoRecordCandidateResponse_(body, auth) {
     var sheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
     var offer = findOoOfferById_(sheet, offerId);
     if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
+    }
 
     if (
       offer.offerStatus !== 'Approved' &&
@@ -953,11 +1038,16 @@ function handleOoRecordCandidateResponse_(body, auth) {
   }
 }
 
-function handleOoGetOfferAuditHistory_(body, _auth) {
+function handleOoGetOfferAuditHistory_(body, auth) {
   var offerId = String((body && body.offerId) || '').trim();
   if (!offerId) throw trackerError_('VALIDATION_ERROR', 'offerId is required.');
   var ss = getTrackerSpreadsheet_();
   setupOffersOnboardingSheets_(ss);
+  var offer = findOoOfferById_(ss.getSheetByName(OO_SHEET_NAMES.OFFERS), offerId);
+  if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
+  if (typeof enforceRecordCompanyAccess_ === 'function') {
+    enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
+  }
   return { offerId: offerId, auditHistory: readOoAuditRowsForOffer_(ss, offerId) };
 }
 
@@ -981,8 +1071,12 @@ function handleOoUpsertDocument_(input, auth) {
   if (!submissionId) throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
   if (!documentType) throw trackerError_('VALIDATION_ERROR', 'Select a valid document type.');
 
-  // Only Admin can verify or reject documents; Recruiters can collect/submit documents on their own accepted candidates
-  if (auth.role === 'Recruiter' && (requestedStatus === 'Verified' || requestedStatus === 'Rejected')) {
+  var isDocRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+  // Only Admin/Manager/SUPER_ADMIN can verify or reject documents; Recruiters can collect/submit documents on their own accepted candidates
+  if (isDocRecruiter && (requestedStatus === 'Verified' || requestedStatus === 'Rejected')) {
     throw trackerError_('FORBIDDEN', 'Only Admins can mark documents as Verified or Rejected.');
   }
 
@@ -997,8 +1091,11 @@ function handleOoUpsertDocument_(input, auth) {
     if (!offer || offer.submissionId !== submissionId) {
       throw trackerError_('NOT_FOUND', 'Accepted offer not found for this candidate.');
     }
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
+    }
 
-    if (auth.role === 'Recruiter' && offer.recruiterId !== auth.userId) {
+    if (isDocRecruiter && offer.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only manage documents for your own submitted candidates.');
     }
 
@@ -1024,7 +1121,10 @@ function handleOoUpsertDocument_(input, auth) {
       if (!existing) {
         throw trackerError_('NOT_FOUND', 'Document record not found: ' + documentId);
       }
-      if (auth.role === 'Recruiter' && existing.recruiterId !== auth.userId) {
+      if (typeof enforceRecordCompanyAccess_ === 'function') {
+        enforceRecordCompanyAccess_(auth, existing.companyId, 'Document');
+      }
+      if (isDocRecruiter && existing.recruiterId !== auth.userId) {
         throw trackerError_('FORBIDDEN', 'You are not authorized to modify this document.');
       }
     }
@@ -1073,6 +1173,7 @@ function handleOoUpsertDocument_(input, auth) {
       uploadedAt: fileMeta.uploadedAt,
       updatedAt: now,
       updatedBy: actor,
+      companyId: offer.companyId || DEFAULT_COMPANY_ID,
     };
 
     if (existing) {
@@ -1133,6 +1234,9 @@ function handleOoUpsertOnboarding_(input, auth) {
     if (!offer || offer.submissionId !== submissionId) {
       throw trackerError_('NOT_FOUND', 'Offer not found for this candidate.');
     }
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
+    }
     if (offer.offerStatus !== 'Accepted' && offer.candidateResponse !== 'Accepted') {
       throw trackerError_('OFFER_NOT_ACCEPTED', 'Onboarding can only be started after the candidate accepts the offer.');
     }
@@ -1175,6 +1279,7 @@ function handleOoUpsertOnboarding_(input, auth) {
       createdAt: existing ? existing.createdAt : now,
       updatedAt: now,
       updatedBy: actor,
+      companyId: offer.companyId || DEFAULT_COMPANY_ID,
     };
 
     if (existing) {
@@ -1465,6 +1570,7 @@ function appendOoAudit_(ss, offer, field, prevVal, newVal, actor, notes) {
     new Date().toISOString(),
     sanitizeCell_(actor),
     sanitizeCell_(notes || ''),
+    offer.companyId || DEFAULT_COMPANY_ID,
   ]);
 }
 
@@ -1502,6 +1608,8 @@ function readOoInterviewRows_(sheet) {
       createdAt: normalizeTimestamp_(row[10]),
       updatedAt: normalizeTimestamp_(row[11]),
       updatedBy: unescapeCell_(row[12]),
+      companyId:
+        (row.length > 13 ? String(row[13] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -1522,6 +1630,7 @@ function ooInterviewToRow_(rec) {
     rec.createdAt,
     rec.updatedAt,
     sanitizeCell_(rec.updatedBy),
+    rec.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
@@ -1563,6 +1672,8 @@ function readOoOfferRows_(sheet) {
       createdAt: normalizeTimestamp_(row[26]),
       updatedAt: normalizeTimestamp_(row[27]),
       updatedBy: unescapeCell_(row[28]),
+      companyId:
+        (row.length > 29 ? String(row[29] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -1599,6 +1710,7 @@ function ooOfferToRow_(rec) {
     rec.createdAt,
     rec.updatedAt,
     sanitizeCell_(rec.updatedBy),
+    rec.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
@@ -1621,6 +1733,8 @@ function readOoAuditRows_(sheet) {
       changedAt: normalizeTimestamp_(row[7]),
       changedBy: unescapeCell_(row[8]),
       notes: unescapeCell_(row[9]),
+      companyId:
+        (row.length > 10 ? String(row[10] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -1652,6 +1766,8 @@ function readOoDocumentRows_(sheet) {
       uploadedAt: normalizeTimestamp_(row[14]),
       updatedAt: normalizeTimestamp_(row[15]),
       updatedBy: unescapeCell_(row[16]),
+      companyId:
+        (row.length > 17 ? String(row[17] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -1676,6 +1792,7 @@ function ooDocumentToRow_(rec) {
     rec.uploadedAt,
     rec.updatedAt,
     sanitizeCell_(rec.updatedBy),
+    rec.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
@@ -1704,6 +1821,8 @@ function readOoOnboardingRows_(sheet) {
       createdAt: normalizeTimestamp_(row[13]),
       updatedAt: normalizeTimestamp_(row[14]),
       updatedBy: unescapeCell_(row[15]),
+      companyId:
+        (row.length > 16 ? String(row[16] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -1727,6 +1846,7 @@ function ooOnboardingToRow_(rec) {
     rec.createdAt,
     rec.updatedAt,
     sanitizeCell_(rec.updatedBy),
+    rec.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
@@ -1789,3 +1909,40 @@ function ooEscapeHtml_(text) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+/* -------------------------------------------------------------------------- */
+/*                     Phase 2 Multi-Tenant Migration                         */
+/* -------------------------------------------------------------------------- */
+
+function getOoPhase2Specs_() {
+  return [
+    { sheetName: OO_SHEET_NAMES.INTERVIEWS, headers: OO_HEADERS.INTERVIEWS },
+    { sheetName: OO_SHEET_NAMES.OFFERS, headers: OO_HEADERS.OFFERS },
+    { sheetName: OO_SHEET_NAMES.OFFER_AUDIT, headers: OO_HEADERS.OFFER_AUDIT },
+    { sheetName: OO_SHEET_NAMES.DOCUMENTS, headers: OO_HEADERS.DOCUMENTS },
+    { sheetName: OO_SHEET_NAMES.ONBOARDING, headers: OO_HEADERS.ONBOARDING },
+  ];
+}
+
+function dryRunPhase2OffersOnboarding_(ss) {
+  return inspectModuleCompanyIdTabs_(ss || getTrackerSpreadsheet_(), getOoPhase2Specs_());
+}
+
+function migratePhase2OffersOnboarding_(ss) {
+  var spreadsheet = ss || getTrackerSpreadsheet_();
+  var subCompanyMap = {};
+  var subSheet = spreadsheet.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
+  if (subSheet) {
+    var subs = readProfileSubmissionRows_(subSheet);
+    for (var i = 0; i < subs.length; i++) {
+      subCompanyMap[subs[i].submissionId] = subs[i].companyId || DEFAULT_COMPANY_ID;
+    }
+  }
+  return backfillModuleCompanyIdTabs_(spreadsheet, getOoPhase2Specs_(), function (sheetName, row) {
+    if (sheetName === OO_SHEET_NAMES.INTERVIEWS) {
+      return subCompanyMap[String(row[1] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    return subCompanyMap[String(row[2] || '').trim()] || DEFAULT_COMPANY_ID;
+  });
+}
+

@@ -443,6 +443,7 @@ function createAppsScriptHarness() {
         return blobObj;
       },
     },
+    DEFAULT_COMPANY_ID: 'COMP-DEFAULT',
     getTrackerSpreadsheet_: () => ss,
     ensureTrackerSheet_,
     trackerJsonResponse_: (payload: any) => payload,

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
+import { getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
@@ -31,8 +32,11 @@ export function ProfilePipelineSummaryCard({
   showRequirementBreakdown = true,
   showTrackingTable = false,
 }: ProfilePipelineSummaryCardProps) {
-  const { token, handleAuthFailure } = useAuth();
-  const { state } = useTracker();
+  const { token, user, handleAuthFailure } = useAuth();
+  const { state, selectedCompanyId } = useTracker();
+  const location = useLocation();
+  const basePath = getWorkspaceBasePath(location.pathname);
+  const companyScopeFilter = user?.role === 'SUPER_ADMIN' ? selectedCompanyId : undefined;
 
   const [summary, setSummary] = useState<ProfileSummaryResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -56,6 +60,7 @@ export function ProfilePipelineSummaryCard({
     fetchProfileSummary(token, {
       dateFrom: dateFrom || undefined,
       dateTo: dateTo || undefined,
+      ...(companyScopeFilter ? { companyId: companyScopeFilter } : {}),
     })
       .then((res) => {
         if (active) setSummary(res);
@@ -76,7 +81,7 @@ export function ProfilePipelineSummaryCard({
     return () => {
       active = false;
     };
-  }, [token, dateFrom, dateTo, handleAuthFailure]);
+  }, [token, dateFrom, dateTo, companyScopeFilter, handleAuthFailure]);
 
   const totals = summary?.totals ?? {
     totalSubmitted: 0,
@@ -88,9 +93,9 @@ export function ProfilePipelineSummaryCard({
     joined: 0,
   };
 
-  const managePath = mode === 'admin' ? '/admin/profiles' : '/recruiter/profiles';
+  const managePath = mode === 'admin' ? `${basePath}/profiles` : '/recruiter/profiles';
   const reqBasePath =
-    mode === 'admin' ? '/admin/requirements' : '/recruiter/requirements';
+    mode === 'admin' ? `${basePath}/requirements` : '/recruiter/requirements';
 
   return (
     <div className="space-y-4">

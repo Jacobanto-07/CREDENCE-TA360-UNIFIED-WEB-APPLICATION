@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   AlertCircle,
   Bot,
@@ -15,7 +16,9 @@ import {
 } from 'lucide-react';
 import { CalendarConnectionCard } from '../../components/interviews/CalendarConnectionCard';
 import { FollowupAutomationPanel } from '../../components/interviews/FollowupAutomationPanel';
+import { InterviewCalendarView } from '../../components/interviews/InterviewCalendarView';
 import { InterviewSchedulerModal } from '../../components/interviews/InterviewSchedulerModal';
+import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
@@ -84,8 +87,11 @@ const EMPTY_CAPABILITIES: BackendAutomationCapabilities = {
 
 export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps) {
   const isAdmin = mode === 'admin';
+  const location = useLocation();
+  const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
   const { token, user, handleAuthFailure } = useAuth();
-  const { state } = useTracker();
+  const { state, selectedCompanyId } = useTracker();
+  const companyScopeFilter = user?.role === 'SUPER_ADMIN' ? selectedCompanyId : undefined;
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('schedule');
   const [loading, setLoading] = useState(true);
@@ -109,6 +115,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
 
   const [schedulerOpen, setSchedulerOpen] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<InterviewScheduleRecord | null>(null);
+  const [scheduleDisplayMode, setScheduleDisplayMode] = useState<'calendar' | 'table'>('calendar');
 
   const [cancelTarget, setCancelTarget] = useState<InterviewScheduleRecord | null>(null);
   const [cancelReason, setCancelReason] = useState('Rescheduling / schedule change requested.');
@@ -121,8 +128,8 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
   const [completing, setCompleting] = useState(false);
 
   useEffect(() => {
-    document.title = `Interviews & AI Follow-up — ${isAdmin ? 'Admin' : 'Recruiter'} Portal | Credence TA360`;
-  }, [isAdmin]);
+    document.title = `Interviews & AI Follow-up — ${portalLabel} | Credence TA360`;
+  }, [portalLabel]);
 
   const loadWorkspace = useCallback(async () => {
     if (!token) return;
@@ -130,10 +137,10 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
     setError(null);
     try {
       const [profilesRes, schedRes, calRes, fuRes] = await Promise.all([
-        fetchProfileSubmissions(token),
-        fetchInterviewSchedules(token),
+        fetchProfileSubmissions(token, companyScopeFilter ? { companyId: companyScopeFilter } : {}),
+        fetchInterviewSchedules(token, undefined, companyScopeFilter),
         fetchCalendarStatus(token),
-        fetchFollowupOverview(token),
+        fetchFollowupOverview(token, undefined, companyScopeFilter),
       ]);
       setCandidates(profilesRes);
       setSchedules(schedRes.schedules);
@@ -153,7 +160,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
     } finally {
       setLoading(false);
     }
-  }, [token, handleAuthFailure]);
+  }, [token, companyScopeFilter, handleAuthFailure]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -381,8 +388,8 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
             onDisconnect={handleDisconnectProvider}
           />
 
-          <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-xl border border-slate-200 p-4">
               <div>
                 <h2 className="font-display text-base font-semibold text-slate-900">
                   {isAdmin ? 'Team Interview Schedule' : 'My Interview Schedule'}
@@ -392,7 +399,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <input
                   type="search"
                   value={searchQuery}
@@ -413,123 +420,161 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
                   <option value="Cancelled">Cancelled</option>
                   <option value="all">All Interviews</option>
                 </select>
+
+                <div className="inline-flex rounded-lg border border-slate-300 p-0.5 bg-slate-50 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setScheduleDisplayMode('calendar')}
+                    className={`px-3 py-1.5 rounded-md transition-colors ${
+                      scheduleDisplayMode === 'calendar' ? 'bg-white text-slate-900 shadow-sm font-semibold' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Calendar Grid
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScheduleDisplayMode('table')}
+                    className={`px-3 py-1.5 rounded-md transition-colors ${
+                      scheduleDisplayMode === 'table' ? 'bg-white text-slate-900 shadow-sm font-semibold' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Table View
+                  </button>
+                </div>
               </div>
             </div>
 
-            {loading && schedules.length === 0 ? (
-              <div className="p-10 flex items-center justify-center gap-2 text-xs text-slate-500">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Loading interview schedule...</span>
-              </div>
-            ) : filteredSchedules.length === 0 ? (
-              <div className="p-10 text-center space-y-2">
-                <p className="text-sm font-medium text-slate-900">No scheduled interviews found</p>
-                <p className="text-xs text-slate-500">
-                  Use Schedule Interview to check availability and send calendar invites to candidates and interviewers on any email provider.
-                </p>
-              </div>
+            {scheduleDisplayMode === 'calendar' ? (
+              <InterviewCalendarView
+                schedules={filteredSchedules}
+                requirementMap={requirementMap}
+                onScheduleClick={(s) => {
+                  setEditingSchedule(s);
+                  setSchedulerOpen(true);
+                }}
+                onNewSchedule={() => {
+                  setEditingSchedule(null);
+                  setSchedulerOpen(true);
+                }}
+              />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[920px] text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <tr>
-                      <th className="py-3 px-4">Candidate &amp; Role</th>
-                      <th className="py-3 px-4">Round</th>
-                      <th className="py-3 px-4">Date &amp; Time</th>
-                      <th className="py-3 px-4">Interviewer</th>
-                      <th className="py-3 px-4">Meeting</th>
-                      <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-4 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {filteredSchedules.map((s) => {
-                      const isActive =
-                        s.scheduleStatus === 'Scheduled' || s.scheduleStatus === 'Rescheduled';
-                      return (
-                        <tr key={s.scheduleId} className="hover:bg-slate-50/70 align-top">
-                          <td className="py-3.5 px-4">
-                            <p className="font-semibold text-slate-900 text-sm">{s.candidateName}</p>
-                            <p className="text-slate-600">{requirementMap.get(s.requirementId) || s.requirementId}</p>
-                            <p className="text-[11px] text-slate-500 font-mono mt-0.5">{s.candidateEmail}</p>
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <p className="font-medium text-slate-900">{s.roundName}</p>
-                            <p className="text-[11px] text-slate-500 font-mono">Seq #{s.icsSequence}</p>
-                          </td>
-                          <td className="py-3.5 px-4 font-mono text-slate-700">
-                            {formatDateTimeRange(s.startTimeIso, s.endTimeIso, s.timezone)}
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <p className="font-medium text-slate-900">{s.interviewerName}</p>
-                            <p className="text-[11px] text-slate-500 font-mono">{s.interviewerEmail}</p>
-                          </td>
-                          <td className="py-3.5 px-4">
-                            {s.meetUrl && isActive ? (
-                              <a
-                                href={s.meetUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium whitespace-nowrap"
-                              >
-                                <Video className="h-3.5 w-3.5" />
-                                <span>Join</span>
-                                <ExternalLink className="h-3 w-3 opacity-80" />
-                              </a>
-                            ) : (
-                              <span className="text-slate-500 capitalize">
-                                {s.calendarProvider.replace('_', ' ')}
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <span
-                              className={`inline-block px-2 py-0.5 rounded border text-[11px] font-medium ${statusBadgeClass(
-                                s.scheduleStatus
-                              )}`}
-                            >
-                              {s.scheduleStatus}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
-                            {isActive && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingSchedule(s);
-                                    setSchedulerOpen(true);
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-medium text-slate-700"
-                                >
-                                  Reschedule
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setCompleteTarget(s)}
-                                  className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 font-medium text-emerald-800"
-                                >
-                                  Complete
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setCancelTarget(s)}
-                                  className="px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 font-medium text-red-700 inline-flex items-center gap-1"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                  <span>Cancel</span>
-                                </button>
-                              </>
-                            )}
-                          </td>
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                {loading && schedules.length === 0 ? (
+                  <div className="p-10 flex items-center justify-center gap-2 text-xs text-slate-500">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Loading interview schedule...</span>
+                  </div>
+                ) : filteredSchedules.length === 0 ? (
+                  <div className="p-10 text-center space-y-2">
+                    <p className="text-sm font-medium text-slate-900">No scheduled interviews found</p>
+                    <p className="text-xs text-slate-500">
+                      Use Schedule Interview to check availability and send calendar invites to candidates and interviewers on any email provider.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse min-w-[920px] text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                        <tr>
+                          <th className="py-3 px-4">Candidate &amp; Role</th>
+                          <th className="py-3 px-4">Round</th>
+                          <th className="py-3 px-4">Date &amp; Time</th>
+                          <th className="py-3 px-4">Interviewer</th>
+                          <th className="py-3 px-4">Meeting</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {filteredSchedules.map((s) => {
+                          const isActive =
+                            s.scheduleStatus === 'Scheduled' || s.scheduleStatus === 'Rescheduled';
+                          return (
+                            <tr key={s.scheduleId} className="hover:bg-slate-50/70 align-top">
+                              <td className="py-3.5 px-4">
+                                <p className="font-semibold text-slate-900 text-sm">{s.candidateName}</p>
+                                <p className="text-slate-600">{requirementMap.get(s.requirementId) || s.requirementId}</p>
+                                <p className="text-[11px] text-slate-500 font-mono mt-0.5">{s.candidateEmail}</p>
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <p className="font-medium text-slate-900">{s.roundName}</p>
+                                <p className="text-[11px] text-slate-500 font-mono">Seq #{s.icsSequence}</p>
+                              </td>
+                              <td className="py-3.5 px-4 font-mono text-slate-700">
+                                {formatDateTimeRange(s.startTimeIso, s.endTimeIso, s.timezone)}
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <p className="font-medium text-slate-900">{s.interviewerName}</p>
+                                <p className="text-[11px] text-slate-500 font-mono">{s.interviewerEmail}</p>
+                              </td>
+                              <td className="py-3.5 px-4">
+                                {s.meetUrl && isActive ? (
+                                  <a
+                                    href={s.meetUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium whitespace-nowrap"
+                                  >
+                                    <Video className="h-3.5 w-3.5" />
+                                    <span>Join</span>
+                                    <ExternalLink className="h-3 w-3 opacity-80" />
+                                  </a>
+                                ) : (
+                                  <span className="text-slate-500 capitalize">
+                                    {s.calendarProvider.replace('_', ' ')}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded border text-[11px] font-medium ${statusBadgeClass(
+                                    s.scheduleStatus
+                                  )}`}
+                                >
+                                  {s.scheduleStatus}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
+                                {isActive && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingSchedule(s);
+                                        setSchedulerOpen(true);
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-medium text-slate-700"
+                                    >
+                                      Reschedule
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setCompleteTarget(s)}
+                                      className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 font-medium text-emerald-800"
+                                    >
+                                      Complete
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setCancelTarget(s)}
+                                      className="px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 font-medium text-red-700 inline-flex items-center gap-1"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      <span>Cancel</span>
+                                    </button>
+                                  </>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             )}
-          </section>
+          </div>
         </div>
       ) : activeTab === 'chatbot' && token ? (
         <FollowupAutomationPanel

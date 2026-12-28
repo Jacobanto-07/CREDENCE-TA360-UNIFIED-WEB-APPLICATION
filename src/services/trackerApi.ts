@@ -2,11 +2,14 @@ import { APPS_SCRIPT_ENDPOINT } from '../config/registrationSchema';
 import { normalizeEndpointUrl } from '../utils/endpointUrl';
 import type { AuthUser, OtpChallengeInfo } from '../types/auth';
 import type {
+  CompanyRecord,
+  CompanyStatus,
   DailySubmission,
   DailyTarget,
   HiringRequirement,
   JdSource,
   MonthlyTarget,
+  PlatformSettingRecord,
   RequirementPriority,
   RequirementStatus,
   TrackerRole,
@@ -51,6 +54,7 @@ export interface UpsertUserInput {
   email: string;
   role: TrackerRole;
   status: UserStatus;
+  companyId?: string;
 }
 
 export interface UpsertRequirementInput {
@@ -62,6 +66,7 @@ export interface UpsertRequirementInput {
   assignedRecruiterIds: string[];
   priority: RequirementPriority;
   status: RequirementStatus;
+  companyId?: string;
   companyName?: string;
   experience?: string;
   skills?: string;
@@ -207,6 +212,8 @@ export async function postAppsScriptTracker<T>(
 
 function normalizeTrackerState(remote: Partial<TrackerState>): TrackerState {
   return {
+    companies: Array.isArray(remote.companies) ? remote.companies : undefined,
+    activeCompanyId: remote.activeCompanyId ?? null,
     users: Array.isArray(remote.users) ? remote.users : [],
     requirements: Array.isArray(remote.requirements) ? remote.requirements : [],
     targets: dedupeTargets(Array.isArray(remote.targets) ? remote.targets : []),
@@ -256,20 +263,87 @@ export async function logoutTrackerSession(
   });
 }
 
-export async function fetchTrackerState(token: string): Promise<{
+export async function fetchTrackerState(
+  token: string,
+  companyId?: string
+): Promise<{
   state: TrackerState;
   meta: TrackerSyncMeta;
 }> {
   if (!token) {
     throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
   }
-  const remote = await postAppsScriptTracker<TrackerState>('tracker.getState', {
-    token,
-  });
+  const payload: Record<string, unknown> = { token };
+  if (companyId && companyId !== 'ALL') {
+    payload.companyId = companyId;
+  } else if (companyId === 'ALL') {
+    payload.companyId = 'ALL';
+  }
+  const remote = await postAppsScriptTracker<TrackerState>('tracker.getState', payload);
   return {
     state: normalizeTrackerState(remote),
     meta: { backendSynced: true },
   };
+}
+
+export async function fetchCompanies(token: string): Promise<CompanyRecord[]> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{ companies?: CompanyRecord[] }>(
+    'tracker.company.list',
+    { token }
+  );
+  return Array.isArray(remote.companies) ? remote.companies : [];
+}
+
+export async function upsertCompany(
+  token: string,
+  company: {
+    companyId?: string;
+    companyName: string;
+    status: CompanyStatus;
+  }
+): Promise<CompanyRecord> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{ company: CompanyRecord }>(
+    'tracker.company.upsert',
+    { token, company }
+  );
+  return remote.company;
+}
+
+export async function fetchPlatformSettings(
+  token: string
+): Promise<PlatformSettingRecord[]> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{ settings?: PlatformSettingRecord[] }>(
+    'tracker.settings.get',
+    { token }
+  );
+  return Array.isArray(remote.settings) ? remote.settings : [];
+}
+
+export async function upsertPlatformSetting(
+  token: string,
+  setting: {
+    settingKey: string;
+    settingValue: string;
+    description?: string;
+  }
+): Promise<PlatformSettingRecord> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{ setting: PlatformSettingRecord }>(
+    'tracker.settings.upsert',
+    { token, setting }
+  );
+  return remote.setting;
 }
 
 export async function upsertTrackerUser(
@@ -290,6 +364,7 @@ export async function upsertTrackerUser(
       email: input.email.trim().toLowerCase(),
       role: input.role,
       status: input.status,
+      ...(input.companyId?.trim() ? { companyId: input.companyId.trim() } : {}),
     },
   });
 
@@ -323,6 +398,9 @@ export async function upsertRequirement(
     status: input.status,
   };
 
+  if (input.companyId?.trim()) {
+    requirementPayload.companyId = input.companyId.trim();
+  }
   if (input.companyName !== undefined) {
     requirementPayload.companyName = input.companyName.trim();
   }

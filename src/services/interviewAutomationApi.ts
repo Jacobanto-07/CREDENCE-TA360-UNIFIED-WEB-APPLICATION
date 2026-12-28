@@ -2,6 +2,7 @@ import { postAppsScriptTracker, TrackerApiError } from './trackerApi';
 import type {
   AvailabilityCheckResult,
   BackendAutomationCapabilities,
+  CalendarConnectionMeta,
   CalendarProvider,
   CalendarStatusResponse,
   CandidateConsent,
@@ -180,9 +181,11 @@ export async function startCalendarOAuthFlow(
   requireToken(token);
   const returnOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
-  let resp: Response;
+  let authorizeUrl: string | null = null;
+
+  // 1. Try Express route if available
   try {
-    resp = await fetch('/api/calendar/oauth/authorize-url', {
+    const resp = await fetch('/api/calendar/oauth/authorize-url', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -190,29 +193,49 @@ export async function startCalendarOAuthFlow(
       },
       body: JSON.stringify({ provider, returnOrigin }),
     });
+
+    if (resp.ok) {
+      const parsed = (await resp.json().catch(() => null)) as {
+        success?: boolean;
+        code?: string;
+        message?: string;
+        data?: { authorizeUrl?: string };
+      } | null;
+      if (parsed?.success && parsed.data?.authorizeUrl) {
+        authorizeUrl = parsed.data.authorizeUrl;
+      }
+    }
   } catch {
-    throw new TrackerApiError(
-      'OAUTH_SERVER_UNAVAILABLE',
-      'Interactive Calendar OAuth server is unavailable in static preview. You can still send universal .ics invitations from any email provider.'
-    );
+    // Express absent or network error; fall through to Apps Script
   }
 
-  const parsed = (await resp.json().catch(() => null)) as {
-    success?: boolean;
-    code?: string;
-    message?: string;
-    data?: { authorizeUrl?: string };
-  } | null;
-
-  if (!resp.ok || !parsed?.success || !parsed.data?.authorizeUrl) {
-    throw new TrackerApiError(
-      parsed?.code || 'CALENDAR_OAUTH_UNAVAILABLE',
-      parsed?.message ||
-        'Unable to initialize Calendar OAuth connection. Check server OAuth credentials.'
-    );
+  // 2. Apps Script fallback for standalone operation
+  if (!authorizeUrl) {
+    try {
+      const gasRes = await postInterviewAutomationAction<{ authorizeUrl?: string }>(
+        'tracker.calendar.getAuthorizeUrl',
+        { token, provider, returnOrigin }
+      );
+      if (gasRes?.authorizeUrl) {
+        authorizeUrl = gasRes.authorizeUrl;
+      }
+    } catch (gasErr) {
+      if (isUnsupportedTrackerActionError(gasErr)) {
+        throw new TrackerApiError(
+          'OAUTH_SERVER_UNAVAILABLE',
+          'Calendar OAuth requires GOOGLE_CALENDAR_CLIENT_ID configured in Apps Script Properties. Universal .ics email invitations remain active.'
+        );
+      }
+      throw gasErr;
+    }
   }
 
-  const authorizeUrl = parsed.data.authorizeUrl;
+  if (!authorizeUrl) {
+    throw new TrackerApiError(
+      'CALENDAR_OAUTH_UNAVAILABLE',
+      'Unable to initialize Calendar OAuth connection. Check OAuth credentials in Apps Script properties or server config.'
+    );
+  }
   const popup = window.open(
     authorizeUrl,
     'ta360-calendar-oauth',
@@ -300,6 +323,26 @@ export async function disconnectCalendarProvider(
   });
 }
 
+export async function saveCalendarConnection(
+  token: string,
+  input: {
+    provider: CalendarProvider;
+    accountEmail: string;
+    accessToken: string;
+    refreshToken?: string;
+    displayName?: string;
+    scopes?: string;
+    expiresIn?: number;
+  }
+): Promise<CalendarConnectionMeta> {
+  requireToken(token);
+  const res = await postInterviewAutomationAction<{ connection: CalendarConnectionMeta }>(
+    'tracker.calendar.saveConnection',
+    { token, ...input }
+  );
+  return res.connection;
+}
+
 export async function checkInterviewAvailability(
   token: string,
   input: {
@@ -320,13 +363,16 @@ export async function checkInterviewAvailability(
 
 export async function fetchInterviewSchedules(
   token: string,
-  submissionId?: string
+  submissionId?: string,
+  companyId?: string
 ): Promise<ScheduleListResponse> {
   requireToken(token);
-  const res = await postInterviewAutomationAction<ScheduleListResponse>('tracker.schedule.list', {
+  const payload: Record<string, unknown> & { token: string } = {
     token,
     submissionId,
-  });
+  };
+  if (companyId) payload.companyId = companyId;
+  const res = await postInterviewAutomationAction<ScheduleListResponse>('tracker.schedule.list', payload);
   return {
     schedules: Array.isArray(res.schedules) ? res.schedules : [],
     calendarConnection: res.calendarConnection ?? null,
@@ -395,13 +441,16 @@ export async function completeInterviewSchedule(
 
 export async function fetchFollowupOverview(
   token: string,
-  submissionId?: string
+  submissionId?: string,
+  companyId?: string
 ): Promise<FollowupOverviewResponse> {
   requireToken(token);
-  const res = await postInterviewAutomationAction<FollowupOverviewResponse>('tracker.followup.overview', {
+  const payload: Record<string, unknown> & { token: string } = {
     token,
     submissionId,
-  });
+  };
+  if (companyId) payload.companyId = companyId;
+  const res = await postInterviewAutomationAction<FollowupOverviewResponse>('tracker.followup.overview', payload);
   return {
     rules: Array.isArray(res.rules) ? res.rules : [],
     consents: Array.isArray(res.consents) ? res.consents : [],

@@ -7,6 +7,10 @@ export interface AuthUser {
   name: string;
   email: string;
   role: UserRole;
+  displayRole?: string;
+  companyId?: string;
+  companyName?: string;
+  managerId?: string;
 }
 
 export interface OtpChallengeInfo {

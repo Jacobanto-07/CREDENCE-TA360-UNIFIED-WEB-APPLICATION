@@ -21,12 +21,17 @@ function requireToken(token: string | null): string {
 }
 
 export async function fetchOffersOnboardingWorkspace(
-  token: string
+  token: string,
+  companyId?: string
 ): Promise<OffersOnboardingWorkspace> {
   requireToken(token);
+  const payload: Record<string, unknown> = { token };
+  if (companyId) {
+    payload.companyId = companyId;
+  }
   const res = await postAppsScriptTracker<OffersOnboardingWorkspace>(
     'tracker.offer.getWorkspace',
-    { token }
+    payload
   );
   return {
     candidates: Array.isArray(res.candidates) ? res.candidates : [],

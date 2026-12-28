@@ -52,6 +52,7 @@ var PROFILE_HEADERS = {
     'updatedAt',
     'updatedBy',
     'location',
+    'companyId',
   ],
   STAGE_HISTORY: [
     'historyId',
@@ -64,6 +65,7 @@ var PROFILE_HEADERS = {
     'changedAt',
     'changedBy',
     'notes',
+    'companyId',
   ],
   RESUME_TEXT_CACHE: [
     'resumeFileId',
@@ -75,6 +77,7 @@ var PROFILE_HEADERS = {
     'extractionStatus',
     'extractionMessage',
     'extractedAt',
+    'companyId',
   ],
 };
 
@@ -98,91 +101,100 @@ function dispatchProfileSubmissionAction_(action, body) {
   }
 
   try {
+    var profileAuth =
+      typeof enforcePhase1UnmigratedModuleGate_ === 'function'
+        ? authorizeTracker_(body)
+        : authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER', 'Recruiter', 'RECRUITER']);
+    if (typeof enforcePhase1UnmigratedModuleGate_ === 'function') {
+      enforcePhase1UnmigratedModuleGate_(profileAuth, 'Profile Submissions');
+    }
+    var psAllowed =
+      typeof isPlatformAdminRole_ === 'function'
+        ? isPlatformAdminRole_(profileAuth.role) ||
+          isCompanyAdminRole_(profileAuth.role) ||
+          isRecruiterRole_(profileAuth.role)
+        : profileAuth.role === 'SUPER_ADMIN' ||
+          profileAuth.role === 'Admin' ||
+          profileAuth.role === 'Manager' ||
+          profileAuth.role === 'Recruiter';
+    if (!psAllowed) {
+      throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
+    }
+
     if (action === 'tracker.profile.create') {
-      var createAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileCreate_(body.profile || body, createAuth),
+        data: handleProfileCreate_(body.profile || body, profileAuth),
       });
     }
 
     if (action === 'tracker.profile.update') {
-      var updateAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileUpdate_(body.profile || body, updateAuth),
+        data: handleProfileUpdate_(body.profile || body, profileAuth),
       });
     }
 
     if (action === 'tracker.profile.list') {
-      var listAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileList_(body.filters || body, listAuth),
+        data: handleProfileList_(body.filters || body, profileAuth),
       });
     }
 
     if (action === 'tracker.profile.getById') {
-      var getAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileGetById_(body.submissionId || body, getAuth),
+        data: handleProfileGetById_(body.submissionId || body, profileAuth),
       });
     }
 
     if (action === 'tracker.profile.listByRequirement') {
-      var reqAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileListByRequirement_(body.requirementId || body, reqAuth),
+        data: handleProfileListByRequirement_(body.requirementId || body, profileAuth),
       });
     }
 
     if (action === 'tracker.profile.updateStage') {
-      var stageAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileUpdateStage_(body.stageUpdate || body, stageAuth),
+        data: handleProfileUpdateStage_(body.stageUpdate || body, profileAuth),
       });
     }
 
     if (action === 'tracker.profile.getStageHistory') {
-      var histAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileGetStageHistory_(body.submissionId || body, histAuth),
+        data: handleProfileGetStageHistory_(body.submissionId || body, profileAuth),
       });
     }
 
     if (action === 'tracker.profile.getSummary') {
-      var sumAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileGetSummary_(body.filters || body, sumAuth),
+        data: handleProfileGetSummary_(body.filters || body, profileAuth),
       });
     }
 
     if (action === 'tracker.profile.getResumeCorpus') {
-      var corpusAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileGetResumeCorpus_(body, corpusAuth),
+        data: handleProfileGetResumeCorpus_(body, profileAuth),
       });
     }
 
     if (action === 'tracker.profile.matchCandidates') {
-      var matchAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileMatchCandidates_(body, matchAuth),
+        data: handleProfileMatchCandidates_(body, profileAuth),
       });
     }
 
     if (action === 'tracker.profile.parseResume') {
-      var parseAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleProfileParseResume_(body.resume || body, parseAuth),
+        data: handleProfileParseResume_(body.resume || body, profileAuth),
       });
     }
 
@@ -241,12 +253,22 @@ function handleProfileCreate_(input, auth) {
       throw trackerError_('NOT_FOUND', 'Requirement not found: ' + requirementId);
     }
 
+    var reqCompanyId = String(requirement.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, reqCompanyId, 'Requirement ' + requirementId);
+    }
+
+    var isRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'Recruiter';
+
     // Determine recruiterId strictly from authenticated session for Recruiters
-    var recruiterId = auth.role === 'Recruiter'
+    var recruiterId = isRecruiter
       ? auth.userId
       : String(input.recruiterId || auth.userId).trim();
 
-    if (auth.role === 'Recruiter') {
+    if (isRecruiter) {
       if (input.recruiterId && String(input.recruiterId).trim() !== auth.userId) {
         throw trackerError_(
           'FORBIDDEN',
@@ -269,6 +291,15 @@ function handleProfileCreate_(input, auth) {
       var recruiterObj = findUserById_(users, recruiterId);
       if (!recruiterObj) {
         throw trackerError_('VALIDATION_ERROR', 'Selected recruiter account not found.');
+      }
+      if (
+        !(typeof isPlatformAdminRole_ === 'function' && isPlatformAdminRole_(auth.role)) &&
+        String(recruiterObj.companyId || DEFAULT_COMPANY_ID) !== reqCompanyId
+      ) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Selected recruiter belongs to another organization.'
+        );
       }
     }
 
@@ -313,6 +344,7 @@ function handleProfileCreate_(input, auth) {
       updatedAt: now,
       updatedBy: updatedBy,
       location: fields.location,
+      companyId: reqCompanyId,
     };
 
     profileSheet.appendRow(profileRecordToRow_(record));
@@ -348,7 +380,14 @@ function handleProfileUpdate_(input, auth) {
     }
 
     var current = existing[matchIdx];
-    if (auth.role === 'Recruiter' && current.recruiterId !== auth.userId) {
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, current.companyId, 'Profile submission');
+    }
+    var isRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'Recruiter';
+    if (isRecruiter && current.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only edit your own submitted profiles.');
     }
 
@@ -405,6 +444,7 @@ function handleProfileUpdate_(input, auth) {
       updatedAt: now,
       updatedBy: formatActorLabel_(auth),
       location: fields.location,
+      companyId: current.companyId || DEFAULT_COMPANY_ID,
     };
 
     var rowNumber = findProfileSheetRowNumber_(profileSheet, current.submissionId);
@@ -429,18 +469,30 @@ function handleProfileList_(filters, auth) {
 
   var reqRecruiterId = filters && filters.recruiterId ? String(filters.recruiterId).trim() : '';
   var reqRequirementId = filters && filters.requirementId ? String(filters.requirementId).trim() : '';
+  var reqCompanyId = filters && filters.companyId ? String(filters.companyId).trim() : '';
+  if (typeof resolveEffectiveCompanyScope_ === 'function') {
+    resolveEffectiveCompanyScope_(auth, reqCompanyId);
+  }
+  var isRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
 
-  if (auth.role === 'Recruiter') {
-    if (reqRecruiterId && reqRecruiterId !== auth.userId) {
-      throw trackerError_('FORBIDDEN', 'Recruiters can only access their own submitted profiles.');
+  if (reqRequirementId) {
+    var requirements = readRequirementsRows_(reqSheet);
+    var reqObj = findRequirementById_(requirements, reqRequirementId);
+    if (reqObj && typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, reqObj.companyId, 'Requirement ' + reqRequirementId);
     }
-    if (reqRequirementId) {
-      var requirements = readRequirementsRows_(reqSheet);
-      var reqObj = findRequirementById_(requirements, reqRequirementId);
+    if (isRecruiter) {
       if (!reqObj || reqObj.assignedRecruiterIds.indexOf(auth.userId) === -1) {
         throw trackerError_('FORBIDDEN', 'You are not assigned to requirement ' + reqRequirementId + '.');
       }
     }
+  }
+
+  if (isRecruiter && reqRecruiterId && reqRecruiterId !== auth.userId) {
+    throw trackerError_('FORBIDDEN', 'Recruiters can only access their own submitted profiles.');
   }
 
   var filtered = filterProfiles_(allProfiles, filters || {}, auth);
@@ -471,7 +523,14 @@ function handleProfileGetById_(rawInput, auth) {
   }
 
   var profile = allProfiles[idx];
-  if (auth.role === 'Recruiter' && profile.recruiterId !== auth.userId) {
+  if (typeof enforceRecordCompanyAccess_ === 'function') {
+    enforceRecordCompanyAccess_(auth, profile.companyId, 'Candidate profile');
+  }
+  var isRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+  if (isRecruiter && profile.recruiterId !== auth.userId) {
     throw trackerError_('FORBIDDEN', 'You are not authorized to view this candidate profile.');
   }
 
@@ -504,13 +563,20 @@ function handleProfileListByRequirement_(rawInput, auth) {
     throw trackerError_('NOT_FOUND', 'Requirement not found: ' + requirementId);
   }
 
-  if (auth.role === 'Recruiter' && requirement.assignedRecruiterIds.indexOf(auth.userId) === -1) {
+  if (typeof enforceRecordCompanyAccess_ === 'function') {
+    enforceRecordCompanyAccess_(auth, requirement.companyId, 'Requirement ' + requirementId);
+  }
+  var isRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+  if (isRecruiter && requirement.assignedRecruiterIds.indexOf(auth.userId) === -1) {
     throw trackerError_('FORBIDDEN', 'You are not assigned to requirement ' + requirementId + '.');
   }
 
   var profiles = readProfileSubmissionRows_(profileSheet).filter(function (p) {
     if (p.requirementId !== requirementId) return false;
-    if (auth.role === 'Recruiter' && p.recruiterId !== auth.userId) return false;
+    if (isRecruiter && p.recruiterId !== auth.userId) return false;
     return true;
   });
 
@@ -549,7 +615,14 @@ function handleProfileUpdateStage_(input, auth) {
     }
 
     var current = existing[idx];
-    if (auth.role === 'Recruiter' && current.recruiterId !== auth.userId) {
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, current.companyId, 'Profile submission');
+    }
+    var isRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'Recruiter';
+    if (isRecruiter && current.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only update stages on your own submitted profiles.');
     }
 
@@ -584,6 +657,7 @@ function handleProfileUpdateStage_(input, auth) {
       updatedAt: now,
       updatedBy: actor,
       location: current.location,
+      companyId: current.companyId || DEFAULT_COMPANY_ID,
     };
 
     var stageKeys = ['shortlistStatus', 'interviewStatus', 'selectionStatus', 'offerStatus'];
@@ -673,6 +747,7 @@ function handleProfileUpdateStage_(input, auth) {
         entry.changedAt,
         sanitizeCell_(entry.changedBy),
         sanitizeCell_(entry.notes),
+        updated.companyId || DEFAULT_COMPANY_ID,
       ]);
     }
 
@@ -725,7 +800,14 @@ function handleProfileGetStageHistory_(rawInput, auth) {
     throw trackerError_('NOT_FOUND', 'Profile submission not found.');
   }
 
-  if (auth.role === 'Recruiter' && allProfiles[idx].recruiterId !== auth.userId) {
+  if (typeof enforceRecordCompanyAccess_ === 'function') {
+    enforceRecordCompanyAccess_(auth, allProfiles[idx].companyId, 'Profile submission');
+  }
+  var isRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+  if (isRecruiter && allProfiles[idx].recruiterId !== auth.userId) {
     throw trackerError_('FORBIDDEN', 'You are not authorized to view stage history for this profile.');
   }
 
@@ -744,7 +826,15 @@ function handleProfileGetSummary_(filters, auth) {
   var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
   var reqRecruiterId = filters && filters.recruiterId ? String(filters.recruiterId).trim() : '';
 
-  if (auth.role === 'Recruiter' && reqRecruiterId && reqRecruiterId !== auth.userId) {
+  var reqCompanyId = filters && filters.companyId ? String(filters.companyId).trim() : '';
+  if (typeof resolveEffectiveCompanyScope_ === 'function') {
+    resolveEffectiveCompanyScope_(auth, reqCompanyId);
+  }
+  var isRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+  if (isRecruiter && reqRecruiterId && reqRecruiterId !== auth.userId) {
     throw trackerError_('FORBIDDEN', 'Recruiters can only view their own submission summary.');
   }
 
@@ -1068,6 +1158,8 @@ function readProfileSubmissionRows_(sheet) {
       updatedAt: normalizeTimestamp_(row[22]),
       updatedBy: unescapeCell_(row[23]),
       location: row.length > 24 ? unescapeCell_(row[24]) : '',
+      companyId:
+        (row.length > 25 ? String(row[25] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -1091,6 +1183,8 @@ function readStageHistoryRows_(sheet) {
       changedAt: normalizeTimestamp_(row[7]),
       changedBy: unescapeCell_(row[8]),
       notes: unescapeCell_(row[9]),
+      companyId:
+        (row.length > 10 ? String(row[10] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -1123,11 +1217,20 @@ function profileRecordToRow_(record) {
     record.updatedAt,
     sanitizeCell_(record.updatedBy),
     sanitizeCell_(record.location || ''),
+    record.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
 function filterProfiles_(profiles, filters, auth) {
-  var recruiterFilter = auth.role === 'Recruiter'
+  var isRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+  var companyScope =
+    typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(auth, filters && filters.companyId)
+      : '';
+  var recruiterFilter = isRecruiter
     ? auth.userId
     : String((filters && filters.recruiterId) || '').trim();
   var reqFilter = String((filters && filters.requirementId) || '').trim();
@@ -1139,6 +1242,7 @@ function filterProfiles_(profiles, filters, auth) {
   var search = String((filters && filters.search) || '').trim().toLowerCase();
 
   return profiles.filter(function (p) {
+    if (companyScope && (p.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
     if (recruiterFilter && p.recruiterId !== recruiterFilter) return false;
     if (reqFilter && p.requirementId !== reqFilter) return false;
     if (locationFilter && String(p.location || '').toLowerCase().indexOf(locationFilter) === -1) {
@@ -1262,10 +1366,23 @@ function handleProfileGetResumeCorpus_(body, auth) {
     reqTitleMap[requirements[ri].requirementId] = requirements[ri].jobTitle || requirements[ri].requirementId;
   }
 
-  // Strict RBAC: Recruiters may only access resumes for candidates they submitted
-  var rbacProfiles = auth && auth.role === 'Recruiter'
-    ? allProfiles.filter(function (p) { return p.recruiterId === auth.userId; })
-    : allProfiles.slice();
+  // Strict RBAC + Tenant Isolation:
+  // - SUPER_ADMIN: all companies (optional body.companyId filter)
+  // - Manager/Admin: own companyId only
+  // - Recruiter: own companyId + own submitted candidates only
+  var corpusCompanyScope =
+    typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(auth, body && body.companyId)
+      : '';
+  var isCorpusRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth && auth.role)
+      : Boolean(auth && auth.role === 'Recruiter');
+  var rbacProfiles = allProfiles.filter(function (p) {
+    if (corpusCompanyScope && (p.companyId || DEFAULT_COMPANY_ID) !== corpusCompanyScope) return false;
+    if (isCorpusRecruiter && p.recruiterId !== auth.userId) return false;
+    return true;
+  });
 
   var filterReqId = body && body.requirementId ? String(body.requirementId).trim() : '';
   var scopedProfiles = filterReqId
@@ -1733,8 +1850,15 @@ function handleProfileMatchCandidates_(body, auth) {
     );
   }
 
-  var scope = auth && auth.role === 'Recruiter' ? 'recruiter' : 'all';
-  var corpus = handleProfileGetResumeCorpus_({ refreshCache: refreshCache }, auth);
+  var isMatchRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth && auth.role)
+      : Boolean(auth && auth.role === 'Recruiter');
+  var scope = isMatchRecruiter ? 'recruiter' : 'all';
+  var corpus = handleProfileGetResumeCorpus_(
+    { refreshCache: refreshCache, companyId: body && body.companyId },
+    auth
+  );
   var allCandidates = corpus.candidates || [];
   if (allCandidates.length === 0) {
     return {
@@ -2141,3 +2265,53 @@ function sanitizeParsedResumeSummaryGas_(raw) {
   return out;
 }
 
+/* -------------------------------------------------------------------------- */
+/*                     Phase 2 Multi-Tenant Migration                         */
+/* -------------------------------------------------------------------------- */
+
+function getProfilePhase2Specs_() {
+  return [
+    { sheetName: PROFILE_SHEET_NAMES.SUBMISSIONS, headers: PROFILE_HEADERS.SUBMISSIONS },
+    { sheetName: PROFILE_SHEET_NAMES.STAGE_HISTORY, headers: PROFILE_HEADERS.STAGE_HISTORY },
+    { sheetName: PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE, headers: PROFILE_HEADERS.RESUME_TEXT_CACHE },
+  ];
+}
+
+function dryRunPhase2ProfileSubmissions_(ss) {
+  return inspectModuleCompanyIdTabs_(ss || getTrackerSpreadsheet_(), getProfilePhase2Specs_());
+}
+
+function migratePhase2ProfileSubmissions_(ss) {
+  var spreadsheet = ss || getTrackerSpreadsheet_();
+  var reqSheet = spreadsheet.getSheetByName(TRACKER_SHEET_NAMES.REQUIREMENTS);
+  var reqCompanyMap = {};
+  if (reqSheet) {
+    var reqs = readRequirementsRows_(reqSheet);
+    for (var i = 0; i < reqs.length; i++) {
+      reqCompanyMap[reqs[i].requirementId] = reqs[i].companyId || DEFAULT_COMPANY_ID;
+    }
+  }
+  var fileCompanyMap = {};
+  var subSheet = spreadsheet.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
+  if (subSheet && subSheet.getLastRow() > 1) {
+    var subVals = subSheet.getRange(2, 1, subSheet.getLastRow() - 1, Math.min(26, subSheet.getLastColumn())).getValues();
+    for (var s = 0; s < subVals.length; s++) {
+      var reqId = String(subVals[s][1] || '').trim();
+      var fid = String(subVals[s][12] || '').trim();
+      var comp = (subVals[s].length > 25 ? String(subVals[s][25] || '').trim() : '') || reqCompanyMap[reqId] || DEFAULT_COMPANY_ID;
+      if (fid) fileCompanyMap[fid] = comp;
+    }
+  }
+  return backfillModuleCompanyIdTabs_(spreadsheet, getProfilePhase2Specs_(), function (sheetName, row) {
+    if (sheetName === PROFILE_SHEET_NAMES.SUBMISSIONS) {
+      return reqCompanyMap[String(row[1] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    if (sheetName === PROFILE_SHEET_NAMES.STAGE_HISTORY) {
+      return reqCompanyMap[String(row[2] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    if (sheetName === PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE) {
+      return fileCompanyMap[String(row[0] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    return DEFAULT_COMPANY_ID;
+  });
+}

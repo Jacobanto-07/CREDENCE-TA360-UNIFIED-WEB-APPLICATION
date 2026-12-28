@@ -48,7 +48,7 @@ export function ProfileFormModal({
   onSubmitUpdate,
 }: ProfileFormModalProps) {
   const { token, user, hasRole } = useAuth();
-  const isAdmin = hasRole(['Admin']);
+  const isAdmin = hasRole(['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER']);
   const { state } = useTracker();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const parseAbortRef = useRef<AbortController | null>(null);

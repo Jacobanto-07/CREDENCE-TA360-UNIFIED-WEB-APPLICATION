@@ -1,7 +1,24 @@
-export type TrackerRole = 'Admin' | 'Recruiter';
+export type TrackerRole = 'SUPER_ADMIN' | 'Admin' | 'Manager' | 'MANAGER' | 'Recruiter' | 'RECRUITER';
 export type UserStatus = 'Active' | 'Inactive';
+export type CompanyStatus = 'Active' | 'Inactive';
 export type RequirementPriority = 'High' | 'Medium' | 'Low';
 export type RequirementStatus = 'Open' | 'On Hold' | 'Closed';
+
+export interface CompanyRecord {
+  companyId: string;
+  companyName: string;
+  status: CompanyStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PlatformSettingRecord {
+  settingKey: string;
+  settingValue: string;
+  description?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
 
 export interface TrackerUser {
   userId: string;
@@ -10,6 +27,8 @@ export interface TrackerUser {
   role: TrackerRole;
   status: UserStatus;
   createdAt: string;
+  companyId?: string;
+  managerId?: string;
 }
 
 export type JdSource = 'Manual' | 'AI' | '';
@@ -30,6 +49,7 @@ export interface HiringRequirement {
   skills?: string;
   jobDescription?: string;
   jdSource?: JdSource;
+  companyId?: string;
 }
 
 export interface DailyTarget {
@@ -64,6 +84,8 @@ export interface DailySubmission {
 }
 
 export interface TrackerState {
+  companies?: CompanyRecord[];
+  activeCompanyId?: string | null;
   users: TrackerUser[];
   requirements: HiringRequirement[];
   targets: DailyTarget[];

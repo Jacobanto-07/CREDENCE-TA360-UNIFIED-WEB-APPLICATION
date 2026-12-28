@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   Loader2,
@@ -8,6 +8,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import { matchCandidates } from '../../services/candidateMatchingApi';
@@ -38,6 +39,8 @@ export function DashboardResumeSearchCard({
   mode,
 }: DashboardResumeSearchCardProps) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const basePath = getWorkspaceBasePath(location.pathname);
   const { token, handleAuthFailure } = useAuth();
   const { state } = useTracker();
 
@@ -289,7 +292,7 @@ export function DashboardResumeSearchCard({
           onClose={() => setDetailProfile(null)}
           onEdit={() => {
             setDetailProfile(null);
-            navigate(mode === 'admin' ? '/admin/profiles' : '/recruiter/profiles');
+            navigate(mode === 'admin' ? `${basePath}/profiles` : '/recruiter/profiles');
           }}
           onUpdateStage={handleStageUpdate}
         />

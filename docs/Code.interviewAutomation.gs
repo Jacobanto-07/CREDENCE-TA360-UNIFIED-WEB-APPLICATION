@@ -41,6 +41,7 @@ var IA_HEADERS = {
     'tokenExpiresAt',
     'connectedAt',
     'updatedAt',
+    'companyId',
   ],
   SCHEDULES: [
     'scheduleId',
@@ -73,6 +74,7 @@ var IA_HEADERS = {
     'createdAt',
     'updatedAt',
     'updatedBy',
+    'companyId',
   ],
   FOLLOWUP_RULES: [
     'ruleId',
@@ -84,6 +86,7 @@ var IA_HEADERS = {
     'templateText',
     'updatedAt',
     'updatedBy',
+    'companyId',
   ],
   CONSENTS: [
     'submissionId',
@@ -95,6 +98,7 @@ var IA_HEADERS = {
     'optOutReason',
     'source',
     'updatedAt',
+    'companyId',
   ],
   CONVERSATIONS: [
     'conversationId',
@@ -113,6 +117,7 @@ var IA_HEADERS = {
     'lastInboundAt',
     'lastOutboundAt',
     'updatedAt',
+    'companyId',
   ],
   COMM_LOGS: [
     'messageId',
@@ -131,6 +136,7 @@ var IA_HEADERS = {
     'externalMessageId',
     'errorMessage',
     'createdAt',
+    'companyId',
   ],
 };
 
@@ -222,6 +228,7 @@ function setupInterviewAutomationSheets_(optSpreadsheet) {
         sanitizeCell_(r.templateText),
         now,
         'System Default',
+        DEFAULT_COMPANY_ID,
       ]);
     }
   }
@@ -242,134 +249,155 @@ function dispatchInterviewAutomationAction_(action, body) {
   }
 
   try {
+    var iaAuth =
+      typeof enforcePhase1UnmigratedModuleGate_ === 'function'
+        ? authorizeTracker_(body)
+        : authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER', 'Recruiter', 'RECRUITER']);
+    if (typeof enforcePhase1UnmigratedModuleGate_ === 'function') {
+      enforcePhase1UnmigratedModuleGate_(iaAuth, 'Interview Automation');
+    }
+    var iaAllowed =
+      typeof isPlatformAdminRole_ === 'function'
+        ? isPlatformAdminRole_(iaAuth.role) ||
+          isCompanyAdminRole_(iaAuth.role) ||
+          isRecruiterRole_(iaAuth.role)
+        : iaAuth.role === 'SUPER_ADMIN' ||
+          iaAuth.role === 'Admin' ||
+          iaAuth.role === 'Manager' ||
+          iaAuth.role === 'Recruiter';
+    if (!iaAllowed) {
+      throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
+    }
+
+    function requireIaAdmin_() {
+      var isIaAdmin =
+        typeof isPlatformAdminRole_ === 'function'
+          ? isPlatformAdminRole_(iaAuth.role) || isCompanyAdminRole_(iaAuth.role)
+          : iaAuth.role === 'SUPER_ADMIN' ||
+            iaAuth.role === 'Admin' ||
+            iaAuth.role === 'Manager';
+      if (!iaAuth || !isIaAdmin) {
+        throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
+      }
+      return iaAuth;
+    }
+
     // Public / signed inbound webhook or server-to-Apps-Script helper routes can still require auth or webhook secret
     if (action === 'tracker.calendar.getStatus') {
-      var authCalStatus = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaGetCalendarStatus_(authCalStatus),
+        data: handleIaGetCalendarStatus_(iaAuth),
+      });
+    }
+    if (action === 'tracker.calendar.getAuthorizeUrl') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaGetAuthorizeUrl_(body, iaAuth),
       });
     }
     if (action === 'tracker.calendar.saveConnection') {
-      var authCalSave = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaSaveCalendarConnection_(body, authCalSave),
+        data: handleIaSaveCalendarConnection_(body, iaAuth),
       });
     }
     if (action === 'tracker.calendar.disconnect') {
-      var authCalDisc = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaDisconnectCalendar_(body, authCalDisc),
+        data: handleIaDisconnectCalendar_(body, iaAuth),
       });
     }
     if (action === 'tracker.calendar.checkAvailability') {
-      var authAvail = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaCheckAvailability_(body, authAvail),
+        data: handleIaCheckAvailability_(body, iaAuth),
       });
     }
 
     if (action === 'tracker.schedule.list') {
-      var authSchedList = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaListSchedules_(body, authSchedList),
+        data: handleIaListSchedules_(body, iaAuth),
       });
     }
     if (action === 'tracker.schedule.create') {
-      var authSchedCreate = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaCreateOrRescheduleSchedule_(body, authSchedCreate, false),
+        data: handleIaCreateOrRescheduleSchedule_(body, iaAuth, false),
       });
     }
     if (action === 'tracker.schedule.reschedule') {
-      var authSchedResched = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaCreateOrRescheduleSchedule_(body, authSchedResched, true),
+        data: handleIaCreateOrRescheduleSchedule_(body, iaAuth, true),
       });
     }
     if (action === 'tracker.schedule.cancel') {
-      var authSchedCancel = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaCancelSchedule_(body, authSchedCancel),
+        data: handleIaCancelSchedule_(body, iaAuth),
       });
     }
     if (action === 'tracker.schedule.complete') {
-      var authSchedComp = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaCompleteSchedule_(body, authSchedComp),
+        data: handleIaCompleteSchedule_(body, iaAuth),
       });
     }
 
     if (action === 'tracker.followup.overview') {
-      var authFuOverview = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaFollowupOverview_(body, authFuOverview),
+        data: handleIaFollowupOverview_(body, iaAuth),
       });
     }
     if (action === 'tracker.followup.updateRule') {
-      var authFuRule = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaUpdateFollowupRule_(body, authFuRule),
+        data: handleIaUpdateFollowupRule_(body, requireIaAdmin_()),
       });
     }
     if (action === 'tracker.followup.setConsent') {
-      var authFuConsent = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaSetConsent_(body, authFuConsent),
+        data: handleIaSetConsent_(body, iaAuth),
       });
     }
     if (action === 'tracker.followup.sendManual') {
-      var authFuSend = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaSendManualFollowup_(body, authFuSend),
+        data: handleIaSendManualFollowup_(body, iaAuth),
       });
     }
     if (action === 'tracker.followup.runScheduler') {
-      var authFuRun = authorizeTracker_(body, ['Admin']);
       return trackerJsonResponse_({
         success: true,
-        data: runScheduledFollowUpsInternal_(formatActorLabel_(authFuRun)),
+        data: runScheduledFollowUpsInternal_(formatActorLabel_(requireIaAdmin_())),
       });
     }
 
     if (action === 'tracker.chatbot.getContext') {
-      var authBotCtx = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaGetChatbotContext_(body, authBotCtx),
+        data: handleIaGetChatbotContext_(body, iaAuth),
       });
     }
     if (action === 'tracker.chatbot.ask') {
-      var authBotAsk = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaChatbotAsk_(body, authBotAsk),
+        data: handleIaChatbotAsk_(body, iaAuth),
       });
     }
     if (action === 'tracker.chatbot.control') {
-      var authBotCtrl = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaChatbotControl_(body, authBotCtrl),
+        data: handleIaChatbotControl_(body, iaAuth),
       });
     }
     if (action === 'tracker.chatbot.inboundWebhook') {
-      var authBotIn = authorizeTracker_(body, ['Admin', 'Recruiter']);
       return trackerJsonResponse_({
         success: true,
-        data: handleIaRecordInboundCandidateMessage_(body, authBotIn),
+        data: handleIaRecordInboundCandidateMessage_(body, iaAuth),
       });
     }
 
@@ -400,17 +428,27 @@ function getStoredCalendarTokens_(userId) {
   var raw = PropertiesService.getScriptProperties().getProperty(getCalendarTokenPropKey_(userId));
   if (!raw) return null;
   try {
-    return JSON.parse(raw);
+    var parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
   } catch (err) {
     return null;
   }
 }
 
 function saveStoredCalendarTokens_(userId, tokenPayload) {
-  if (!userId) return;
+  if (!userId || !tokenPayload) return;
+  var sanitized = {
+    provider: String(tokenPayload.provider || '').trim(),
+    accountEmail: String(tokenPayload.accountEmail || '').trim(),
+    accessToken: String(tokenPayload.accessToken || '').trim(),
+    refreshToken: String(tokenPayload.refreshToken || '').trim(),
+    expiresAtMs: Number(tokenPayload.expiresAtMs || 0),
+    updatedAt: String(tokenPayload.updatedAt || new Date().toISOString()),
+  };
   PropertiesService.getScriptProperties().setProperty(
     getCalendarTokenPropKey_(userId),
-    JSON.stringify(tokenPayload)
+    JSON.stringify(sanitized)
   );
 }
 
@@ -447,6 +485,8 @@ function readCalendarMetaRows_(sheet) {
       tokenExpiresAt: normalizeTimestamp_(values[r][8]),
       connectedAt: normalizeTimestamp_(values[r][9]),
       updatedAt: normalizeTimestamp_(values[r][10]),
+      companyId:
+        (values[r].length > 11 ? String(values[r][11] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -465,6 +505,7 @@ function calendarMetaToRow_(m) {
     m.tokenExpiresAt,
     m.connectedAt,
     m.updatedAt,
+    m.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
@@ -502,6 +543,80 @@ function handleIaGetCalendarStatus_(auth) {
     emailInvitesSupported: true,
     loginEmail: auth.email,
   };
+}
+
+function handleIaGetAuthorizeUrl_(body, auth) {
+  var provider = String((body && body.provider) || 'google').trim().toLowerCase();
+  var props = PropertiesService.getScriptProperties();
+  var returnOrigin = String((body && body.returnOrigin) || '').trim();
+
+  if (provider === 'google') {
+    var clientId = props.getProperty('GOOGLE_CALENDAR_CLIENT_ID') || props.getProperty('GOOGLE_OAUTH_CLIENT_ID');
+    if (!clientId) {
+      throw trackerError_(
+        'OAUTH_NOT_CONFIGURED',
+        'Google Calendar OAuth is not configured. Set GOOGLE_CALENDAR_CLIENT_ID in Apps Script Properties.'
+      );
+    }
+    var redirectUri = returnOrigin ? (returnOrigin + '/oauth/calendar/callback') : 'https://developers.google.com/oauthplayground';
+    var statePayload = {
+      userId: auth.userId,
+      email: auth.email,
+      provider: 'google',
+      nonce: Utilities.getUuid(),
+    };
+    var state = Utilities.base64EncodeWebSafe(JSON.stringify(statePayload));
+    var scope = encodeURIComponent('https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly email profile');
+    var authorizeUrl =
+      'https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=' +
+      encodeURIComponent(clientId) +
+      '&redirect_uri=' +
+      encodeURIComponent(redirectUri) +
+      '&scope=' +
+      scope +
+      '&access_type=offline&prompt=consent&state=' +
+      encodeURIComponent(state);
+
+    return {
+      authorizeUrl: authorizeUrl,
+      provider: 'google',
+    };
+  }
+
+  if (provider === 'microsoft') {
+    var msClientId = props.getProperty('MICROSOFT_OAUTH_CLIENT_ID');
+    if (!msClientId) {
+      throw trackerError_(
+        'OAUTH_NOT_CONFIGURED',
+        'Microsoft OAuth is not configured. Set MICROSOFT_OAUTH_CLIENT_ID in Apps Script Properties.'
+      );
+    }
+    var msRedirectUri = returnOrigin ? (returnOrigin + '/oauth/calendar/callback') : 'https://login.microsoftonline.com/common/oauth2/nativeclient';
+    var msStatePayload = {
+      userId: auth.userId,
+      email: auth.email,
+      provider: 'microsoft',
+      nonce: Utilities.getUuid(),
+    };
+    var msState = Utilities.base64EncodeWebSafe(JSON.stringify(msStatePayload));
+    var msScope = encodeURIComponent('offline_access Calendars.ReadWrite Calendars.Read User.Read');
+    var msAuthorizeUrl =
+      'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=' +
+      encodeURIComponent(msClientId) +
+      '&response_type=code&redirect_uri=' +
+      encodeURIComponent(msRedirectUri) +
+      '&response_mode=query&scope=' +
+      msScope +
+      '&state=' +
+      encodeURIComponent(msState);
+
+    return {
+      authorizeUrl: msAuthorizeUrl,
+      provider: 'microsoft',
+    };
+  }
+
+  throw trackerError_('VALIDATION_ERROR', 'Unsupported calendar provider: ' + provider);
 }
 
 function handleIaSaveCalendarConnection_(body, auth) {
@@ -868,11 +983,20 @@ function handleIaListSchedules_(body, auth) {
   var sheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
   var schedules = readIaScheduleRows_(sheet);
 
-  if (auth.role === 'Recruiter') {
-    schedules = schedules.filter(function (s) {
-      return s.recruiterId === auth.userId;
-    });
-  }
+  var companyScope =
+    typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(auth, body && body.companyId)
+      : '';
+  var isRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+
+  schedules = schedules.filter(function (s) {
+    if (companyScope && (s.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
+    if (isRecruiter && s.recruiterId !== auth.userId) return false;
+    return true;
+  });
 
   var submissionFilter = String((body && body.submissionId) || '').trim();
   if (submissionFilter) {
@@ -952,7 +1076,14 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       if (!existing) {
         throw trackerError_('NOT_FOUND', 'Interview schedule not found: ' + scheduleId);
       }
-      if (auth.role === 'Recruiter' && existing.recruiterId !== auth.userId) {
+      if (typeof enforceRecordCompanyAccess_ === 'function') {
+        enforceRecordCompanyAccess_(auth, existing.companyId, 'Interview schedule');
+      }
+      var isReschedRecruiter =
+        typeof isRecruiterRole_ === 'function'
+          ? isRecruiterRole_(auth.role)
+          : auth.role === 'Recruiter';
+      if (isReschedRecruiter && existing.recruiterId !== auth.userId) {
         throw trackerError_('FORBIDDEN', 'You can only reschedule interviews for your own candidates.');
       }
       if (existing.scheduleStatus === 'Cancelled') {
@@ -968,7 +1099,15 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
     }
     var profile = profiles[pIdx];
-    if (auth.role === 'Recruiter' && profile.recruiterId !== auth.userId) {
+    var profileCompanyId = String(profile.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, profileCompanyId, 'Candidate profile');
+    }
+    var isSchedRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'Recruiter';
+    if (isSchedRecruiter && profile.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only schedule interviews for your own submitted candidates.');
     }
     if (!isValidEmail_(normalizeEmail_(profile.email))) {
@@ -1104,6 +1243,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       createdAt: existing ? existing.createdAt : now,
       updatedAt: now,
       updatedBy: actor,
+      companyId: existing ? existing.companyId || profileCompanyId : profileCompanyId,
     };
 
     // Sync summary row in Interviews sheet cleanly without altering OO_HEADERS
@@ -1173,7 +1313,14 @@ function handleIaCancelSchedule_(body, auth) {
       }
     }
     if (!target) throw trackerError_('NOT_FOUND', 'Interview schedule not found: ' + scheduleId);
-    if (auth.role === 'Recruiter' && target.recruiterId !== auth.userId) {
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, target.companyId, 'Interview schedule');
+    }
+    var isCancelRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'Recruiter';
+    if (isCancelRecruiter && target.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only cancel interviews for your own candidates.');
     }
 
@@ -1239,7 +1386,14 @@ function handleIaCompleteSchedule_(body, auth) {
       }
     }
     if (!target) throw trackerError_('NOT_FOUND', 'Interview schedule not found.');
-    if (auth.role === 'Recruiter' && target.recruiterId !== auth.userId) {
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, target.companyId, 'Interview schedule');
+    }
+    var isCompleteRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'Recruiter';
+    if (isCompleteRecruiter && target.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only update interviews for your own candidates.');
     }
 
@@ -1610,14 +1764,24 @@ function handleIaFollowupOverview_(body, auth) {
   var conversations = readIaConversationRows_(ss.getSheetByName(IA_SHEET_NAMES.CONVERSATIONS));
   var logs = readIaCommLogRows_(ss.getSheetByName(IA_SHEET_NAMES.COMM_LOGS));
 
-  if (auth.role === 'Recruiter') {
+  var companyScope =
+    typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(auth, body && body.companyId)
+      : '';
+  var isOverviewRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+
+  if (companyScope || isOverviewRecruiter) {
     var allowedSubIds = {};
     var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
     var profiles = readProfileSubmissionRows_(profileSheet);
     for (var i = 0; i < profiles.length; i++) {
-      if (profiles[i].recruiterId === auth.userId) {
-        allowedSubIds[profiles[i].submissionId] = true;
-      }
+      var pComp = profiles[i].companyId || DEFAULT_COMPANY_ID;
+      if (companyScope && pComp !== companyScope) continue;
+      if (isOverviewRecruiter && profiles[i].recruiterId !== auth.userId) continue;
+      allowedSubIds[profiles[i].submissionId] = true;
     }
     conversations = conversations.filter(function (c) { return Boolean(allowedSubIds[c.submissionId]); });
     consents = consents.filter(function (c) { return Boolean(allowedSubIds[c.submissionId]); });
@@ -2530,7 +2694,14 @@ function findAuthorizedProfile_(ss, submissionId, auth) {
     throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
   }
   var profile = profiles[idx];
-  if (auth.role === 'Recruiter' && profile.recruiterId !== auth.userId) {
+  if (typeof enforceRecordCompanyAccess_ === 'function') {
+    enforceRecordCompanyAccess_(auth, profile.companyId, 'Candidate profile');
+  }
+  var isAuthRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+  if (isAuthRecruiter && profile.recruiterId !== auth.userId) {
     throw trackerError_('FORBIDDEN', 'You can only manage records for your own submitted candidates.');
   }
   return profile;
@@ -2689,6 +2860,8 @@ function readIaScheduleRows_(sheet) {
       createdAt: normalizeTimestamp_(values[r][27]),
       updatedAt: normalizeTimestamp_(values[r][28]),
       updatedBy: unescapeCell_(values[r][29]),
+      companyId:
+        (values[r].length > 30 ? String(values[r][30] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -2726,6 +2899,7 @@ function iaScheduleToRow_(s) {
     s.createdAt,
     s.updatedAt,
     sanitizeCell_(s.updatedBy),
+    s.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
@@ -2745,6 +2919,8 @@ function readIaFollowupRulesRows_(sheet) {
       templateText: unescapeCell_(values[r][6]),
       updatedAt: normalizeTimestamp_(values[r][7]),
       updatedBy: unescapeCell_(values[r][8]),
+      companyId:
+        (values[r].length > 9 ? String(values[r][9] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -2761,6 +2937,7 @@ function iaRuleToRow_(r) {
     sanitizeCell_(r.templateText),
     r.updatedAt,
     sanitizeCell_(r.updatedBy),
+    r.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
@@ -2780,6 +2957,8 @@ function readIaConsentRows_(sheet) {
       optOutReason: unescapeCell_(values[r][6]),
       source: unescapeCell_(values[r][7]),
       updatedAt: normalizeTimestamp_(values[r][8]),
+      companyId:
+        (values[r].length > 9 ? String(values[r][9] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -2796,6 +2975,7 @@ function iaConsentToRow_(c) {
     sanitizeCell_(c.optOutReason),
     sanitizeCell_(c.source),
     c.updatedAt,
+    c.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
@@ -2822,6 +3002,8 @@ function readIaConversationRows_(sheet) {
       lastInboundAt: normalizeTimestamp_(values[r][13]),
       lastOutboundAt: normalizeTimestamp_(values[r][14]),
       updatedAt: normalizeTimestamp_(values[r][15]),
+      companyId:
+        (values[r].length > 16 ? String(values[r][16] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -2845,6 +3027,7 @@ function iaConversationToRow_(c) {
     c.lastInboundAt,
     c.lastOutboundAt,
     c.updatedAt,
+    c.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
@@ -2871,6 +3054,8 @@ function readIaCommLogRows_(sheet) {
       externalMessageId: String(values[r][13] || '').trim(),
       errorMessage: unescapeCell_(values[r][14]),
       createdAt: normalizeTimestamp_(values[r][15]),
+      companyId:
+        (values[r].length > 16 ? String(values[r][16] || '').trim() : '') || DEFAULT_COMPANY_ID,
     });
   }
   return out;
@@ -2894,6 +3079,7 @@ function iaCommLogToRow_(l) {
     l.externalMessageId,
     sanitizeCell_(l.errorMessage),
     l.createdAt,
+    l.companyId || DEFAULT_COMPANY_ID,
   ];
 }
 
@@ -2964,3 +3150,58 @@ function iaEscapeHtml_(val) {
 function getIaCompanyName_() {
   return PropertiesService.getScriptProperties().getProperty('COMPANY_NAME') || 'Credence Bright Labs';
 }
+
+/* -------------------------------------------------------------------------- */
+/*                     Phase 2 Multi-Tenant Migration                         */
+/* -------------------------------------------------------------------------- */
+
+function getIaPhase2Specs_() {
+  return [
+    { sheetName: IA_SHEET_NAMES.CALENDAR_META, headers: IA_HEADERS.CALENDAR_META },
+    { sheetName: IA_SHEET_NAMES.SCHEDULES, headers: IA_HEADERS.SCHEDULES },
+    { sheetName: IA_SHEET_NAMES.FOLLOWUP_RULES, headers: IA_HEADERS.FOLLOWUP_RULES },
+    { sheetName: IA_SHEET_NAMES.CONSENTS, headers: IA_HEADERS.CONSENTS },
+    { sheetName: IA_SHEET_NAMES.CONVERSATIONS, headers: IA_HEADERS.CONVERSATIONS },
+    { sheetName: IA_SHEET_NAMES.COMM_LOGS, headers: IA_HEADERS.COMM_LOGS },
+  ];
+}
+
+function dryRunPhase2InterviewAutomation_(ss) {
+  return inspectModuleCompanyIdTabs_(ss || getTrackerSpreadsheet_(), getIaPhase2Specs_());
+}
+
+function migratePhase2InterviewAutomation_(ss) {
+  var spreadsheet = ss || getTrackerSpreadsheet_();
+  var subCompanyMap = {};
+  var subSheet = spreadsheet.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
+  if (subSheet) {
+    var subs = readProfileSubmissionRows_(subSheet);
+    for (var i = 0; i < subs.length; i++) {
+      subCompanyMap[subs[i].submissionId] = subs[i].companyId || DEFAULT_COMPANY_ID;
+    }
+  }
+  var userCompanyMap = {};
+  var userSheet = spreadsheet.getSheetByName(TRACKER_SHEET_NAMES.USERS);
+  if (userSheet) {
+    var users = readUsersRows_(userSheet);
+    for (var u = 0; u < users.length; u++) {
+      userCompanyMap[users[u].userId] = users[u].companyId || DEFAULT_COMPANY_ID;
+    }
+  }
+  return backfillModuleCompanyIdTabs_(spreadsheet, getIaPhase2Specs_(), function (sheetName, row) {
+    if (sheetName === IA_SHEET_NAMES.CALENDAR_META) {
+      return userCompanyMap[String(row[1] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    if (sheetName === IA_SHEET_NAMES.SCHEDULES || sheetName === IA_SHEET_NAMES.CONVERSATIONS) {
+      return subCompanyMap[String(row[1] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    if (sheetName === IA_SHEET_NAMES.CONSENTS) {
+      return subCompanyMap[String(row[0] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    if (sheetName === IA_SHEET_NAMES.COMM_LOGS) {
+      return subCompanyMap[String(row[2] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    return DEFAULT_COMPANY_ID;
+  });
+}
+

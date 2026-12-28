@@ -25,7 +25,9 @@ export interface VerifiedTrackerActor {
   userId: string;
   name: string;
   email: string;
-  role: 'Admin' | 'Recruiter';
+  role: 'SUPER_ADMIN' | 'Admin' | 'Manager' | 'Recruiter';
+  companyId?: string;
+  managerId?: string;
 }
 
 interface StoredCalendarTokens {
@@ -830,6 +832,15 @@ export async function dispatchInterviewAutomationFallback(params: {
   dataDir?: string;
 }): Promise<unknown> {
   const { action, body, token, actor, appsScriptEndpoint, ai, dataDir } = params;
+  const actorCompanyId = (actor.companyId || 'COMP-DEFAULT').trim() || 'COMP-DEFAULT';
+  const isLegacyRole = actor.role === 'Admin' || actor.role === 'Recruiter';
+  if (actorCompanyId !== 'COMP-DEFAULT' || !isLegacyRole) {
+    throw new FallbackDispatchError(
+      403,
+      'PHASE2_MIGRATION_PENDING',
+      'Interview Automation fallback is restricted during Phase 1 for multi-tenant organizations until Phase 2 tenant isolation is completed.'
+    );
+  }
   const capabilities = getServerAutomationCapabilities(ai);
   const actorLabel = `${actor.name} (${actor.email})`;
 

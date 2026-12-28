@@ -75,11 +75,21 @@ export function LoginPage() {
     const fallback = getDefaultPortalPath(userRole);
     const from = locationState?.from;
     if (from && from !== '/login' && from !== '/unauthorized') {
-      if (from.startsWith('/admin') && userRole === 'Admin') {
+      if (from.startsWith('/super-admin') && userRole === 'SUPER_ADMIN') {
         navigate(from, { replace: true });
         return;
       }
-      if (from.startsWith('/recruiter') && userRole === 'Recruiter') {
+      if (
+        (from.startsWith('/admin') || from.startsWith('/manager')) &&
+        (userRole === 'Admin' || userRole === 'Manager' || userRole === 'MANAGER')
+      ) {
+        navigate(from, { replace: true });
+        return;
+      }
+      if (
+        from.startsWith('/recruiter') &&
+        (userRole === 'Recruiter' || userRole === 'RECRUITER')
+      ) {
         navigate(from, { replace: true });
         return;
       }

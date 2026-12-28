@@ -107,9 +107,28 @@ function createTrackerRequirementsHarness() {
 
   // Initialize tracker sheets via the real setup function
   sandbox.setupTrackerSheets();
+  ss.getSheetByName('Tracker_Users')?.appendRow([
+    'USR-1',
+    'Recruiter One',
+    'rec1@example.com',
+    'Recruiter',
+    'Active',
+    '2026-01-01T00:00:00.000Z',
+    'COMP-DEFAULT',
+    '',
+    '2026-01-01T00:00:00.000Z',
+    'TEST_SEED',
+  ]);
+  const adminAuth = {
+    userId: 'USR-ADMIN',
+    name: 'Admin User',
+    email: 'admin@example.com',
+    role: 'Admin',
+    companyId: 'COMP-DEFAULT',
+  };
 
   return {
-    upsert: (input: Record<string, any>) => sandbox.handleTrackerUpsertRequirement_(input),
+    upsert: (input: Record<string, any>) => sandbox.handleTrackerUpsertRequirement_(input, adminAuth),
     readAllState: () => sandbox.readAllTrackerState_(),
     sheets,
   };

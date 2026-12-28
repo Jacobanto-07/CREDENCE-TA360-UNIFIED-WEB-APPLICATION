@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,6 +15,7 @@ import {
 import { ProfileDetailModal } from '../../components/profiles/ProfileDetailModal';
 import { ProfileFormModal } from '../../components/profiles/ProfileFormModal';
 import { SubmissionTrackingTable } from '../../components/profiles/SubmissionTrackingTable';
+import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
@@ -51,8 +53,11 @@ const PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
 
 export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
   const isAdmin = mode === 'admin';
+  const location = useLocation();
+  const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
   const { token, user, handleAuthFailure } = useAuth();
-  const { state } = useTracker();
+  const { state, selectedCompanyId } = useTracker();
+  const companyScopeFilter = user?.role === 'SUPER_ADMIN' ? selectedCompanyId : undefined;
 
   const [profiles, setProfiles] = useState<ProfileSubmission[]>([]);
   const [loading, setLoading] = useState(false);
@@ -89,10 +94,8 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
   const [detailProfile, setDetailProfile] = useState<ProfileSubmission | null>(null);
 
   useEffect(() => {
-    document.title = isAdmin
-      ? 'Profile Submissions — Admin Portal | Credence TA360'
-      : 'Profile Submissions — Recruiter Portal | Credence TA360';
-  }, [isAdmin]);
+    document.title = `Profile Submissions — ${portalLabel} | Credence TA360`;
+  }, [portalLabel]);
 
   const userNameMap = useMemo(
     () => new Map(state.users.map((u) => [u.userId, u.name])),
@@ -110,7 +113,10 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
     setLoadError(null);
     setModuleMissing(false);
     try {
-      const items = await fetchProfileSubmissions(token);
+      const items = await fetchProfileSubmissions(
+        token,
+        companyScopeFilter ? { companyId: companyScopeFilter } : {}
+      );
       setProfiles(items);
     } catch (err) {
       handleAuthFailure(err);
@@ -128,7 +134,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [token, handleAuthFailure]);
+  }, [token, companyScopeFilter, handleAuthFailure]);
 
   useEffect(() => {
     void loadProfiles();
@@ -592,6 +598,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
                 .filter(
                   (u) =>
                     u.role === 'Recruiter' ||
+                    u.role === 'RECRUITER' ||
                     profiles.some((p) => p.recruiterId === u.userId)
                 )
                 .map((u) => (

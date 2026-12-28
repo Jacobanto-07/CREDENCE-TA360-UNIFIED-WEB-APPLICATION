@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { ProfilePipelineSummaryCard } from '../../components/profiles/ProfilePipelineSummaryCard';
+import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
@@ -21,6 +23,8 @@ interface ReportsPageProps {
 export function ReportsPage({ scopedToSelf = false }: ReportsPageProps) {
   const { user } = useAuth();
   const { state } = useTracker();
+  const location = useLocation();
+  const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
 
   const [mode, setMode] = useState<ReportMode>('daily');
   const [anchorDate, setAnchorDate] = useState<string>(getTodayIsoDate);
@@ -29,10 +33,8 @@ export function ReportsPage({ scopedToSelf = false }: ReportsPageProps) {
   const scopedRecruiterId = scopedToSelf ? user?.id : undefined;
 
   useEffect(() => {
-    document.title = scopedToSelf
-      ? 'Performance Reports — Recruiter Portal | Credence TA360'
-      : 'Performance Reports — Admin Portal | Credence TA360';
-  }, [scopedToSelf]);
+    document.title = `Performance Reports — ${portalLabel} | Credence TA360`;
+  }, [portalLabel]);
 
   const recruiterRows = useMemo(
     () =>
