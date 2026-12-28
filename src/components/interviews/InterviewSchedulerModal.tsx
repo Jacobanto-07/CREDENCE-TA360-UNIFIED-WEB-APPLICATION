@@ -335,17 +335,28 @@ export function InterviewSchedulerModal({
               <select
                 id="sched-candidate"
                 value={submissionId}
-                disabled={isReschedule}
+                disabled={isReschedule || candidates.length === 0}
                 onChange={(e) => setSubmissionId(e.target.value)}
                 className="w-full h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 disabled:bg-slate-100 focus:border-blue-700 focus:outline-none"
               >
-                <option value="">Select candidate...</option>
-                {candidates.map((c) => (
-                  <option key={c.submissionId} value={c.submissionId}>
-                    {c.candidateName} ({c.email}) — {reqTitleMap.get(c.requirementId) || c.requirementId}
-                  </option>
-                ))}
+                {candidates.length === 0 ? (
+                  <option value="">No eligible candidate profiles found in this scope</option>
+                ) : (
+                  <>
+                    <option value="">Select candidate...</option>
+                    {candidates.map((c) => (
+                      <option key={c.submissionId} value={c.submissionId}>
+                        {c.candidateName} ({c.email}) — {reqTitleMap.get(c.requirementId) || c.requirementId}
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
+              {candidates.length === 0 && (
+                <p className="text-[11px] text-amber-700 mt-1 font-medium">
+                  Note: Candidates must be submitted under requirements in your organization scope to schedule interviews.
+                </p>
+              )}
               {selectedCandidate && (
                 <p className="text-[11px] text-slate-500 mt-1 font-mono">
                   Invite recipient: {selectedCandidate.email}
