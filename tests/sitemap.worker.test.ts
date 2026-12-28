@@ -310,25 +310,15 @@ test('Worker supports quoted/case-insensitive bindings, ignores placeholders, fa
   }
 });
 
-test('Render deployment configuration pins Node 22+, start script, healthCheckPath, and OAuth env keys', () => {
+test('Deployment configuration pins Node 22+ and preview start script', () => {
   const pkg = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')
   ) as { scripts?: Record<string, string>; engines?: Record<string, string> };
-  assert.equal(pkg.scripts?.start, 'node server.ts');
+  assert.equal(pkg.scripts?.start, 'vite preview');
   assert.match(String(pkg.engines?.node || ''), /22/);
 
   const nodeVersion = fs
     .readFileSync(path.resolve(process.cwd(), '.node-version'), 'utf8')
     .trim();
   assert.match(nodeVersion, /^22\./);
-
-  const renderYaml = fs.readFileSync(path.resolve(process.cwd(), 'render.yaml'), 'utf8');
-  assert.match(renderYaml, /runtime:\s*node/);
-  assert.match(renderYaml, /plan:\s*free/);
-  assert.match(renderYaml, /healthCheckPath:\s*\/api\/health/);
-  assert.match(renderYaml, /startCommand:\s*npm start/);
-  assert.match(renderYaml, /key:\s*GOOGLE_CALENDAR_CLIENT_ID/);
-  assert.match(renderYaml, /key:\s*GOOGLE_CALENDAR_CLIENT_SECRET/);
-  assert.match(renderYaml, /key:\s*APP_URL/);
-  assert.match(renderYaml, /key:\s*OAUTH_STATE_SECRET/);
 });

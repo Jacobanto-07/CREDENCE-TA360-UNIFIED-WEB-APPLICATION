@@ -812,3 +812,400 @@ test('fetchCalendarStatus uses /api/calendar/connection-status, propagates 401, 
     globalThis.fetch = origFetch;
   }
 });
+
+test('Automatic Google Meet works across SUPER_ADMIN, MANAGER, and RECRUITER with per-user OAuth, tenant isolation, and safe cross-user reschedule/cancel', () => {
+  const sheets = new Map<string, any[][]>();
+  const scriptProps = new Map<string, string>();
+  const scriptCache = new Map<string, string>();
+  const sentEmails: Array<{ to: string; subject: string; body: string; htmlBody?: string; icsContent?: string }> = [];
+  const gcalRequests: Array<{ method: string; url: string; auth: string; body: any }> = [];
+  let meetCounter = 0;
+
+  scriptProps.set('AUTH_HMAC_SECRET', 'test-hmac-secret-multi-role-meet');
+  scriptProps.set('PHASE2_MIGRATION_COMPLETE', 'true');
+  scriptProps.set('SUPER_ADMIN_EMAIL', 'sa@credence.com');
+  scriptProps.set('SUPER_ADMIN_USER_ID', 'SA-1');
+  scriptProps.set('SUPER_ADMIN_BOOTSTRAP_STATE', JSON.stringify({ consumed: true, email: 'sa@credence.com', userId: 'SA-1' }));
+  scriptProps.set('GOOGLE_CALENDAR_CLIENT_ID', 'g-client-id');
+  scriptProps.set('GOOGLE_CALENDAR_CLIENT_SECRET', 'g-client-secret');
+  scriptProps.set('MICROSOFT_OAUTH_CLIENT_ID', 'm-client-id');
+  scriptProps.set('MICROSOFT_OAUTH_CLIENT_SECRET', 'm-client-secret');
+
+  function makeSheet(name: string) {
+    if (!sheets.has(name)) sheets.set(name, []);
+    const getRows = () => sheets.get(name)!;
+    return {
+      getName: () => name,
+      getDataRange: () => ({ getValues: () => getRows().map((r) => [...r]) }),
+      getRange: (row: number, col: number, numRows: number, numCols: number) => ({
+        setValues: (vals: any[][]) => {
+          const data = getRows();
+          for (let r = 0; r < numRows; r++) {
+            const targetRow = row - 1 + r;
+            while (data.length <= targetRow) data.push([]);
+            for (let c = 0; c < numCols; c++) data[targetRow][col - 1 + c] = vals[r][c];
+          }
+        },
+        getValues: () => {
+          const data = getRows();
+          const out: any[][] = [];
+          for (let r = 0; r < numRows; r++) {
+            const src = data[row - 1 + r] || [];
+            out.push(src.slice(col - 1, col - 1 + numCols));
+          }
+          return out;
+        },
+      }),
+      appendRow: (row: any[]) => getRows().push([...row]),
+      setFrozenRows: () => undefined,
+      getLastRow: () => getRows().length,
+      getLastColumn: () => (getRows()[0] ? getRows()[0].length : 0),
+    };
+  }
+
+  const ss = {
+    getSheetByName: (name: string) => (sheets.has(name) ? makeSheet(name) : null),
+    insertSheet: (name: string) => {
+      sheets.set(name, []);
+      return makeSheet(name);
+    },
+  };
+
+  const sandbox: Record<string, any> = {
+    SpreadsheetApp: { getActiveSpreadsheet: () => ss, openById: () => ss, flush: () => undefined },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (txt: string) => ({
+        _content: txt,
+        setMimeType: function () { return this; },
+        getContent: function () { return this._content; },
+      }),
+    },
+    Session: { getScriptTimeZone: () => 'UTC' },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k: string) => scriptCache.get(k) ?? null,
+        put: (k: string, v: string) => scriptCache.set(k, v),
+        remove: (k: string) => scriptCache.delete(k),
+      }),
+    },
+    LockService: { getScriptLock: () => ({ waitLock: () => undefined, releaseLock: () => undefined }) },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: (k: string) => scriptProps.get(k) ?? null,
+        setProperty: (k: string, v: string) => scriptProps.set(k, v),
+        deleteProperty: (k: string) => scriptProps.delete(k),
+      }),
+    },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: 'sha256' },
+      getUuid: () => crypto.randomUUID(),
+      computeDigest: (_alg: string, input: string) =>
+        Array.from(crypto.createHash('sha256').update(String(input), 'utf8').digest()),
+      computeHmacSha256Signature: (msg: string, secret: string) =>
+        Array.from(crypto.createHmac('sha256', String(secret)).update(String(msg), 'utf8').digest()),
+      base64EncodeWebSafe: (bytesOrStr: number[] | Buffer | string) => {
+        const buf =
+          typeof bytesOrStr === 'string'
+            ? Buffer.from(bytesOrStr, 'utf8')
+            : Buffer.isBuffer(bytesOrStr)
+              ? bytesOrStr
+              : Buffer.from(Uint8Array.from(bytesOrStr));
+        return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+      },
+      base64DecodeWebSafe: (b64: string) =>
+        Array.from(Buffer.from(String(b64).replace(/-/g, '+').replace(/_/g, '/'), 'base64')),
+      formatDate: (d: Date) => d.toISOString().slice(0, 10),
+      newBlob: (contentOrBytes: string | number[], mime?: string, name?: string) => {
+        const buf =
+          typeof contentOrBytes === 'string'
+            ? Buffer.from(contentOrBytes, 'utf8')
+            : Buffer.from(Uint8Array.from(contentOrBytes));
+        return {
+          _content: buf.toString('utf8'),
+          _bytes: Array.from(buf),
+          _mime: mime || 'text/plain',
+          _name: name || 'file',
+          getBytes: () => Array.from(buf),
+          getDataAsString: () => buf.toString('utf8'),
+        };
+      },
+    },
+    MailApp: {
+      sendEmail: (opts: any) => {
+        const icsAtt = Array.isArray(opts.attachments) ? opts.attachments[0] : null;
+        sentEmails.push({
+          to: opts.to,
+          subject: opts.subject,
+          body: opts.body,
+          htmlBody: opts.htmlBody,
+          icsContent: icsAtt ? icsAtt._content : undefined,
+        });
+      },
+    },
+    UrlFetchApp: {
+      fetch: (url: string, opts: any) => {
+        const method = String(opts?.method || 'get').toUpperCase();
+        const auth = String(opts?.headers?.Authorization || '');
+        const parsedBody = opts?.payload ? JSON.parse(opts.payload) : null;
+        if (url.includes('googleapis.com/calendar/v3/freeBusy')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({ calendars: { primary: { busy: [] } } }),
+          };
+        }
+        if (url.includes('googleapis.com/calendar/v3/calendars/primary/events')) {
+          gcalRequests.push({ method, url, auth, body: parsedBody });
+          if (method === 'DELETE') return { getResponseCode: () => 204, getContentText: () => '' };
+          meetCounter += 1;
+          const id = method === 'PATCH'
+            ? decodeURIComponent(url.split('/events/')[1].split('?')[0])
+            : `gcal-role-evt-${meetCounter}`;
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              id,
+              htmlLink: `https://calendar.google.com/event?eid=${id}`,
+              hangoutLink: `https://meet.google.com/aaa-bbb${meetCounter}-ccc`,
+            }),
+          };
+        }
+        if (url.includes('graph.microsoft.com/v1.0/me/events')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              id: 'ms-role-evt-1',
+              webLink: 'https://outlook.office.com/calendar/item/role-1',
+              onlineMeeting: { joinUrl: 'https://teams.microsoft.com/l/meetup-join/role-1' },
+            }),
+          };
+        }
+        return { getResponseCode: () => 404, getContentText: () => '{}' };
+      },
+    },
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.resolve('docs/Code.tracker.gs'), 'utf8'), sandbox, { filename: 'Code.tracker.gs' });
+  vm.runInContext(fs.readFileSync(path.resolve('docs/Code.profileSubmissions.gs'), 'utf8'), sandbox, { filename: 'Code.profileSubmissions.gs' });
+  vm.runInContext(fs.readFileSync(path.resolve('docs/Code.interviewAutomation.gs'), 'utf8'), sandbox, { filename: 'Code.interviewAutomation.gs' });
+
+  const now = '2026-12-01T00:00:00.000Z';
+  const compSheet = sandbox.ensureTrackerSheet_(ss, 'Tracker_Companies', sandbox.TRACKER_HEADERS.COMPANIES);
+  compSheet.appendRow(['PLATFORM', 'Credence Platform', 'Active', 'sa@credence.com', 'credence.com', '', now, now, 'SYSTEM']);
+  compSheet.appendRow(['COMP-A', 'Alpha Corp', 'Active', 'mgr.a@alpha.com', 'alpha.com', '', now, now, 'SA-1']);
+  compSheet.appendRow(['COMP-B', 'Beta Corp', 'Active', 'admin.b@beta.com', 'beta.com', '', now, now, 'SA-1']);
+
+  const usersSheet = sandbox.ensureTrackerSheet_(ss, 'Tracker_Users', sandbox.TRACKER_HEADERS.USERS);
+  usersSheet.appendRow(['SA-1', 'Super Admin', 'sa@credence.com', 'SUPER_ADMIN', 'Active', now, 'PLATFORM', '', now, 'SYSTEM']);
+  usersSheet.appendRow(['MGR-A', 'Alpha Manager', 'mgr.a@alpha.com', 'MANAGER', 'Active', now, 'COMP-A', '', now, 'SA-1']);
+  usersSheet.appendRow(['ADM-B', 'Beta Admin', 'admin.b@beta.com', 'Admin', 'Active', now, 'COMP-B', '', now, 'SA-1']);
+  usersSheet.appendRow(['REC-A1', 'Recruiter A1', 'rec.a1@alpha.com', 'RECRUITER', 'Active', now, 'COMP-A', 'MGR-A', now, 'MGR-A']);
+  usersSheet.appendRow(['REC-A2', 'Recruiter A2', 'rec.a2@alpha.com', 'Recruiter', 'Active', now, 'COMP-A', 'MGR-A', now, 'MGR-A']);
+
+  const reqSheet = sandbox.ensureTrackerSheet_(ss, 'Requirements', sandbox.TRACKER_HEADERS.REQUIREMENTS);
+  reqSheet.appendRow(['REQ-A', 'Backend Lead', 'Eng', 'Remote', 1, 'REC-A1,REC-A2', 'High', 'Open', now, now, 'Alpha Corp', '6 yrs', 'Node', '', 'Manual', 'COMP-A']);
+  reqSheet.appendRow(['REQ-B', 'Data Engineer', 'Data', 'Pune', 1, '', 'High', 'Open', now, now, 'Beta Corp', '5 yrs', 'SQL', '', 'Manual', 'COMP-B']);
+
+  const profSheet = sandbox.ensureTrackerSheet_(ss, 'Profile_Submissions', sandbox.PROFILE_HEADERS.SUBMISSIONS);
+  profSheet.appendRow(['SUB-A1', 'REQ-A', 'REC-A1', 'Kiran Rao', '9000000001', 'kiran@example.com', '6 yrs', 'X', '15', '20', '30d', '', '', '', '', 'Shortlisted', 'Pending', 'Pending', 'Pending', '', '', now, now, 'Recruiter A1', 'Remote', 'COMP-A']);
+  profSheet.appendRow(['SUB-A2', 'REQ-A', 'REC-A2', 'Mira Sen', '9000000002', 'mira@example.com', '5 yrs', 'Y', '14', '18', '15d', '', '', '', '', 'Shortlisted', 'Pending', 'Pending', 'Pending', '', '', now, now, 'Recruiter A2', 'Remote', 'COMP-A']);
+  profSheet.appendRow(['SUB-B1', 'REQ-B', 'ADM-B', 'Rohan Das', '9000000003', 'rohan@example.com', '7 yrs', 'Z', '18', '24', '30d', '', '', '', '', 'Shortlisted', 'Pending', 'Pending', 'Pending', '', '', now, now, 'Beta Admin', 'Pune', 'COMP-B']);
+
+  const secret = sandbox.getAuthHmacSecret_();
+  const tok = {
+    sa: sandbox.mintSessionToken_({ userId: 'SA-1', email: 'sa@credence.com', role: 'SUPER_ADMIN', companyId: 'PLATFORM' }, secret).token,
+    mgrA: sandbox.mintSessionToken_({ userId: 'MGR-A', email: 'mgr.a@alpha.com', role: 'MANAGER', companyId: 'COMP-A' }, secret).token,
+    admB: sandbox.mintSessionToken_({ userId: 'ADM-B', email: 'admin.b@beta.com', role: 'Admin', companyId: 'COMP-B' }, secret).token,
+    recA1: sandbox.mintSessionToken_({ userId: 'REC-A1', email: 'rec.a1@alpha.com', role: 'RECRUITER', companyId: 'COMP-A' }, secret).token,
+    recA2: sandbox.mintSessionToken_({ userId: 'REC-A2', email: 'rec.a2@alpha.com', role: 'Recruiter', companyId: 'COMP-A' }, secret).token,
+  };
+
+  const call = (action: string, payload: Record<string, unknown>) =>
+    JSON.parse(sandbox.dispatchTrackerAction_({ action, ...payload }).getContent());
+
+  // 1. Each role connects its own Google Calendar independently
+  const saConnRes = call('tracker.calendar.saveConnection', {
+    token: tok.sa, provider: 'google', accountEmail: 'sa.cal@gmail.com', accessToken: 'tok-sa-g', refreshToken: 'ref-sa', expiresIn: 3600,
+  });
+  assert.equal(saConnRes.success, true, JSON.stringify(saConnRes));
+  assert.equal(call('tracker.calendar.saveConnection', {
+    token: tok.mgrA, provider: 'google', accountEmail: 'mgr.a.cal@gmail.com', accessToken: 'tok-mgr-g', refreshToken: 'ref-mgr', expiresIn: 3600,
+  }).success, true);
+  assert.equal(call('tracker.calendar.saveConnection', {
+    token: tok.recA1, provider: 'google', accountEmail: 'rec.a1.cal@gmail.com', accessToken: 'tok-rec1-g', refreshToken: 'ref-rec1', expiresIn: 3600,
+  }).success, true);
+  assert.equal(call('tracker.calendar.saveConnection', {
+    token: tok.admB, provider: 'microsoft', accountEmail: 'admin.b@outlook.com', accessToken: 'tok-admb-ms', refreshToken: 'ref-admb', expiresIn: 3600,
+  }).success, true);
+
+  // Verify per-user Script Properties & companyId persisted in Calendar_Connections_Meta
+  assert.ok(scriptProps.get('CAL_TOKEN_SA-1')?.includes('tok-sa-g'));
+  assert.ok(scriptProps.get('CAL_TOKEN_MGR-A')?.includes('tok-mgr-g'));
+  assert.ok(scriptProps.get('CAL_TOKEN_REC-A1')?.includes('tok-rec1-g'));
+  assert.equal(scriptProps.get('CAL_TOKEN_REC-A2'), undefined);
+  const metaRows = sheets.get('Calendar_Connections_Meta') || [];
+  assert.equal(JSON.stringify(metaRows).includes('tok-sa-g'), false);
+  const saMeta = metaRows.find((r) => r[1] === 'SA-1');
+  const mgrMeta = metaRows.find((r) => r[1] === 'MGR-A');
+  const recMeta = metaRows.find((r) => r[1] === 'REC-A1');
+  assert.equal(saMeta?.[11], 'PLATFORM');
+  assert.equal(mgrMeta?.[11], 'COMP-A');
+  assert.equal(recMeta?.[11], 'COMP-A');
+
+  // 2. RECRUITER (uppercase role) schedules own candidate -> Google Meet + email + .ics
+  const rSched = call('tracker.schedule.create', {
+    token: tok.recA1,
+    submissionId: 'SUB-A1',
+    roundName: 'Screening',
+    roundNumber: 1,
+    startTimeIso: '2027-04-01T09:00:00.000Z',
+    endTimeIso: '2027-04-01T09:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel One',
+    interviewerEmail: 'panel1@alpha.com',
+  });
+  assert.equal(rSched.success, true);
+  assert.equal(rSched.data.schedule.meetingProvider, 'google_meet');
+  assert.equal(rSched.data.schedule.organizerEmail, 'rec.a1.cal@gmail.com');
+  const rEmail = [...sentEmails].reverse().find((e) => e.icsContent && e.to.includes('kiran@example.com'));
+  assert.ok(rEmail);
+  assert.ok(rEmail.body.includes(rSched.data.schedule.meetUrl));
+  assert.ok(rEmail.icsContent?.includes(rSched.data.schedule.meetUrl));
+  assert.equal(gcalRequests[gcalRequests.length - 1].auth, 'Bearer tok-rec1-g');
+  assert.equal(gcalRequests[gcalRequests.length - 1].body.conferenceData.createRequest.conferenceSolutionKey.type, 'hangoutsMeet');
+
+  // RECRUITER cannot schedule another recruiter's candidate
+  const rForbidden = call('tracker.schedule.create', {
+    token: tok.recA1,
+    submissionId: 'SUB-A2',
+    roundName: 'Screening',
+    roundNumber: 1,
+    startTimeIso: '2027-04-01T11:00:00.000Z',
+    endTimeIso: '2027-04-01T11:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel One',
+    interviewerEmail: 'panel1@alpha.com',
+  });
+  assert.equal(rForbidden.success, false);
+  assert.equal(rForbidden.code, 'FORBIDDEN');
+
+  // 3. MANAGER (COMP-A) reschedules REC-A1's Google-booked interview using MANAGER's own Google account
+  // Must POST a NEW event on MGR-A's calendar instead of PATCHing REC-A1's externalEventId
+  const beforeReschedCalls = gcalRequests.length;
+  const mResched = call('tracker.schedule.reschedule', {
+    token: tok.mgrA,
+    scheduleId: rSched.data.schedule.scheduleId,
+    roundName: 'Technical Round 1',
+    roundNumber: 2,
+    startTimeIso: '2027-04-02T10:00:00.000Z',
+    endTimeIso: '2027-04-02T10:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel Lead',
+    interviewerEmail: 'lead@alpha.com',
+  });
+  assert.equal(mResched.success, true);
+  assert.equal(gcalRequests.length, beforeReschedCalls + 1);
+  assert.equal(gcalRequests[gcalRequests.length - 1].method, 'POST');
+  assert.equal(gcalRequests[gcalRequests.length - 1].auth, 'Bearer tok-mgr-g');
+  assert.notEqual(mResched.data.schedule.externalEventId, rSched.data.schedule.externalEventId);
+  assert.notEqual(mResched.data.schedule.meetUrl, rSched.data.schedule.meetUrl);
+  assert.equal(mResched.data.schedule.organizerEmail, 'mgr.a.cal@gmail.com');
+
+  // Organizer conflict check warns MGR-A on overlapping slot even though recruiterId is REC-A1
+  const mgrConflict = call('tracker.calendar.checkAvailability', {
+    token: tok.mgrA,
+    startTimeIso: '2027-04-02T10:15:00.000Z',
+    endTimeIso: '2027-04-02T11:00:00.000Z',
+    timezone: 'UTC',
+  });
+  assert.equal(mgrConflict.data.available, false);
+  assert.ok(mgrConflict.data.internalConflicts.some((c: any) => c.scheduleId === rSched.data.schedule.scheduleId));
+
+  // MANAGER (COMP-A) cannot schedule for COMP-B
+  const mCrossTenant = call('tracker.schedule.create', {
+    token: tok.mgrA,
+    submissionId: 'SUB-B1',
+    roundName: 'Screening',
+    roundNumber: 1,
+    startTimeIso: '2027-04-03T10:00:00.000Z',
+    endTimeIso: '2027-04-03T10:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Beta Lead',
+    interviewerEmail: 'lead@beta.com',
+  });
+  assert.equal(mCrossTenant.success, false);
+  assert.equal(mCrossTenant.code, 'FORBIDDEN');
+
+  // 4. SUPER_ADMIN (PLATFORM) schedules across companies using own Google Calendar
+  const saSched = call('tracker.schedule.create', {
+    token: tok.sa,
+    submissionId: 'SUB-B1',
+    roundName: 'Executive Final',
+    roundNumber: 3,
+    startTimeIso: '2027-04-04T14:00:00.000Z',
+    endTimeIso: '2027-04-04T14:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'VP Data',
+    interviewerEmail: 'vp@beta.com',
+  });
+  assert.equal(saSched.success, true);
+  assert.equal(saSched.data.schedule.meetingProvider, 'google_meet');
+  assert.equal(saSched.data.schedule.organizerEmail, 'sa.cal@gmail.com');
+  assert.equal(saSched.data.schedule.companyId, 'COMP-B');
+  assert.equal(gcalRequests[gcalRequests.length - 1].auth, 'Bearer tok-sa-g');
+
+  // 5. Cross-user cancel skips remote DELETE on wrong calendar while cancelling in TA360 + sending METHOD:CANCEL
+  const callsBeforeCrossCancel = gcalRequests.length;
+  const saCancelMgr = call('tracker.schedule.cancel', {
+    token: tok.sa,
+    scheduleId: mResched.data.schedule.scheduleId,
+    reason: 'Rescheduled offline',
+  });
+  assert.equal(saCancelMgr.success, true);
+  assert.equal(saCancelMgr.data.schedule.scheduleStatus, 'Cancelled');
+  assert.equal(gcalRequests.length, callsBeforeCrossCancel);
+  const cancelIcs = [...sentEmails].reverse().find((e) => e.icsContent?.includes('METHOD:CANCEL'));
+  assert.ok(cancelIcs);
+
+  // Owner (SA-1) cancelling own Google-booked event DOES send DELETE
+  const saCancelOwn = call('tracker.schedule.cancel', {
+    token: tok.sa,
+    scheduleId: saSched.data.schedule.scheduleId,
+    reason: 'Role closed',
+  });
+  assert.equal(saCancelOwn.success, true);
+  assert.equal(gcalRequests[gcalRequests.length - 1].method, 'DELETE');
+  assert.equal(gcalRequests[gcalRequests.length - 1].auth, 'Bearer tok-sa-g');
+
+  // 6. Microsoft Teams (ADM-B) and .ics fallback (REC-A2 with no connected calendar) remain intact
+  const msSched = call('tracker.schedule.create', {
+    token: tok.admB,
+    submissionId: 'SUB-B1',
+    roundName: 'Teams Round',
+    roundNumber: 1,
+    startTimeIso: '2027-04-05T10:00:00.000Z',
+    endTimeIso: '2027-04-05T10:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Beta Eng',
+    interviewerEmail: 'eng@beta.com',
+  });
+  assert.equal(msSched.success, true);
+  assert.equal(msSched.data.schedule.meetingProvider, 'microsoft_teams');
+
+  const icsSched = call('tracker.schedule.create', {
+    token: tok.recA2,
+    submissionId: 'SUB-A2',
+    roundName: 'Phone Screen',
+    roundNumber: 1,
+    startTimeIso: '2027-04-06T10:00:00.000Z',
+    endTimeIso: '2027-04-06T10:30:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'HR Team',
+    interviewerEmail: 'hr@alpha.com',
+  });
+  assert.equal(icsSched.success, true);
+  assert.equal(icsSched.data.schedule.calendarProvider, 'ics_email');
+  const icsFallbackEmail = [...sentEmails].reverse().find((e) => e.icsContent && e.to.includes('mira@example.com'));
+  assert.ok(icsFallbackEmail?.icsContent?.includes('METHOD:REQUEST'));
+});

@@ -169,7 +169,7 @@ export function CalendarConnectionCard({
             <p className="text-[11px] text-slate-500">
               {isGoogleConnected
                 ? 'Creates Google Calendar events with unique Google Meet links automatically.'
-                : 'Available when connected per recruiter with Google Calendar.'}
+                : 'Available when connected per user with Google Calendar.'}
             </p>
           </div>
         </div>
@@ -182,7 +182,7 @@ export function CalendarConnectionCard({
             <p className="text-[11px] text-slate-500">
               {isMicrosoftConnected
                 ? 'Creates Outlook events with unique Microsoft Teams links automatically.'
-                : 'Available when connected per recruiter with Microsoft Outlook / 365.'}
+                : 'Available when connected per user with Microsoft Outlook / 365.'}
             </p>
           </div>
         </div>

@@ -264,7 +264,9 @@ function dispatchInterviewAutomationAction_(action, body) {
         : iaAuth.role === 'SUPER_ADMIN' ||
           iaAuth.role === 'Admin' ||
           iaAuth.role === 'Manager' ||
-          iaAuth.role === 'Recruiter';
+          iaAuth.role === 'MANAGER' ||
+          iaAuth.role === 'Recruiter' ||
+          iaAuth.role === 'RECRUITER';
     if (!iaAllowed) {
       throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
     }
@@ -275,7 +277,8 @@ function dispatchInterviewAutomationAction_(action, body) {
           ? isPlatformAdminRole_(iaAuth.role) || isCompanyAdminRole_(iaAuth.role)
           : iaAuth.role === 'SUPER_ADMIN' ||
             iaAuth.role === 'Admin' ||
-            iaAuth.role === 'Manager';
+            iaAuth.role === 'Manager' ||
+            iaAuth.role === 'MANAGER';
       if (!iaAuth || !isIaAdmin) {
         throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
       }
@@ -679,6 +682,7 @@ function handleIaSaveCalendarConnection_(body, auth) {
       tokenExpiresAt: tokenExpiresAt,
       connectedAt: existingSame && existingSame.connectedAt ? existingSame.connectedAt : now,
       updatedAt: now,
+      companyId: auth.companyId || (existingSame && existingSame.companyId) || DEFAULT_COMPANY_ID,
     };
 
     if (existingSame) {
@@ -832,6 +836,7 @@ function handleIaCheckAvailability_(body, auth) {
   var schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
   var schedules = readIaScheduleRows_(schedSheet);
 
+  var activeConn = getUserActiveCalendarConnection_(ss, auth.userId);
   var internalConflicts = [];
   for (var i = 0; i < schedules.length; i++) {
     var s = schedules[i];
@@ -843,9 +848,17 @@ function handleIaCheckAvailability_(body, auth) {
 
     if (startMs < sEnd && endMs > sStart) {
       var sameRecruiter = s.recruiterId === auth.userId;
+      var sameOrganizer =
+        Boolean(s.organizerEmail) &&
+        (normalizeEmail_(s.organizerEmail) === normalizeEmail_(auth.email) ||
+          Boolean(
+            activeConn &&
+              activeConn.accountEmail &&
+              normalizeEmail_(s.organizerEmail) === normalizeEmail_(activeConn.accountEmail)
+          ));
       var sameCandidate = submissionId && s.submissionId === submissionId;
       var sameInterviewer = interviewerEmail && normalizeEmail_(s.interviewerEmail) === interviewerEmail;
-      if (sameRecruiter || sameCandidate || sameInterviewer) {
+      if (sameRecruiter || sameOrganizer || sameCandidate || sameInterviewer) {
         internalConflicts.push({
           scheduleId: s.scheduleId,
           candidateName: s.candidateName,
@@ -856,7 +869,9 @@ function handleIaCheckAvailability_(body, auth) {
             ? 'Candidate already has an interview at this time'
             : sameInterviewer
               ? 'Interviewer already has an interview scheduled'
-              : 'Recruiter already has an interview scheduled',
+              : sameRecruiter
+                ? 'Recruiter already has an interview scheduled'
+                : 'Organizer already has an interview scheduled',
         });
       }
     }
@@ -866,7 +881,6 @@ function handleIaCheckAvailability_(body, auth) {
   var providerChecked = 'ta360_internal';
   var warning = '';
 
-  var activeConn = getUserActiveCalendarConnection_(ss, auth.userId);
   var tokens = activeConn ? ensureValidCalendarAccessToken_(auth.userId) : null;
 
   if (activeConn && tokens && tokens.accessToken) {
@@ -990,7 +1004,7 @@ function handleIaListSchedules_(body, auth) {
   var isRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter';
+      : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
 
   schedules = schedules.filter(function (s) {
     if (companyScope && (s.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
@@ -1082,7 +1096,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       var isReschedRecruiter =
         typeof isRecruiterRole_ === 'function'
           ? isRecruiterRole_(auth.role)
-          : auth.role === 'Recruiter';
+          : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
       if (isReschedRecruiter && existing.recruiterId !== auth.userId) {
         throw trackerError_('FORBIDDEN', 'You can only reschedule interviews for your own candidates.');
       }
@@ -1106,7 +1120,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     var isSchedRecruiter =
       typeof isRecruiterRole_ === 'function'
         ? isRecruiterRole_(auth.role)
-        : auth.role === 'Recruiter';
+        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
     if (isSchedRecruiter && profile.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only schedule interviews for your own submitted candidates.');
     }
@@ -1143,12 +1157,19 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     var activeConn = getUserActiveCalendarConnection_(ss, auth.userId);
     var tokens = activeConn ? ensureValidCalendarAccessToken_(auth.userId) : null;
 
+    var scheduleIdCandidate = existing ? existing.scheduleId : generateTrackerId_('SCH');
+    var nextSeq = existing ? Math.max(0, Number(existing.icsSequence || 0)) + 1 : 0;
     var calendarProvider = 'ics_email';
     var organizerEmail = auth.email;
     var externalEventId = existing ? existing.externalEventId : '';
     var calendarEventLink = existing ? existing.calendarEventLink : '';
     var meetingProvider = customMeetUrl ? 'custom' : 'none';
     var meetUrl = customMeetUrl || (existing ? existing.meetUrl : '');
+
+    var sameExternalOwner =
+      Boolean(existing && existing.externalEventId && activeConn) &&
+      existing.calendarProvider === activeConn.provider &&
+      normalizeEmail_(existing.organizerEmail) === normalizeEmail_(activeConn.accountEmail || auth.email);
 
     var allAttendees = dedupeEmails_([normalizeEmail_(profile.email), interviewerEmail].concat(extraAttendees));
     var summaryTitle = 'Interview: ' + profile.candidateName + ' — ' + roundName + ' (' + jobTitle + ')';
@@ -1166,7 +1187,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
         organizerEmail = activeConn.accountEmail || auth.email;
         var gEvent = upsertGoogleCalendarEvent_(
           tokens.accessToken,
-          existing && existing.calendarProvider === 'google' ? existing.externalEventId : '',
+          sameExternalOwner ? existing.externalEventId : '',
           {
             summary: summaryTitle,
             description: eventDescription,
@@ -1174,7 +1195,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
             endTimeIso: endTimeIso,
             timezone: timezone,
             attendees: allAttendees,
-            requestId: (existing ? existing.scheduleId : 'SCH') + '-' + String(Date.now()),
+            requestId: scheduleIdCandidate + '-' + String(nextSeq),
           }
         );
         externalEventId = gEvent.eventId || externalEventId;
@@ -1188,7 +1209,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
         organizerEmail = activeConn.accountEmail || auth.email;
         var mEvent = upsertMicrosoftCalendarEvent_(
           tokens.accessToken,
-          existing && existing.calendarProvider === 'microsoft' ? existing.externalEventId : '',
+          sameExternalOwner ? existing.externalEventId : '',
           {
             subject: summaryTitle,
             bodyText: eventDescription,
@@ -1209,11 +1230,10 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
 
     var now = new Date().toISOString();
     var actor = formatActorLabel_(auth);
-    var nextSeq = existing ? Math.max(0, Number(existing.icsSequence || 0)) + 1 : 0;
     var icsUid = existing && existing.icsUid ? existing.icsUid : ('ta360-' + generateTrackerId_('ICS').toLowerCase() + '@credenceta360');
 
     var record = {
-      scheduleId: existing ? existing.scheduleId : generateTrackerId_('SCH'),
+      scheduleId: scheduleIdCandidate,
       submissionId: profile.submissionId,
       requirementId: profile.requirementId,
       recruiterId: profile.recruiterId,
@@ -1319,22 +1339,29 @@ function handleIaCancelSchedule_(body, auth) {
     var isCancelRecruiter =
       typeof isRecruiterRole_ === 'function'
         ? isRecruiterRole_(auth.role)
-        : auth.role === 'Recruiter';
+        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
     if (isCancelRecruiter && target.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only cancel interviews for your own candidates.');
     }
 
     if (target.externalEventId && (target.calendarProvider === 'google' || target.calendarProvider === 'microsoft')) {
-      var tokens = ensureValidCalendarAccessToken_(auth.userId);
-      if (tokens && tokens.accessToken) {
-        try {
-          if (target.calendarProvider === 'google') {
-            deleteGoogleCalendarEvent_(tokens.accessToken, target.externalEventId);
-          } else if (target.calendarProvider === 'microsoft') {
-            deleteMicrosoftCalendarEvent_(tokens.accessToken, target.externalEventId);
+      var cancelConn = getUserActiveCalendarConnection_(ss, auth.userId);
+      var ownsExternalEvent =
+        Boolean(cancelConn) &&
+        cancelConn.provider === target.calendarProvider &&
+        normalizeEmail_(cancelConn.accountEmail || auth.email) === normalizeEmail_(target.organizerEmail);
+      if (ownsExternalEvent) {
+        var tokens = ensureValidCalendarAccessToken_(auth.userId);
+        if (tokens && tokens.accessToken) {
+          try {
+            if (target.calendarProvider === 'google') {
+              deleteGoogleCalendarEvent_(tokens.accessToken, target.externalEventId);
+            } else if (target.calendarProvider === 'microsoft') {
+              deleteMicrosoftCalendarEvent_(tokens.accessToken, target.externalEventId);
+            }
+          } catch (delErr) {
+            // Proceed with TA360 cancellation + ICS METHOD:CANCEL notice even if remote event was already removed
           }
-        } catch (delErr) {
-          // Proceed with TA360 cancellation + ICS METHOD:CANCEL notice even if remote event was already removed
         }
       }
     }
@@ -1392,7 +1419,7 @@ function handleIaCompleteSchedule_(body, auth) {
     var isCompleteRecruiter =
       typeof isRecruiterRole_ === 'function'
         ? isRecruiterRole_(auth.role)
-        : auth.role === 'Recruiter';
+        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
     if (isCompleteRecruiter && target.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only update interviews for your own candidates.');
     }

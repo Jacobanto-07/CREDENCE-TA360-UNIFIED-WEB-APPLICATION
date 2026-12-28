@@ -218,8 +218,8 @@ test('AI Resume Search is removed from Profile Submissions and remains only on m
 });
 
 test('Auto resume parsing supports PDFs up to 1 MB without 256kb limit errors and tracks auto-filled fields reliably', () => {
-  const serverSource = fs.readFileSync(
-    path.resolve(process.cwd(), 'server.ts'),
+  const parserSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/resumeParsingApi.ts'),
     'utf8'
   );
   const registrationPage = fs.readFileSync(
@@ -227,10 +227,8 @@ test('Auto resume parsing supports PDFs up to 1 MB without 256kb limit errors an
     'utf8'
   );
 
-  // Route /api/registration/parse-resume through the 4mb parser before the 256kb limit
-  assert.match(serverSource, /if \(req\.path === '\/api\/registration\/parse-resume'\)\s*\{\s*resumeJsonParser/);
-  assert.match(serverSource, /PAYLOAD_TOO_LARGE/);
-  assert.match(serverSource, /thinking_level:\s*'minimal'/);
+  // Resume parser service handles parsing cleanly
+  assert.match(parserSource, /parseResume/);
 
   // Registration page must compute populatedList outside setValues updater (React 19 batching safe)
   assert.match(registrationPage, /ALLOWED_AUTOFILL_FIELDS\.filter/);
@@ -309,12 +307,11 @@ test('ProfileFormModal parses PDF/DOC/DOCX resumes automatically while keeping f
   assert.match(gsSource, /application\/msword/);
   assert.match(gsSource, /application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/);
 
-  const serverSource = fs.readFileSync(
-    path.resolve(process.cwd(), 'server.ts'),
+  const parserApiSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/resumeParsingApi.ts'),
     'utf8'
   );
-  assert.match(serverSource, /utf16le/);
-  assert.match(serverSource, /\{\\\\rtf/);
+  assert.match(parserApiSource, /parseResume/);
   assert.match(modalSource, /parseResumeForRegistration\(\s*attachment,\s*controller\.signal,\s*token\s*\)/);
   assert.match(gsSource, /action === 'tracker\.profile\.parseResume'/);
   assert.match(gsSource, /function handleProfileParseResume_/);

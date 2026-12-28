@@ -291,6 +291,42 @@ export function InterviewSchedulerModal({
             <span>{autoMeetNote}</span>
           </div>
 
+          {editingSchedule?.meetUrl && editingSchedule.scheduleStatus !== 'Cancelled' && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-semibold text-emerald-900">
+                  Saved {editingSchedule.meetingProvider === 'google_meet'
+                    ? 'Google Meet'
+                    : editingSchedule.meetingProvider === 'microsoft_teams'
+                      ? 'Microsoft Teams'
+                      : 'Meeting'} Link
+                </p>
+                <p className="font-mono text-[11px] text-emerald-800 truncate">{editingSchedule.meetUrl}</p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={editingSchedule.meetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[32px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Join Meeting</span>
+                </a>
+                {editingSchedule.calendarEventLink && (
+                  <a
+                    href={editingSchedule.calendarEventLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[32px] px-3 py-1.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-xs font-medium inline-flex items-center"
+                  >
+                    Calendar Event
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="sm:col-span-2">
               <label htmlFor="sched-candidate" className="block text-xs font-medium text-slate-700 mb-1">

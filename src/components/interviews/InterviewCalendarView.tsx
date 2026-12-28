@@ -426,7 +426,7 @@ export function InterviewCalendarView({
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
-                            {s.meetUrl && (
+                            {s.meetUrl && (s.scheduleStatus === 'Scheduled' || s.scheduleStatus === 'Rescheduled') && (
                               <a
                                 href={s.meetUrl}
                                 target="_blank"
