@@ -320,8 +320,8 @@ function setupOffersOnboardingSheets_(ss) {
 /* -------------------------------------------------------------------------- */
 
 function handleOoGetWorkspace_(auth, requestedCompanyId) {
-  var ss = getTrackerSpreadsheet_();
-  setupOffersOnboardingSheets_(ss);
+  var masterSs = getTrackerSpreadsheet_();
+  setupOffersOnboardingSheets_(masterSs);
 
   var isAdmin =
     typeof isPlatformAdminRole_ === 'function'
@@ -332,14 +332,39 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
       ? resolveEffectiveCompanyScope_(auth, requestedCompanyId)
       : '';
 
-  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-  var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
-  var userSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, companyScope, masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
 
-  var allProfiles = readProfileSubmissionRows_(profileSheet).filter(function (p) {
+  var userSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+  var allProfilesRaw = [];
+  var allRequirementsRaw = [];
+  var allInterviewsRaw = [];
+  var allOffersRaw = [];
+  var allDocumentsRaw = [];
+  var allOnboardingRaw = [];
+  var allAuditRaw = [];
+
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var tenantSs = scopeInfo.spreadsheets[si];
+    setupOffersOnboardingSheets_(tenantSs);
+    var profileSheet = ensureTrackerSheet_(tenantSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var reqSheet = ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+    allProfilesRaw = allProfilesRaw.concat(readProfileSubmissionRows_(profileSheet));
+    allRequirementsRaw = allRequirementsRaw.concat(readRequirementsRows_(reqSheet));
+    allInterviewsRaw = allInterviewsRaw.concat(readOoInterviewRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.INTERVIEWS)));
+    allOffersRaw = allOffersRaw.concat(readOoOfferRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.OFFERS)));
+    allDocumentsRaw = allDocumentsRaw.concat(readOoDocumentRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.DOCUMENTS)));
+    allOnboardingRaw = allOnboardingRaw.concat(readOoOnboardingRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.ONBOARDING)));
+    allAuditRaw = allAuditRaw.concat(readOoAuditRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.OFFER_AUDIT)));
+  }
+
+  var ss = masterSs;
+  var allProfiles = allProfilesRaw.filter(function (p) {
     return !companyScope || (p.companyId || ooLegacyCompanyFallback_()) === companyScope;
   });
-  var requirements = readRequirementsRows_(reqSheet).filter(function (r) {
+  var requirements = allRequirementsRaw.filter(function (r) {
     return !companyScope || (r.companyId || ooLegacyCompanyFallback_()) === companyScope;
   });
   var users = readUsersRows_(userSheet).filter(function (u) {
@@ -355,12 +380,12 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
     allowedSubmissionIds[scopedProfiles[i].submissionId] = true;
   }
 
-  var interviews = readOoInterviewRows_(ss.getSheetByName(OO_SHEET_NAMES.INTERVIEWS)).filter(function (item) {
+  var interviews = allInterviewsRaw.filter(function (item) {
     if (companyScope && (item.companyId || ooLegacyCompanyFallback_()) !== companyScope) return false;
     return isAdmin || Boolean(allowedSubmissionIds[item.submissionId]);
   });
 
-  var rawOffers = readOoOfferRows_(ss.getSheetByName(OO_SHEET_NAMES.OFFERS)).filter(function (item) {
+  var rawOffers = allOffersRaw.filter(function (item) {
     if (companyScope && (item.companyId || ooLegacyCompanyFallback_()) !== companyScope) return false;
     return isAdmin || Boolean(allowedSubmissionIds[item.submissionId]);
   });
@@ -403,19 +428,19 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
         };
       });
 
-  var documents = readOoDocumentRows_(ss.getSheetByName(OO_SHEET_NAMES.DOCUMENTS)).filter(function (doc) {
+  var documents = allDocumentsRaw.filter(function (doc) {
     if (companyScope && (doc.companyId || ooLegacyCompanyFallback_()) !== companyScope) return false;
     return isAdmin || Boolean(allowedSubmissionIds[doc.submissionId]);
   });
 
   var onboarding = isAdmin
-    ? readOoOnboardingRows_(ss.getSheetByName(OO_SHEET_NAMES.ONBOARDING)).filter(function (row) {
+    ? allOnboardingRaw.filter(function (row) {
         return !companyScope || (row.companyId || ooLegacyCompanyFallback_()) === companyScope;
       })
     : [];
 
   var auditHistory = isAdmin
-    ? readOoAuditRows_(ss.getSheetByName(OO_SHEET_NAMES.OFFER_AUDIT)).filter(function (row) {
+    ? allAuditRaw.filter(function (row) {
         return !companyScope || (row.companyId || ooLegacyCompanyFallback_()) === companyScope;
       })
     : [];
@@ -511,15 +536,28 @@ function handleOoUpsertInterview_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupOffersOnboardingSheets_(ss);
-    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    var profiles = readProfileSubmissionRows_(profileSheet);
-    var pIdx = findProfileIndexById_(profiles, submissionId);
-    if (pIdx === -1) {
+    var masterSs = getTrackerSpreadsheet_();
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, input.companyId ? String(input.companyId).trim() : '', masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
+    var ss = masterSs;
+    var profile = null;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      setupOffersOnboardingSheets_(candSs);
+      var candProfileSheet = ensureTrackerSheet_(candSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+      var candProfiles = readProfileSubmissionRows_(candProfileSheet);
+      var pIdx = findProfileIndexById_(candProfiles, submissionId);
+      if (pIdx !== -1) {
+        ss = candSs;
+        profile = candProfiles[pIdx];
+        break;
+      }
+    }
+    if (!profile) {
       throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
     }
-    var profile = profiles[pIdx];
     var profileCompanyId = String(profile.companyId || '').trim() || ooLegacyCompanyFallback_();
     if (isOoPhase2Active_() && !profileCompanyId) {
       throw trackerError_('VALIDATION_ERROR', 'Candidate profile is missing a verified companyId.');
@@ -635,19 +673,31 @@ function handleOoSaveOffer_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupOffersOnboardingSheets_(ss);
-
-    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
-    var profiles = readProfileSubmissionRows_(profileSheet);
-    var requirements = readRequirementsRows_(reqSheet);
-
-    var pIdx = findProfileIndexById_(profiles, submissionId);
-    if (pIdx === -1) {
+    var masterSs = getTrackerSpreadsheet_();
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, input.companyId ? String(input.companyId).trim() : '', masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
+    var ss = masterSs;
+    var profile = null;
+    var requirements = [];
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      setupOffersOnboardingSheets_(candSs);
+      var candProfileSheet = ensureTrackerSheet_(candSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+      var candProfiles = readProfileSubmissionRows_(candProfileSheet);
+      var pIdx = findProfileIndexById_(candProfiles, submissionId);
+      if (pIdx !== -1) {
+        ss = candSs;
+        profile = candProfiles[pIdx];
+        var reqSheet = ensureTrackerSheet_(candSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+        requirements = readRequirementsRows_(reqSheet);
+        break;
+      }
+    }
+    if (!profile) {
       throw trackerError_('NOT_FOUND', 'Candidate not found in Profile Submissions: ' + submissionId);
     }
-    var profile = profiles[pIdx];
     var profileCompanyId = String(profile.companyId || '').trim() || ooLegacyCompanyFallback_();
     if (isOoPhase2Active_() && !profileCompanyId) {
       throw trackerError_('VALIDATION_ERROR', 'Candidate profile is missing a verified companyId.');
@@ -777,10 +827,10 @@ function handleOoSubmitOfferForApproval_(body, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupOffersOnboardingSheets_(ss);
-    var sheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
-    var offer = findOoOfferById_(sheet, offerId);
+    var foundOfferCtx = findOoOfferAcrossScope_(offerId, auth, body && body.companyId);
+    var ss = foundOfferCtx.ss;
+    var sheet = foundOfferCtx.sheet;
+    var offer = foundOfferCtx.offer;
     if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
@@ -818,10 +868,10 @@ function handleOoDecideOffer_(body, decision, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupOffersOnboardingSheets_(ss);
-    var sheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
-    var offer = findOoOfferById_(sheet, offerId);
+    var foundOfferCtx = findOoOfferAcrossScope_(offerId, auth, body && body.companyId);
+    var ss = foundOfferCtx.ss;
+    var sheet = foundOfferCtx.sheet;
+    var offer = foundOfferCtx.offer;
     if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
@@ -858,10 +908,10 @@ function handleOoGenerateOfferPdf_(body, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupOffersOnboardingSheets_(ss);
-    var sheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
-    var offer = findOoOfferById_(sheet, offerId);
+    var foundOfferCtx = findOoOfferAcrossScope_(offerId, auth, body && body.companyId);
+    var ss = foundOfferCtx.ss;
+    var sheet = foundOfferCtx.sheet;
+    var offer = foundOfferCtx.offer;
     if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
@@ -879,7 +929,7 @@ function handleOoGenerateOfferPdf_(body, auth) {
       );
     }
 
-    var branding = getOoCompanyBranding_(ss, offer.companyId);
+    var branding = getOoCompanyBranding_(getTrackerSpreadsheet_(), offer.companyId);
     var html = buildOfferLetterHtml_(offer, branding);
     var safeCandidate = String(offer.candidateName || 'Candidate').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40);
     var fileName = 'Offer_Letter_' + safeCandidate + '_v' + offer.offerVersion + '.pdf';
@@ -888,7 +938,7 @@ function handleOoGenerateOfferPdf_(body, auth) {
       .getAs('application/pdf')
       .setName(fileName);
 
-    var folder = getOrCreateOoDriveFolder_('OFFER_LETTERS_DRIVE_FOLDER_ID', 'Credence_TA360_Offer_Letters');
+    var folder = getOrCreateOoDriveFolder_('OFFER_LETTERS_DRIVE_FOLDER_ID', 'Credence_TA360_Offer_Letters', offer.companyId);
     var file = folder.createFile(pdfBlob);
 
     var prevPdf = offer.pdfFileName || '';
@@ -917,10 +967,10 @@ function handleOoMarkOfferSent_(body, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupOffersOnboardingSheets_(ss);
-    var sheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
-    var offer = findOoOfferById_(sheet, offerId);
+    var foundOfferCtx = findOoOfferAcrossScope_(offerId, auth, body && body.companyId);
+    var ss = foundOfferCtx.ss;
+    var sheet = foundOfferCtx.sheet;
+    var offer = foundOfferCtx.offer;
     if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
@@ -981,10 +1031,10 @@ function handleOoRecordCandidateResponse_(body, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupOffersOnboardingSheets_(ss);
-    var sheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
-    var offer = findOoOfferById_(sheet, offerId);
+    var foundOfferCtx = findOoOfferAcrossScope_(offerId, auth, body && body.companyId);
+    var ss = foundOfferCtx.ss;
+    var sheet = foundOfferCtx.sheet;
+    var offer = foundOfferCtx.offer;
     if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
@@ -1047,9 +1097,9 @@ function handleOoRecordCandidateResponse_(body, auth) {
 function handleOoGetOfferAuditHistory_(body, auth) {
   var offerId = String((body && body.offerId) || '').trim();
   if (!offerId) throw trackerError_('VALIDATION_ERROR', 'offerId is required.');
-  var ss = getTrackerSpreadsheet_();
-  setupOffersOnboardingSheets_(ss);
-  var offer = findOoOfferById_(ss.getSheetByName(OO_SHEET_NAMES.OFFERS), offerId);
+  var foundOfferCtx = findOoOfferAcrossScope_(offerId, auth, body && body.companyId);
+  var ss = foundOfferCtx.ss;
+  var offer = foundOfferCtx.offer;
   if (!offer) throw trackerError_('NOT_FOUND', 'Offer not found: ' + offerId);
   if (typeof enforceRecordCompanyAccess_ === 'function') {
     enforceRecordCompanyAccess_(auth, offer.companyId, 'Offer');
@@ -1089,11 +1139,9 @@ function handleOoUpsertDocument_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupOffersOnboardingSheets_(ss);
-
-    var offerSheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
-    var offer = findOoOfferById_(offerSheet, offerId);
+    var foundOfferCtx = findOoOfferAcrossScope_(offerId, auth, input.companyId);
+    var ss = foundOfferCtx.ss;
+    var offer = foundOfferCtx.offer;
     if (!offer || offer.submissionId !== submissionId) {
       throw trackerError_('NOT_FOUND', 'Accepted offer not found for this candidate.');
     }
@@ -1145,7 +1193,7 @@ function handleOoUpsertDocument_(input, auth) {
 
     var now = new Date().toISOString();
     if (input.file && typeof input.file === 'object' && input.file.base64Content) {
-      var savedFile = saveOoDocumentToDrive_(input.file, offer.candidateName, offer.offerId, documentType);
+      var savedFile = saveOoDocumentToDrive_(input.file, offer.candidateName, offer.offerId, documentType, offer.companyId);
       fileMeta = {
         fileName: savedFile.fileName,
         fileId: savedFile.fileId,
@@ -1232,11 +1280,9 @@ function handleOoUpsertOnboarding_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupOffersOnboardingSheets_(ss);
-
-    var offerSheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
-    var offer = findOoOfferById_(offerSheet, offerId);
+    var foundOfferCtx = findOoOfferAcrossScope_(offerId, auth, input.companyId);
+    var ss = foundOfferCtx.ss;
+    var offer = foundOfferCtx.offer;
     if (!offer || offer.submissionId !== submissionId) {
       throw trackerError_('NOT_FOUND', 'Offer not found for this candidate.');
     }
@@ -1449,7 +1495,7 @@ function buildOfferLetterHtml_(offer, branding) {
 /*                         Drive Upload & Validation                          */
 /* -------------------------------------------------------------------------- */
 
-function saveOoDocumentToDrive_(fileObj, candidateName, offerId, documentType) {
+function saveOoDocumentToDrive_(fileObj, candidateName, offerId, documentType, optCompanyId) {
   var rawName = String(fileObj.fileName || 'document.pdf').trim();
   var extMatch = rawName.match(/\.(pdf|png|jpe?g|doc|docx)$/i);
   if (!extMatch) {
@@ -1506,7 +1552,7 @@ function saveOoDocumentToDrive_(fileObj, candidateName, offerId, documentType) {
     rawName.replace(/[^A-Za-z0-9._-]+/g, '_').slice(-48)
   );
 
-  var folder = getOrCreateOoDriveFolder_('ONBOARDING_DOCS_DRIVE_FOLDER_ID', 'Credence_TA360_Onboarding_Documents');
+  var folder = getOrCreateOoDriveFolder_('ONBOARDING_DOCS_DRIVE_FOLDER_ID', 'Credence_TA360_Onboarding_Documents', optCompanyId);
   var blob = Utilities.newBlob(decodedBytes, resolvedMime, safeName);
   var file = folder.createFile(blob);
 
@@ -1518,7 +1564,32 @@ function saveOoDocumentToDrive_(fileObj, candidateName, offerId, documentType) {
   };
 }
 
-function getOrCreateOoDriveFolder_(propKey, folderName) {
+function findOoOfferAcrossScope_(offerId, auth, optCompanyId) {
+  var masterSs = getTrackerSpreadsheet_();
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, optCompanyId ? String(optCompanyId).trim() : '', masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var candSs = scopeInfo.spreadsheets[si];
+    setupOffersOnboardingSheets_(candSs);
+    var candSheet = candSs.getSheetByName(OO_SHEET_NAMES.OFFERS);
+    var found = findOoOfferById_(candSheet, offerId);
+    if (found) {
+      return { ss: candSs, sheet: candSheet, offer: found };
+    }
+  }
+  return { ss: masterSs, sheet: masterSs.getSheetByName(OO_SHEET_NAMES.OFFERS), offer: null };
+}
+
+function getOrCreateOoDriveFolder_(propKey, folderName, optCompanyId) {
+  var isOffers = propKey === 'OFFER_LETTERS_DRIVE_FOLDER_ID' || propKey === 'OFFERS_DRIVE_FOLDER_ID';
+  if (optCompanyId && typeof getCompanyDriveFolder_ === 'function') {
+    var tenantFolder = getCompanyDriveFolder_(optCompanyId, isOffers ? 'offers' : 'onboarding');
+    if (tenantFolder) {
+      return tenantFolder;
+    }
+  }
   var props = PropertiesService.getScriptProperties();
   var candidateKeys = [propKey];
   if (propKey === 'OFFER_LETTERS_DRIVE_FOLDER_ID') {

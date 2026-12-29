@@ -41,16 +41,17 @@ export function validateResumeFile(file: File): string | null {
   const allowedMimes: readonly string[] = RESUME_RULES.allowedMimeTypes;
 
   if (!allowedExtensions.includes(ext)) {
-    return 'Unsupported file format. Please upload a PDF resume.';
+    return 'Unsupported file format. Please upload a PDF, DOC, or DOCX resume.';
   }
 
   // Some mobile browsers leave file.type blank or report application/octet-stream
+  const normalizedType = file.type.toLowerCase();
   if (
-    file.type &&
-    file.type !== 'application/octet-stream' &&
-    !allowedMimes.includes(file.type)
+    normalizedType &&
+    normalizedType !== 'application/octet-stream' &&
+    !allowedMimes.includes(normalizedType)
   ) {
-    return 'Invalid file MIME type. Only PDF documents are accepted.';
+    return 'Invalid file MIME type. Only PDF, DOC, or DOCX documents are accepted.';
   }
 
   if (file.size === 0) {

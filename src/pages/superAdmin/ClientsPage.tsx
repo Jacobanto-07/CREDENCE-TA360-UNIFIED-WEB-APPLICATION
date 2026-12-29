@@ -1,0 +1,1006 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  Building2,
+  Check,
+  Copy,
+  ExternalLink,
+  FolderOpen,
+  HardDrive,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { useTracker } from '../../context/TrackerContext';
+import {
+  fetchCompanies,
+  provisionCompanyResources,
+  upsertCompany,
+} from '../../services/trackerApi';
+import type { CompanyRecord, CompanyStatus } from '../../types/tracker';
+
+const DEFAULT_COMPANY_ID = 'COMP-DEFAULT';
+const LEGACY_DEFAULT_COMPANY_UUID = '6ceb9f13-e0a2-441c-928a-4adb21ad7b60';
+
+function isCredenceBrightLabs(company: Pick<CompanyRecord, 'companyId' | 'companyName' | 'legacyCompanyId'>): boolean {
+  const id = String(company.companyId || '').trim().toUpperCase();
+  const legacyId = String(company.legacyCompanyId || '').trim().toLowerCase();
+  const name = String(company.companyName || '').trim().toLowerCase();
+  return (
+    id === DEFAULT_COMPANY_ID ||
+    legacyId === LEGACY_DEFAULT_COMPANY_UUID ||
+    name === 'credence bright labs' ||
+    name.includes('credence bright labs')
+  );
+}
+
+function isWorkspaceProvisioned(company: CompanyRecord): boolean {
+  if (isCredenceBrightLabs(company)) {
+    return true;
+  }
+  return Boolean(
+    company.folderId &&
+      company.spreadsheetId &&
+      company.resumesFolderId &&
+      company.offersFolderId &&
+      company.onboardingDocsFolderId &&
+      company.backupsFolderId
+  );
+}
+
+function getRegistrationUrlForCompany(company: CompanyRecord): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const refId = company.legacyCompanyId || company.companyId;
+  return `${origin}/register?companyId=${encodeURIComponent(refId)}`;
+}
+
+async function copyText(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (typeof document !== 'undefined') {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      return document.execCommand('copy');
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  }
+  return false;
+}
+
+interface ClientFormState {
+  companyId: string;
+  companyName: string;
+  status: CompanyStatus;
+  primaryAdminEmail: string;
+  domain: string;
+  companyWebsite: string;
+  recruiterName: string;
+  recruiterRole: string;
+  interviewDateTime: string;
+  notes: string;
+}
+
+const EMPTY_FORM: ClientFormState = {
+  companyId: '',
+  companyName: '',
+  status: 'Active',
+  primaryAdminEmail: '',
+  domain: '',
+  companyWebsite: '',
+  recruiterName: '',
+  recruiterRole: '',
+  interviewDateTime: '',
+  notes: '',
+};
+
+export function ClientsPage() {
+  const { token, handleAuthFailure } = useAuth();
+  const { selectedCompanyId, setSelectedCompanyId, refresh } = useTracker();
+
+  const [companies, setCompanies] = useState<CompanyRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [busyCompanyId, setBusyCompanyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | CompanyStatus>('ALL');
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingCompany, setEditingCompany] = useState<CompanyRecord | null>(null);
+  const [form, setForm] = useState<ClientFormState>(EMPTY_FORM);
+
+  const [detailCompanyId, setDetailCompanyId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const loadCompanies = useCallback(async () => {
+    if (!token) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const items = await fetchCompanies(token);
+      setCompanies(items);
+    } catch (err) {
+      handleAuthFailure(err);
+      setError(err instanceof Error ? err.message : 'Unable to load client companies.');
+    } finally {
+      setLoading(false);
+    }
+  }, [token, handleAuthFailure]);
+
+  useEffect(() => {
+    void loadCompanies();
+  }, [loadCompanies]);
+
+  const detailCompany = useMemo(
+    () => companies.find((c) => c.companyId === detailCompanyId) ?? null,
+    [companies, detailCompanyId]
+  );
+
+  const stats = useMemo(() => {
+    const total = companies.length;
+    const active = companies.filter((c) => c.status === 'Active').length;
+    const inactive = total - active;
+    const provisioned = companies.filter((c) => isWorkspaceProvisioned(c)).length;
+    return { total, active, inactive, provisioned };
+  }, [companies]);
+
+  const filteredCompanies = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return companies.filter((company) => {
+      if (statusFilter !== 'ALL' && company.status !== statusFilter) {
+        return false;
+      }
+      if (!query) return true;
+      return (
+        company.companyName.toLowerCase().includes(query) ||
+        company.companyId.toLowerCase().includes(query) ||
+        String(company.primaryAdminEmail || '').toLowerCase().includes(query) ||
+        String(company.domain || '').toLowerCase().includes(query)
+      );
+    });
+  }, [companies, searchQuery, statusFilter]);
+
+  function openCreateForm() {
+    setEditingCompany(null);
+    setForm(EMPTY_FORM);
+    setFormOpen(true);
+    setError(null);
+    setSuccess(null);
+  }
+
+  function openEditForm(company: CompanyRecord) {
+    setEditingCompany(company);
+    setForm({
+      companyId: company.companyId,
+      companyName: company.companyName,
+      status: isCredenceBrightLabs(company) ? 'Active' : company.status,
+      primaryAdminEmail: company.primaryAdminEmail || '',
+      domain: company.domain || '',
+      companyWebsite: company.companyWebsite || '',
+      recruiterName: company.recruiterName || '',
+      recruiterRole: company.recruiterRole || '',
+      interviewDateTime: company.interviewDateTime || '',
+      notes: company.notes || '',
+    });
+    setFormOpen(true);
+    setError(null);
+    setSuccess(null);
+  }
+
+  function closeForm() {
+    setFormOpen(false);
+    setEditingCompany(null);
+    setForm(EMPTY_FORM);
+  }
+
+  async function handleCopy(key: string, value: string) {
+    const ok = await copyText(value);
+    if (!ok) {
+      setError('Unable to copy to clipboard.');
+      return;
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev));
+    }, 2000);
+  }
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!token) return;
+
+    const trimmedName = form.companyName.trim();
+    if (!trimmedName) {
+      setError('Company name is required.');
+      return;
+    }
+
+    const isProtected = editingCompany ? isCredenceBrightLabs(editingCompany) : false;
+
+    setSaving(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const saved = await upsertCompany(token, {
+        companyId: editingCompany ? editingCompany.companyId : form.companyId.trim() || undefined,
+        companyName: trimmedName,
+        status: isProtected ? 'Active' : form.status,
+        primaryAdminEmail: form.primaryAdminEmail.trim() || undefined,
+        domain: form.domain.trim() || undefined,
+        companyWebsite: form.companyWebsite.trim() || undefined,
+        recruiterName: form.recruiterName.trim() || undefined,
+        recruiterRole: form.recruiterRole.trim() || undefined,
+        interviewDateTime: form.interviewDateTime.trim() || undefined,
+        notes: form.notes.trim() || undefined,
+        provisionResources: !editingCompany,
+      });
+
+      setSuccess(
+        editingCompany
+          ? `Updated ${saved.companyName}.`
+          : `Created ${saved.companyName} (${saved.companyId}) and initialized its workspace.`
+      );
+      closeForm();
+      setDetailCompanyId(saved.companyId);
+      await Promise.all([loadCompanies(), refresh()]);
+    } catch (err) {
+      handleAuthFailure(err);
+      setError(err instanceof Error ? err.message : 'Unable to save client company.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggleStatus(company: CompanyRecord) {
+    if (!token || isCredenceBrightLabs(company)) return;
+    const nextStatus: CompanyStatus = company.status === 'Active' ? 'Inactive' : 'Active';
+
+    setBusyCompanyId(company.companyId);
+    setError(null);
+    setSuccess(null);
+    try {
+      await upsertCompany(token, {
+        companyId: company.companyId,
+        companyName: company.companyName,
+        status: nextStatus,
+        primaryAdminEmail: company.primaryAdminEmail,
+        domain: company.domain,
+        companyWebsite: company.companyWebsite,
+        recruiterName: company.recruiterName,
+        recruiterRole: company.recruiterRole,
+        interviewDateTime: company.interviewDateTime,
+        notes: company.notes,
+      });
+      setSuccess(
+        nextStatus === 'Active'
+          ? `Activated ${company.companyName}.`
+          : `Deactivated ${company.companyName}. Public registrations for this client are now paused.`
+      );
+      await Promise.all([loadCompanies(), refresh()]);
+    } catch (err) {
+      handleAuthFailure(err);
+      setError(err instanceof Error ? err.message : 'Unable to update client status.');
+    } finally {
+      setBusyCompanyId(null);
+    }
+  }
+
+  async function handleProvision(company: CompanyRecord) {
+    if (!token || isCredenceBrightLabs(company)) return;
+    setBusyCompanyId(company.companyId);
+    setError(null);
+    setSuccess(null);
+    try {
+      const updated = await provisionCompanyResources(token, company.companyId);
+      setSuccess(`Verified and provisioned Drive folder, tracker spreadsheet, and subfolders for ${updated.companyName}.`);
+      setDetailCompanyId(updated.companyId);
+      await Promise.all([loadCompanies(), refresh()]);
+    } catch (err) {
+      handleAuthFailure(err);
+      setError(err instanceof Error ? err.message : 'Unable to provision client workspace.');
+    } finally {
+      setBusyCompanyId(null);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Clients</h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Manage client companies, isolated Drive folders, tracker spreadsheets, and registration links.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadCompanies()}
+            disabled={loading}
+            className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={openCreateForm}
+            className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs font-medium text-white inline-flex items-center gap-1.5"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Add Client</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
+          <p className="text-xs font-medium text-slate-500">Total Clients</p>
+          <p className="text-2xl font-semibold text-slate-900 mt-1 tabular-nums">{stats.total}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
+          <p className="text-xs font-medium text-slate-500">Active</p>
+          <p className="text-2xl font-semibold text-slate-900 mt-1 tabular-nums">{stats.active}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
+          <p className="text-xs font-medium text-slate-500">Provisioned Workspaces</p>
+          <p className="text-2xl font-semibold text-slate-900 mt-1 tabular-nums">{stats.provisioned}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
+          <p className="text-xs font-medium text-slate-500">Inactive</p>
+          <p className="text-2xl font-semibold text-slate-900 mt-1 tabular-nums">{stats.inactive}</p>
+        </div>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-start justify-between gap-3"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            aria-label="Dismiss error"
+            className="text-red-500 hover:text-red-700"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {success && (
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700 flex items-start justify-between gap-3"
+        >
+          <span>{success}</span>
+          <button
+            type="button"
+            onClick={() => setSuccess(null)}
+            aria-label="Dismiss notice"
+            className="text-emerald-600 hover:text-emerald-800"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {formOpen && (
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="bg-white border border-slate-200 rounded-xl p-5 space-y-5"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                {editingCompany
+                  ? `Edit Client · ${editingCompany.companyName}`
+                  : 'Register New Client Company'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {editingCompany
+                  ? isCredenceBrightLabs(editingCompany)
+                    ? 'Credence Bright Labs uses the protected primary workspace, existing tracker spreadsheet, and Drive folders.'
+                    : 'Update client registration details without recreating existing Drive folders or spreadsheets.'
+                  : 'Automatically creates a company Drive folder, tracker spreadsheet, and Resumes, Offers, Onboarding_Documents, and Backups subfolders.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={closeForm}
+              aria-label="Close form"
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div>
+              <label htmlFor="client-company-name" className="block text-xs font-medium text-slate-700 mb-1">
+                Company Name *
+              </label>
+              <input
+                id="client-company-name"
+                type="text"
+                required
+                value={form.companyName}
+                onChange={(e) => setForm((prev) => ({ ...prev, companyName: e.target.value }))}
+                placeholder="Acme Staffing Pvt Ltd"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="client-company-id" className="block text-xs font-medium text-slate-700 mb-1">
+                Company ID (auto-generated if blank)
+              </label>
+              <input
+                id="client-company-id"
+                type="text"
+                disabled={Boolean(editingCompany)}
+                value={form.companyId}
+                onChange={(e) => setForm((prev) => ({ ...prev, companyId: e.target.value }))}
+                placeholder="COMP-ACME"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="client-status" className="block text-xs font-medium text-slate-700 mb-1">
+                Status
+              </label>
+              <select
+                id="client-status"
+                disabled={Boolean(editingCompany && isCredenceBrightLabs(editingCompany))}
+                value={form.status}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, status: e.target.value as CompanyStatus }))
+                }
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              >
+                <option value="Active">Active</option>
+                <option value="Inactive">Inactive</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="client-admin-email" className="block text-xs font-medium text-slate-700 mb-1">
+                Primary Admin Email
+              </label>
+              <input
+                id="client-admin-email"
+                type="email"
+                value={form.primaryAdminEmail}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, primaryAdminEmail: e.target.value }))
+                }
+                placeholder="admin@clientcompany.com"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="client-domain" className="block text-xs font-medium text-slate-700 mb-1">
+                Company Domain
+              </label>
+              <input
+                id="client-domain"
+                type="text"
+                value={form.domain}
+                onChange={(e) => setForm((prev) => ({ ...prev, domain: e.target.value }))}
+                placeholder="clientcompany.com"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="client-website" className="block text-xs font-medium text-slate-700 mb-1">
+                Company Website
+              </label>
+              <input
+                id="client-website"
+                type="url"
+                value={form.companyWebsite}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, companyWebsite: e.target.value }))
+                }
+                placeholder="https://clientcompany.com"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="client-recruiter-name" className="block text-xs font-medium text-slate-700 mb-1">
+                Primary Recruiter Name
+              </label>
+              <input
+                id="client-recruiter-name"
+                type="text"
+                value={form.recruiterName}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, recruiterName: e.target.value }))
+                }
+                placeholder="Hiring Lead"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="client-recruiter-role" className="block text-xs font-medium text-slate-700 mb-1">
+                Primary Recruiter Role
+              </label>
+              <input
+                id="client-recruiter-role"
+                type="text"
+                value={form.recruiterRole}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, recruiterRole: e.target.value }))
+                }
+                placeholder="Talent Acquisition Manager"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="client-interview-dt" className="block text-xs font-medium text-slate-700 mb-1">
+                Default Interview Date / Time
+              </label>
+              <input
+                id="client-interview-dt"
+                type="text"
+                value={form.interviewDateTime}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, interviewDateTime: e.target.value }))
+                }
+                placeholder="Weekdays, 10:00 AM - 6:00 PM IST"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="client-notes" className="block text-xs font-medium text-slate-700 mb-1">
+              Registration Notes
+            </label>
+            <textarea
+              id="client-notes"
+              rows={2}
+              value={form.notes}
+              onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
+              placeholder="Optional onboarding notes or internal tenant context"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+            />
+          </div>
+
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="submit"
+              disabled={saving}
+              className="min-h-[38px] px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-2 disabled:opacity-60"
+            >
+              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              <span>
+                {editingCompany ? 'Save Client Details' : 'Create Client & Provision Workspace'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={closeForm}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
+        <div className={`${detailCompany ? 'xl:col-span-2' : 'xl:col-span-3'} bg-white border border-slate-200 rounded-xl overflow-hidden`}>
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search
+                className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by company, ID, email, or domain..."
+                className="w-full min-h-[36px] pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label htmlFor="client-status-filter" className="text-xs font-medium text-slate-500">
+                Status
+              </label>
+              <select
+                id="client-status-filter"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'ALL' | CompanyStatus)}
+                className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+              >
+                <option value="ALL">All</option>
+                <option value="Active">Active</option>
+                <option value="Inactive">Inactive</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
+                <tr>
+                  <th className="px-4 py-3">Client</th>
+                  <th className="px-4 py-3">Company ID</th>
+                  <th className="px-4 py-3">Workspace</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {loading ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
+                      <span className="inline-flex items-center gap-2">
+                        <Loader2 className="h-4 w-4 animate-spin text-slate-400" aria-hidden="true" />
+                        Loading client companies...
+                      </span>
+                    </td>
+                  </tr>
+                ) : filteredCompanies.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
+                      {companies.length === 0
+                        ? 'No client companies registered yet. Click Add Client to onboard your first tenant.'
+                        : 'No clients match your current search or filter.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredCompanies.map((company) => {
+                    const protectedClient = isCredenceBrightLabs(company);
+                    const provisioned = isWorkspaceProvisioned(company);
+                    const isBusy = busyCompanyId === company.companyId;
+                    const isSelectedDetail = detailCompanyId === company.companyId;
+
+                    return (
+                      <tr
+                        key={company.companyId}
+                        className={`transition-colors ${
+                          isSelectedDetail ? 'bg-slate-50' : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="px-4 py-3 align-top">
+                          <div className="flex items-start gap-2.5">
+                            <Building2
+                              className="h-4 w-4 text-slate-400 mt-0.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-medium text-slate-900">
+                                {company.companyName}
+                                {protectedClient && (
+                                  <span className="ml-2 text-[11px] font-medium text-slate-500">
+                                    (Primary · Protected)
+                                  </span>
+                                )}
+                              </p>
+                              {(company.primaryAdminEmail || company.domain) && (
+                                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                                  {company.primaryAdminEmail || company.domain}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-slate-700 whitespace-nowrap">
+                          {company.companyId}
+                        </td>
+                        <td className="px-4 py-3 align-top whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                              provisioned ? 'text-slate-700' : 'text-amber-700'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                provisioned ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            {provisioned ? 'Provisioned' : 'Pending setup'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 align-top whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                              company.status === 'Active' ? 'text-emerald-700' : 'text-slate-500'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                company.status === 'Active' ? 'bg-emerald-600' : 'bg-slate-400'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            {company.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDetailCompanyId((prev) =>
+                                  prev === company.companyId ? null : company.companyId
+                                )
+                              }
+                              className={`min-h-[30px] px-2.5 rounded-md border text-xs font-medium ${
+                                isSelectedDetail
+                                  ? 'border-slate-900 bg-slate-900 text-white'
+                                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              Details
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditForm(company)}
+                              className="min-h-[30px] px-2.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              Edit
+                            </button>
+                            {!protectedClient && !provisioned && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleProvision(company)}
+                                className="min-h-[30px] px-2.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 inline-flex items-center gap-1"
+                              >
+                                {isBusy && (
+                                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                )}
+                                <span>Provision</span>
+                              </button>
+                            )}
+                            {!protectedClient && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleToggleStatus(company)}
+                                className="min-h-[30px] px-2.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                              >
+                                {company.status === 'Active' ? 'Deactivate' : 'Activate'}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {detailCompany && (
+          <aside className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-500">Client Workspace</p>
+                <h2 className="text-base font-semibold text-slate-900 mt-0.5 truncate">
+                  {detailCompany.companyName}
+                </h2>
+                <p className="font-mono text-xs text-slate-600 mt-0.5">
+                  {detailCompany.companyId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailCompanyId(null)}
+                aria-label="Close client details"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {isCredenceBrightLabs(detailCompany) && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 flex items-start gap-2">
+                <ShieldCheck className="h-4 w-4 text-slate-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  Credence Bright Labs is protected. Its existing Company ID, legacy UUID, Drive folder, tracker spreadsheet, and live data cannot be overwritten or deactivated.
+                </span>
+              </div>
+            )}
+
+            <div className="space-y-2.5 text-xs">
+              <p className="font-semibold text-slate-900">Registration Details</p>
+              <dl className="divide-y divide-slate-100 border-t border-b border-slate-100">
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-slate-500">Status</dt>
+                  <dd className="font-medium text-slate-900">{detailCompany.status}</dd>
+                </div>
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-slate-500">Admin Email</dt>
+                  <dd className="text-slate-900 truncate">{detailCompany.primaryAdminEmail || '—'}</dd>
+                </div>
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-slate-500">Domain</dt>
+                  <dd className="text-slate-900 truncate">{detailCompany.domain || '—'}</dd>
+                </div>
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-slate-500">Website</dt>
+                  <dd className="text-slate-900 truncate">{detailCompany.companyWebsite || '—'}</dd>
+                </div>
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-slate-500">Recruiter</dt>
+                  <dd className="text-slate-900 truncate">
+                    {detailCompany.recruiterName
+                      ? `${detailCompany.recruiterName}${detailCompany.recruiterRole ? ` (${detailCompany.recruiterRole})` : ''}`
+                      : '—'}
+                  </dd>
+                </div>
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-slate-500">Interview Window</dt>
+                  <dd className="text-slate-900 truncate">{detailCompany.interviewDateTime || '—'}</dd>
+                </div>
+                {detailCompany.legacyCompanyId && (
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-slate-500">Legacy UUID</dt>
+                    <dd className="font-mono text-[11px] text-slate-700 truncate">
+                      {detailCompany.legacyCompanyId}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              {detailCompany.notes && (
+                <p className="text-xs text-slate-600 pt-1">{detailCompany.notes}</p>
+              )}
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                  <HardDrive className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  <span>Mapped Google Workspace IDs</span>
+                </p>
+                {!isCredenceBrightLabs(detailCompany) && (
+                  <button
+                    type="button"
+                    disabled={busyCompanyId === detailCompany.companyId}
+                    onClick={() => void handleProvision(detailCompany)}
+                    className="text-xs font-medium text-slate-700 hover:text-slate-900 underline underline-offset-2 disabled:opacity-60"
+                  >
+                    {isWorkspaceProvisioned(detailCompany) ? 'Verify' : 'Provision'}
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                {[
+                  { label: 'Client Folder ID', value: detailCompany.folderId },
+                  { label: 'Tracker Sheet ID', value: detailCompany.spreadsheetId },
+                  { label: 'Resumes Folder', value: detailCompany.resumesFolderId },
+                  { label: 'Offers Folder', value: detailCompany.offersFolderId },
+                  { label: 'Onboarding Docs', value: detailCompany.onboardingDocsFolderId },
+                  { label: 'Backups Folder', value: detailCompany.backupsFolderId },
+                ].map((entry) => (
+                  <div
+                    key={entry.label}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 bg-slate-50/60"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-[11px] text-slate-500">{entry.label}</p>
+                      <p className="font-mono text-[11px] text-slate-800 truncate">
+                        {entry.value || (isCredenceBrightLabs(detailCompany) ? 'Primary Script Property' : 'Not provisioned')}
+                      </p>
+                    </div>
+                    {entry.value && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy(`${detailCompany.companyId}-${entry.label}`, entry.value!)
+                        }
+                        aria-label={`Copy ${entry.label}`}
+                        className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 shrink-0"
+                      >
+                        {copiedKey === `${detailCompany.companyId}-${entry.label}` ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1 border-t border-slate-100">
+              <p className="text-xs font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                <FolderOpen className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                <span>Candidate Registration Link</span>
+              </p>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={getRegistrationUrlForCompany(detailCompany)}
+                  aria-label="Public candidate registration URL"
+                  className="flex-1 min-w-0 min-h-[34px] rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-mono text-slate-700"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopy(
+                      `${detailCompany.companyId}-reg`,
+                      getRegistrationUrlForCompany(detailCompany)
+                    )
+                  }
+                  aria-label="Copy candidate registration link"
+                  className="min-h-[34px] min-w-[34px] rounded-lg border border-slate-300 bg-white hover:bg-slate-50 inline-flex items-center justify-center text-slate-700"
+                >
+                  {copiedKey === `${detailCompany.companyId}-reg` ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCompanyId(detailCompany.companyId)}
+                  className={`flex-1 min-h-[34px] px-3 rounded-lg border text-xs font-medium ${
+                    selectedCompanyId === detailCompany.companyId
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {selectedCompanyId === detailCompany.companyId
+                    ? 'Active Workspace Scope'
+                    : 'Switch Portal Scope'}
+                </button>
+                {detailCompany.status === 'Active' && (
+                  <a
+                    href={getRegistrationUrlForCompany(detailCompany)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[34px] px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
+                  >
+                    <span>Open</span>
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+            </div>
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import {
   BarChart3,
   Briefcase,
+  Building2,
   Calendar,
   Check,
   Copy,
@@ -15,6 +16,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { isClientsSuperAdminUser } from '../components/auth/ProtectedRoute';
 import { ADMIN_NAV_ITEMS, MANAGER_NAV_ITEMS } from '../config/portalModules';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -30,6 +32,7 @@ const ADMIN_ICONS: Record<string, typeof LayoutDashboard> = {
   recruiters: Users,
   reports: BarChart3,
   'offers-onboarding': FileSignature,
+  clients: Building2,
 };
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -74,7 +77,11 @@ export function AdminLayout({ variant = 'admin' }: AdminLayoutProps) {
 
   const isManagerPortal =
     variant === 'manager' || user?.role === 'MANAGER' || user?.role === 'Manager';
-  const navItems = variant === 'manager' ? MANAGER_NAV_ITEMS : ADMIN_NAV_ITEMS;
+  const rawNavItems = variant === 'manager' ? MANAGER_NAV_ITEMS : ADMIN_NAV_ITEMS;
+  const canManageClients = isClientsSuperAdminUser(user);
+  const navItems = rawNavItems.filter(
+    (item) => item.id !== 'clients' || canManageClients
+  );
   const homePath = variant === 'manager' ? '/manager' : '/admin';
   const portalLabel = isManagerPortal ? 'Manager Portal' : 'Admin Portal';
 

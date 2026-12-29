@@ -1030,16 +1030,31 @@ function handleIaCheckAvailability_(body, auth) {
     throw trackerError_('VALIDATION_ERROR', 'End time must be after start time.');
   }
 
-  var ss = getTrackerSpreadsheet_();
-  setupInterviewAutomationSheets_(ss);
-  var schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
-  var schedules = readIaScheduleRows_(schedSheet);
+  var masterSs = getTrackerSpreadsheet_();
   var availCompanyScope =
     typeof resolveEffectiveCompanyScope_ === 'function'
       ? resolveEffectiveCompanyScope_(auth, body && body.companyId)
       : '';
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, availCompanyScope || 'ALL', masterSs)
+      : { spreadsheets: [masterSs] };
+  var scopedSpreadsheets =
+    scopeInfo && Array.isArray(scopeInfo.spreadsheets)
+      ? scopeInfo.spreadsheets
+      : [masterSs];
+  var schedules = [];
+  for (var sc = 0; sc < scopedSpreadsheets.length; sc++) {
+    var scSs = scopedSpreadsheets[sc];
+    setupInterviewAutomationSheets_(scSs);
+    var scSheet = scSs.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
+    var scRows = readIaScheduleRows_(scSheet);
+    for (var sr = 0; sr < scRows.length; sr++) {
+      schedules.push(scRows[sr]);
+    }
+  }
 
-  var activeConn = getUserActiveCalendarConnection_(ss, auth.userId);
+  var activeConn = getUserActiveCalendarConnection_(masterSs, auth.userId);
   var internalConflicts = [];
   for (var i = 0; i < schedules.length; i++) {
     var s = schedules[i];
@@ -1197,15 +1212,22 @@ function checkMicrosoftSchedule_(accessToken, schedulesEmails, startTimeIso, end
 /* -------------------------------------------------------------------------- */
 
 function handleIaListSchedules_(body, auth) {
-  var ss = getTrackerSpreadsheet_();
-  setupInterviewAutomationSheets_(ss);
-  var sheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
-  var schedules = readIaScheduleRows_(sheet);
-
+  var masterSs = getTrackerSpreadsheet_();
   var companyScope =
     typeof resolveEffectiveCompanyScope_ === 'function'
       ? resolveEffectiveCompanyScope_(auth, body && body.companyId)
       : '';
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, companyScope, masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
+  var schedules = [];
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var tenantSs = scopeInfo.spreadsheets[si];
+    setupInterviewAutomationSheets_(tenantSs);
+    schedules = schedules.concat(readIaScheduleRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.SCHEDULES)));
+  }
+
   var isRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
@@ -1315,18 +1337,28 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    ss = getTrackerSpreadsheet_();
-    setupInterviewAutomationSheets_(ss);
-    schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
-    var existingRows = readIaScheduleRows_(schedSheet);
+    var masterSs = getTrackerSpreadsheet_();
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, body && body.companyId ? String(body.companyId).trim() : '', masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
 
     var existing = null;
+    var resolvedSs = masterSs;
+    var resolvedProfile = null;
     if (isReschedule) {
-      for (var i = 0; i < existingRows.length; i++) {
-        if (existingRows[i].scheduleId === scheduleId) {
-          existing = existingRows[i];
-          break;
+      for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+        var candSs = scopeInfo.spreadsheets[si];
+        setupInterviewAutomationSheets_(candSs);
+        var candRows = readIaScheduleRows_(candSs.getSheetByName(IA_SHEET_NAMES.SCHEDULES));
+        for (var i = 0; i < candRows.length; i++) {
+          if (candRows[i].scheduleId === scheduleId) {
+            existing = candRows[i];
+            resolvedSs = candSs;
+            break;
+          }
         }
+        if (existing) break;
       }
       if (!existing) {
         throw trackerError_('NOT_FOUND', 'Interview schedule not found: ' + scheduleId);
@@ -1345,15 +1377,33 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
         throw trackerError_('VALIDATION_ERROR', 'Cancelled interviews cannot be rescheduled. Please create a new schedule.');
       }
       submissionId = existing.submissionId;
+      var existProfileSheet = ensureTrackerSheet_(resolvedSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+      var existProfiles = readProfileSubmissionRows_(existProfileSheet);
+      var epIdx = findProfileIndexById_(existProfiles, submissionId);
+      if (epIdx !== -1) resolvedProfile = existProfiles[epIdx];
+    } else {
+      for (var pi = 0; pi < scopeInfo.spreadsheets.length; pi++) {
+        var pCandSs = scopeInfo.spreadsheets[pi];
+        setupInterviewAutomationSheets_(pCandSs);
+        var pSheet = ensureTrackerSheet_(pCandSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+        var pRows = readProfileSubmissionRows_(pSheet);
+        var foundIdx = findProfileIndexById_(pRows, submissionId);
+        if (foundIdx !== -1) {
+          resolvedSs = pCandSs;
+          resolvedProfile = pRows[foundIdx];
+          break;
+        }
+      }
     }
 
-    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    var profiles = readProfileSubmissionRows_(profileSheet);
-    var pIdx = findProfileIndexById_(profiles, submissionId);
-    if (pIdx === -1) {
+    ss = resolvedSs;
+    setupInterviewAutomationSheets_(ss);
+    schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
+    var existingRows = readIaScheduleRows_(schedSheet);
+    if (!resolvedProfile) {
       throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
     }
-    var profile = profiles[pIdx];
+    var profile = resolvedProfile;
     var profileCompanyId = String(profile.companyId || '').trim() || iaLegacyCompanyFallback_();
     if (isIaPhase2Active_() && !profileCompanyId) {
       throw trackerError_('VALIDATION_ERROR', 'Candidate profile is missing a verified companyId.');
@@ -1590,18 +1640,30 @@ function handleIaCancelSchedule_(body, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupInterviewAutomationSheets_(ss);
-    var schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
-    var rows = readIaScheduleRows_(schedSheet);
+    var masterSs = getTrackerSpreadsheet_();
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, body && body.companyId ? String(body.companyId).trim() : '', masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
+    var ss = masterSs;
+    var schedSheet = null;
     var target = null;
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i].scheduleId === scheduleId) {
-        target = rows[i];
-        break;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      setupInterviewAutomationSheets_(candSs);
+      var candSheet = candSs.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
+      var rows = readIaScheduleRows_(candSheet);
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].scheduleId === scheduleId) {
+          ss = candSs;
+          schedSheet = candSheet;
+          target = rows[i];
+          break;
+        }
       }
+      if (target) break;
     }
-    if (!target) throw trackerError_('NOT_FOUND', 'Interview schedule not found: ' + scheduleId);
+    if (!target || !schedSheet) throw trackerError_('NOT_FOUND', 'Interview schedule not found: ' + scheduleId);
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, target.companyId, 'Interview schedule');
     }
@@ -1680,18 +1742,30 @@ function handleIaCompleteSchedule_(body, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupInterviewAutomationSheets_(ss);
-    var schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
-    var rows = readIaScheduleRows_(schedSheet);
+    var masterSs = getTrackerSpreadsheet_();
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, body && body.companyId ? String(body.companyId).trim() : '', masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
+    var ss = masterSs;
+    var schedSheet = null;
     var target = null;
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i].scheduleId === scheduleId) {
-        target = rows[i];
-        break;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      setupInterviewAutomationSheets_(candSs);
+      var candSheet = candSs.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
+      var rows = readIaScheduleRows_(candSheet);
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].scheduleId === scheduleId) {
+          ss = candSs;
+          schedSheet = candSheet;
+          target = rows[i];
+          break;
+        }
       }
+      if (target) break;
     }
-    if (!target) throw trackerError_('NOT_FOUND', 'Interview schedule not found.');
+    if (!target || !schedSheet) throw trackerError_('NOT_FOUND', 'Interview schedule not found.');
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, target.companyId, 'Interview schedule');
     }
@@ -2180,18 +2254,33 @@ function logInterviewInviteDelivery_(ss, profile, schedule, deliveryResult, meth
 /* -------------------------------------------------------------------------- */
 
 function handleIaFollowupOverview_(body, auth) {
-  var ss = getTrackerSpreadsheet_();
-  setupInterviewAutomationSheets_(ss);
-
-  var rules = readIaFollowupRulesRows_(ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES));
-  var consents = readIaConsentRows_(ss.getSheetByName(IA_SHEET_NAMES.CONSENTS));
-  var conversations = readIaConversationRows_(ss.getSheetByName(IA_SHEET_NAMES.CONVERSATIONS));
-  var logs = readIaCommLogRows_(ss.getSheetByName(IA_SHEET_NAMES.COMM_LOGS));
-
+  var masterSs = getTrackerSpreadsheet_();
   var companyScope =
     typeof resolveEffectiveCompanyScope_ === 'function'
       ? resolveEffectiveCompanyScope_(auth, body && body.companyId)
       : '';
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, companyScope, masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
+
+  var rules = [];
+  var consents = [];
+  var conversations = [];
+  var logs = [];
+  var profiles = [];
+
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var tenantSs = scopeInfo.spreadsheets[si];
+    setupInterviewAutomationSheets_(tenantSs);
+    rules = rules.concat(readIaFollowupRulesRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES)));
+    consents = consents.concat(readIaConsentRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.CONSENTS)));
+    conversations = conversations.concat(readIaConversationRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.CONVERSATIONS)));
+    logs = logs.concat(readIaCommLogRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.COMM_LOGS)));
+    var pSheet = ensureTrackerSheet_(tenantSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    profiles = profiles.concat(readProfileSubmissionRows_(pSheet));
+  }
+
   var isOverviewRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
@@ -2205,8 +2294,6 @@ function handleIaFollowupOverview_(body, auth) {
 
   if (companyScope || isOverviewRecruiter) {
     var allowedSubIds = {};
-    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    var profiles = readProfileSubmissionRows_(profileSheet);
     for (var i = 0; i < profiles.length; i++) {
       var pComp = profiles[i].companyId || iaLegacyCompanyFallback_();
       if (companyScope && pComp !== companyScope) continue;
@@ -2255,7 +2342,10 @@ function handleIaUpdateFollowupRule_(body, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
+    var ss =
+      companyScope && companyScope !== 'ALL' && typeof getTenantSpreadsheetForCompany_ === 'function'
+        ? getTenantSpreadsheetForCompany_(companyScope, getTrackerSpreadsheet_())
+        : getTrackerSpreadsheet_();
     setupInterviewAutomationSheets_(ss);
     var sheet = ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES);
     var rawValues = sheet.getDataRange().getValues();
@@ -2351,9 +2441,27 @@ function handleIaSetConsent_(body, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupInterviewAutomationSheets_(ss);
-    var profile = findAuthorizedProfile_(ss, submissionId, auth);
+    var masterSs = getTrackerSpreadsheet_();
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, body && body.companyId ? String(body.companyId).trim() : '', masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
+    var ss = masterSs;
+    var profile = null;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      setupInterviewAutomationSheets_(candSs);
+      try {
+        profile = findAuthorizedProfile_(candSs, submissionId, auth);
+        ss = candSs;
+        break;
+      } catch (errFind) {
+        if (errFind && errFind.trackerCode === 'FORBIDDEN') throw errFind;
+      }
+    }
+    if (!profile) {
+      throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
+    }
 
     var sheet = ss.getSheetByName(IA_SHEET_NAMES.CONSENTS);
     var rows = readIaConsentRows_(sheet);
@@ -2414,9 +2522,27 @@ function handleIaSendManualFollowup_(body, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    setupInterviewAutomationSheets_(ss);
-    var profile = findAuthorizedProfile_(ss, submissionId, auth);
+    var masterSs = getTrackerSpreadsheet_();
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, body && body.companyId ? String(body.companyId).trim() : '', masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
+    var ss = masterSs;
+    var profile = null;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      setupInterviewAutomationSheets_(candSs);
+      try {
+        profile = findAuthorizedProfile_(candSs, submissionId, auth);
+        ss = candSs;
+        break;
+      } catch (errFind) {
+        if (errFind && errFind.trackerCode === 'FORBIDDEN') throw errFind;
+      }
+    }
+    if (!profile) {
+      throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
+    }
     var consent = getOrDefaultConsent_(ss, profile);
 
     if (channel === 'email' && !consent.emailConsent) {
@@ -2586,71 +2712,102 @@ function runScheduledFollowUps() {
 }
 
 function runScheduledFollowUpsInternal_(actorLabel) {
-  var ss = getTrackerSpreadsheet_();
-  setupInterviewAutomationSheets_(ss);
+  var masterSs = getTrackerSpreadsheet_();
+  var spreadsheets = [masterSs];
+  var seenIds = {};
+  if (masterSs && typeof masterSs.getId === 'function') {
+    seenIds[String(masterSs.getId())] = true;
+  }
 
-  var rules = readIaFollowupRulesRows_(ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES));
-  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-  var profiles = readProfileSubmissionRows_(profileSheet);
-  var schedRows = readIaScheduleRows_(ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES));
+  if (typeof readClientWorkspacesMap_ === 'function' && typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.openById === 'function') {
+    try {
+      var wsMap = readClientWorkspacesMap_(masterSs);
+      for (var compKey in wsMap) {
+        if (!Object.prototype.hasOwnProperty.call(wsMap, compKey)) continue;
+        var ws = wsMap[compKey];
+        if (!ws || !ws.spreadsheetId || String(ws.status || '').toLowerCase() === 'inactive') continue;
+        var sid = String(ws.spreadsheetId).trim();
+        if (!sid || seenIds[sid]) continue;
+        seenIds[sid] = true;
+        try {
+          var clientSs = SpreadsheetApp.openById(sid);
+          if (clientSs) spreadsheets.push(clientSs);
+        } catch (_openErr) {
+          // Skip inaccessible tenant spreadsheet during scheduled batch.
+        }
+      }
+    } catch (_wsErr) {
+      // Fall back to master spreadsheet only if workspace map is unavailable.
+    }
+  }
 
   var processedCount = 0;
   var sentCount = 0;
   var nowMs = Date.now();
 
-  for (var i = 0; i < rules.length; i++) {
-    var rule = rules[i];
-    if (!rule.enabled) continue;
-    var ruleComp = String(rule.companyId || '').trim() || iaLegacyCompanyFallback_();
-    if (!ruleComp) continue;
-    var delayMs = Math.max(0, Number(rule.delayMinutes || 0)) * 60000;
+  for (var t = 0; t < spreadsheets.length; t++) {
+    var ss = spreadsheets[t];
+    setupInterviewAutomationSheets_(ss);
 
-    for (var j = 0; j < profiles.length; j++) {
-      var profComp = String(profiles[j].companyId || '').trim() || iaLegacyCompanyFallback_();
-      if (!profComp || profComp !== ruleComp) {
-        continue;
-      }
-      var p = profiles[j];
-      var anchorId = '';
-      var anchorMs = 0;
-      var matchedSchedule = null;
+    var rules = readIaFollowupRulesRows_(ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES));
+    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var profiles = readProfileSubmissionRows_(profileSheet);
+    var schedRows = readIaScheduleRows_(ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES));
 
-      if (rule.stage === 'Profile Submission') {
-        anchorId = p.submissionId;
-        anchorMs = Date.parse(p.createdAt || '');
-      } else if (rule.stage === 'Interview Scheduling') {
-        for (var k = schedRows.length - 1; k >= 0; k--) {
-          if (schedRows[k].submissionId === p.submissionId && (schedRows[k].scheduleStatus === 'Scheduled' || schedRows[k].scheduleStatus === 'Rescheduled')) {
-            matchedSchedule = schedRows[k];
-            anchorId = matchedSchedule.scheduleId + '-v' + String(matchedSchedule.icsSequence || 0);
-            anchorMs = Date.parse(matchedSchedule.updatedAt || matchedSchedule.createdAt || '');
-            break;
-          }
+    for (var i = 0; i < rules.length; i++) {
+      var rule = rules[i];
+      if (!rule.enabled) continue;
+      var ruleComp = String(rule.companyId || '').trim() || iaLegacyCompanyFallback_();
+      if (!ruleComp) continue;
+      var delayMs = Math.max(0, Number(rule.delayMinutes || 0)) * 60000;
+
+      for (var j = 0; j < profiles.length; j++) {
+        var profComp = String(profiles[j].companyId || '').trim() || iaLegacyCompanyFallback_();
+        if (!profComp || profComp !== ruleComp) {
+          continue;
         }
-      } else if (rule.stage === 'Interview Completion') {
-        for (var m = schedRows.length - 1; m >= 0; m--) {
-          if (schedRows[m].submissionId === p.submissionId && schedRows[m].scheduleStatus === 'Completed') {
-            matchedSchedule = schedRows[m];
-            anchorId = matchedSchedule.scheduleId;
-            anchorMs = Date.parse(matchedSchedule.updatedAt || '');
-            break;
+        var p = profiles[j];
+        var anchorId = '';
+        var anchorMs = 0;
+        var matchedSchedule = null;
+
+        if (rule.stage === 'Profile Submission') {
+          anchorId = p.submissionId;
+          anchorMs = Date.parse(p.createdAt || '');
+        } else if (rule.stage === 'Interview Scheduling') {
+          for (var k = schedRows.length - 1; k >= 0; k--) {
+            if (schedRows[k].submissionId === p.submissionId && (schedRows[k].scheduleStatus === 'Scheduled' || schedRows[k].scheduleStatus === 'Rescheduled')) {
+              matchedSchedule = schedRows[k];
+              anchorId = matchedSchedule.scheduleId + '-v' + String(matchedSchedule.icsSequence || 0);
+              anchorMs = Date.parse(matchedSchedule.updatedAt || matchedSchedule.createdAt || '');
+              break;
+            }
           }
+        } else if (rule.stage === 'Interview Completion') {
+          for (var m = schedRows.length - 1; m >= 0; m--) {
+            if (schedRows[m].submissionId === p.submissionId && schedRows[m].scheduleStatus === 'Completed') {
+              matchedSchedule = schedRows[m];
+              anchorId = matchedSchedule.scheduleId;
+              anchorMs = Date.parse(matchedSchedule.updatedAt || '');
+              break;
+            }
+          }
+        } else if (rule.stage === 'Offer' && p.offerStatus === 'Offered') {
+          anchorId = 'OFFER-' + p.submissionId;
+          anchorMs = Date.parse(p.updatedAt || '');
+        } else if (rule.stage === 'Joining' && p.doj) {
+          anchorId = 'JOIN-' + p.submissionId + '-' + p.doj;
+          anchorMs = Date.parse(p.updatedAt || '');
         }
-      } else if (rule.stage === 'Offer' && p.offerStatus === 'Offered') {
-        anchorId = 'OFFER-' + p.submissionId;
-        anchorMs = Date.parse(p.updatedAt || '');
-      } else if (rule.stage === 'Joining' && p.doj) {
-        anchorId = 'JOIN-' + p.submissionId + '-' + p.doj;
-        anchorMs = Date.parse(p.updatedAt || '');
-      }
 
-      if (!anchorId || !isFinite(anchorMs)) continue;
-      if (nowMs - anchorMs < delayMs) continue;
+        if (!anchorId || !isFinite(anchorMs)) continue;
+        if (nowMs - anchorMs < delayMs) continue;
 
-      processedCount += 1;
-      var res = dispatchFollowupForRule_(ss, p, rule, anchorId, actorLabel, matchedSchedule);
-      if (res && res.dispatchedCount > 0) {
-        sentCount += res.dispatchedCount;
+        processedCount += 1;
+        var res = dispatchFollowupForRule_(ss, p, rule, anchorId, actorLabel, matchedSchedule);
+        if (res && res.dispatchedCount > 0) {
+          sentCount += res.dispatchedCount;
+        }
       }
     }
   }

@@ -241,23 +241,38 @@ function handleProfileCreate_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    ss = getTrackerSpreadsheet_();
-    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
-    var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
-    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-
+    var masterSs = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
     var users = readUsersRows_(usersSheet);
-    var requirements = readRequirementsRows_(reqSheet);
 
     var requirementId = String(input.requirementId || '').trim();
     if (!requirementId) {
       throw trackerError_('VALIDATION_ERROR', 'Requirement ID is required.');
     }
 
-    var requirement = findRequirementById_(requirements, requirementId);
+    var reqLookupSs = masterSs;
+    var reqHintCompany = input.companyId ? String(input.companyId).trim() : '';
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, reqHintCompany, masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
+    var requirement = null;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      var candReqSheet = ensureTrackerSheet_(candSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+      var foundReq = findRequirementById_(readRequirementsRows_(candReqSheet), requirementId);
+      if (foundReq) {
+        requirement = foundReq;
+        reqLookupSs = candSs;
+        break;
+      }
+    }
     if (!requirement) {
       throw trackerError_('NOT_FOUND', 'Requirement not found: ' + requirementId);
     }
+
+    ss = reqLookupSs;
+    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
 
     var reqCompanyId = String(requirement.companyId || '').trim() || profileLegacyCompanyFallback_();
     if (isProfilePhase2Active_() && !reqCompanyId) {
@@ -324,7 +339,7 @@ function handleProfileCreate_(input, auth) {
 
     var resumeMeta = { resumeFileName: '', resumeFileId: '', resumeUrl: '' };
     if (input.resume && typeof input.resume === 'object' && input.resume.base64Content) {
-      resumeMeta = saveProfileResumeToDrive_(input.resume, fields.candidateName, requirementId);
+      resumeMeta = saveProfileResumeToDrive_(input.resume, fields.candidateName, requirementId, reqCompanyId);
     }
 
     var now = new Date().toISOString();
@@ -386,12 +401,29 @@ function handleProfileUpdate_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    var existing = readProfileSubmissionRows_(profileSheet);
-
-    var matchIdx = findProfileIndexById_(existing, submissionId);
-    if (matchIdx === -1) {
+    var masterSs = getTrackerSpreadsheet_();
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, input.companyId ? String(input.companyId).trim() : '', masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
+    var ss = masterSs;
+    var profileSheet = null;
+    var existing = [];
+    var matchIdx = -1;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      var candSheet = ensureTrackerSheet_(candSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+      var candRows = readProfileSubmissionRows_(candSheet);
+      var candIdx = findProfileIndexById_(candRows, submissionId);
+      if (candIdx !== -1) {
+        ss = candSs;
+        profileSheet = candSheet;
+        existing = candRows;
+        matchIdx = candIdx;
+        break;
+      }
+    }
+    if (matchIdx === -1 || !profileSheet) {
       throw trackerError_('NOT_FOUND', 'Profile submission not found: ' + submissionId);
     }
 
@@ -430,7 +462,7 @@ function handleProfileUpdate_(input, auth) {
       resumeUrl: current.resumeUrl,
     };
     if (input.resume && typeof input.resume === 'object' && input.resume.base64Content) {
-      resumeMeta = saveProfileResumeToDrive_(input.resume, fields.candidateName, current.requirementId);
+      resumeMeta = saveProfileResumeToDrive_(input.resume, fields.candidateName, current.requirementId, current.companyId);
     }
 
     var now = new Date().toISOString();
@@ -478,11 +510,7 @@ function handleProfileUpdate_(input, auth) {
 }
 
 function handleProfileList_(filters, auth) {
-  var ss = getTrackerSpreadsheet_();
-  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-  var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
-  var allProfiles = readProfileSubmissionRows_(profileSheet);
-
+  var masterSs = getTrackerSpreadsheet_();
   var reqRecruiterId = filters && filters.recruiterId ? String(filters.recruiterId).trim() : '';
   var reqRequirementId = filters && filters.requirementId ? String(filters.requirementId).trim() : '';
   var reqCompanyId = filters && filters.companyId ? String(filters.companyId).trim() : '';
@@ -494,9 +522,23 @@ function handleProfileList_(filters, auth) {
       ? isRecruiterRole_(auth.role)
       : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
 
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, reqCompanyId, masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
+
+  var allProfiles = [];
+  var allRequirements = [];
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var tenantSs = scopeInfo.spreadsheets[si];
+    var profileSheet = ensureTrackerSheet_(tenantSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var reqSheet = ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+    allProfiles = allProfiles.concat(readProfileSubmissionRows_(profileSheet));
+    allRequirements = allRequirements.concat(readRequirementsRows_(reqSheet));
+  }
+
   if (reqRequirementId) {
-    var requirements = readRequirementsRows_(reqSheet);
-    var reqObj = findRequirementById_(requirements, reqRequirementId);
+    var reqObj = findRequirementById_(allRequirements, reqRequirementId);
     if (reqObj && typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, reqObj.companyId, 'Requirement ' + reqRequirementId);
     }
@@ -528,13 +570,29 @@ function handleProfileGetById_(rawInput, auth) {
     throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
   }
 
-  var ss = getTrackerSpreadsheet_();
-  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-  var historySheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
-
-  var allProfiles = readProfileSubmissionRows_(profileSheet);
-  var idx = findProfileIndexById_(allProfiles, submissionId);
-  if (idx === -1) {
+  var masterSs = getTrackerSpreadsheet_();
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, rawInput && rawInput.companyId ? String(rawInput.companyId).trim() : '', masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
+  var ss = masterSs;
+  var historySheet = null;
+  var allProfiles = [];
+  var idx = -1;
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var candSs = scopeInfo.spreadsheets[si];
+    var candProfileSheet = ensureTrackerSheet_(candSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var candProfiles = readProfileSubmissionRows_(candProfileSheet);
+    var candIdx = findProfileIndexById_(candProfiles, submissionId);
+    if (candIdx !== -1) {
+      ss = candSs;
+      historySheet = ensureTrackerSheet_(candSs, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
+      allProfiles = candProfiles;
+      idx = candIdx;
+      break;
+    }
+  }
+  if (idx === -1 || !historySheet) {
     throw trackerError_('NOT_FOUND', 'Profile submission not found.');
   }
 
@@ -569,13 +627,26 @@ function handleProfileListByRequirement_(rawInput, auth) {
     throw trackerError_('VALIDATION_ERROR', 'requirementId is required.');
   }
 
-  var ss = getTrackerSpreadsheet_();
-  var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
-  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-
-  var requirements = readRequirementsRows_(reqSheet);
-  var requirement = findRequirementById_(requirements, requirementId);
-  if (!requirement) {
+  var masterSs = getTrackerSpreadsheet_();
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, rawInput && rawInput.companyId ? String(rawInput.companyId).trim() : '', masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
+  var ss = masterSs;
+  var profileSheet = null;
+  var requirement = null;
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var candSs = scopeInfo.spreadsheets[si];
+    var candReqSheet = ensureTrackerSheet_(candSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+    var foundReq = findRequirementById_(readRequirementsRows_(candReqSheet), requirementId);
+    if (foundReq) {
+      ss = candSs;
+      profileSheet = ensureTrackerSheet_(candSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+      requirement = foundReq;
+      break;
+    }
+  }
+  if (!requirement || !profileSheet) {
     throw trackerError_('NOT_FOUND', 'Requirement not found: ' + requirementId);
   }
 
@@ -626,13 +697,30 @@ function handleProfileUpdateStage_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    ss = getTrackerSpreadsheet_();
-    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    var historySheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
-
-    var existing = readProfileSubmissionRows_(profileSheet);
-    var idx = findProfileIndexById_(existing, submissionId);
-    if (idx === -1) {
+    var masterSs = getTrackerSpreadsheet_();
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, input.companyId ? String(input.companyId).trim() : '', masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
+    var profileSheet = null;
+    var historySheet = null;
+    var existing = [];
+    var idx = -1;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      var candProfileSheet = ensureTrackerSheet_(candSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+      var candProfiles = readProfileSubmissionRows_(candProfileSheet);
+      var candIdx = findProfileIndexById_(candProfiles, submissionId);
+      if (candIdx !== -1) {
+        ss = candSs;
+        profileSheet = candProfileSheet;
+        historySheet = ensureTrackerSheet_(candSs, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
+        existing = candProfiles;
+        idx = candIdx;
+        break;
+      }
+    }
+    if (idx === -1 || !profileSheet || !historySheet) {
       throw trackerError_('NOT_FOUND', 'Profile submission not found: ' + submissionId);
     }
 
@@ -813,13 +901,27 @@ function handleProfileGetStageHistory_(rawInput, auth) {
     throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
   }
 
-  var ss = getTrackerSpreadsheet_();
-  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-  var historySheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
-
-  var allProfiles = readProfileSubmissionRows_(profileSheet);
-  var idx = findProfileIndexById_(allProfiles, submissionId);
-  if (idx === -1) {
+  var masterSs = getTrackerSpreadsheet_();
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, rawInput && rawInput.companyId ? String(rawInput.companyId).trim() : '', masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
+  var historySheet = null;
+  var allProfiles = [];
+  var idx = -1;
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var candSs = scopeInfo.spreadsheets[si];
+    var candProfileSheet = ensureTrackerSheet_(candSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var candProfiles = readProfileSubmissionRows_(candProfileSheet);
+    var candIdx = findProfileIndexById_(candProfiles, submissionId);
+    if (candIdx !== -1) {
+      historySheet = ensureTrackerSheet_(candSs, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
+      allProfiles = candProfiles;
+      idx = candIdx;
+      break;
+    }
+  }
+  if (idx === -1 || !historySheet) {
     throw trackerError_('NOT_FOUND', 'Profile submission not found.');
   }
 
@@ -845,8 +947,7 @@ function handleProfileGetStageHistory_(rawInput, auth) {
 }
 
 function handleProfileGetSummary_(filters, auth) {
-  var ss = getTrackerSpreadsheet_();
-  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+  var masterSs = getTrackerSpreadsheet_();
   var reqRecruiterId = filters && filters.recruiterId ? String(filters.recruiterId).trim() : '';
 
   var reqCompanyId = filters && filters.companyId ? String(filters.companyId).trim() : '';
@@ -861,7 +962,15 @@ function handleProfileGetSummary_(filters, auth) {
     throw trackerError_('FORBIDDEN', 'Recruiters can only view their own submission summary.');
   }
 
-  var allProfiles = readProfileSubmissionRows_(profileSheet);
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, reqCompanyId, masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
+  var allProfiles = [];
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var profileSheet = ensureTrackerSheet_(scopeInfo.spreadsheets[si], PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    allProfiles = allProfiles.concat(readProfileSubmissionRows_(profileSheet));
+  }
   var filtered = filterProfiles_(allProfiles, filters || {}, auth);
 
   var byRecruiterMap = {};
@@ -1021,7 +1130,7 @@ function assertNoDuplicateProfile_(existingProfiles, requirementId, email, mobil
   }
 }
 
-function saveProfileResumeToDrive_(resumeObj, candidateName, requirementId) {
+function saveProfileResumeToDrive_(resumeObj, candidateName, requirementId, optCompanyId) {
   var rawName = String(resumeObj.fileName || 'resume.pdf').trim();
   var lowerName = rawName.toLowerCase();
   var isPdf = /\.pdf$/i.test(lowerName);
@@ -1112,7 +1221,7 @@ function saveProfileResumeToDrive_(resumeObj, candidateName, requirementId) {
     rawName.replace(/[^A-Za-z0-9._-]+/g, '_').slice(-60)
   );
 
-  var folder = getOrCreateProfileResumesFolder_();
+  var folder = getOrCreateProfileResumesFolder_(optCompanyId);
   var blob = Utilities.newBlob(decodedBytes, targetMime, safeFileName);
   var file = folder.createFile(blob);
 
@@ -1123,7 +1232,13 @@ function saveProfileResumeToDrive_(resumeObj, candidateName, requirementId) {
   };
 }
 
-function getOrCreateProfileResumesFolder_() {
+function getOrCreateProfileResumesFolder_(optCompanyId) {
+  if (optCompanyId && typeof getCompanyDriveFolder_ === 'function') {
+    var tenantFolder = getCompanyDriveFolder_(optCompanyId, 'resumes');
+    if (tenantFolder) {
+      return tenantFolder;
+    }
+  }
   var props = PropertiesService.getScriptProperties();
   var existingId =
     props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
@@ -1393,7 +1508,12 @@ var RESUME_TEXT_MAX_CHARS = 12000;
 var RESUME_CORPUS_MAX_CANDIDATES = 120;
 
 function handleProfileGetResumeCorpus_(body, auth) {
-  var ss = getTrackerSpreadsheet_();
+  var masterSs = getTrackerSpreadsheet_();
+  var reqCompanyId = body && body.companyId ? String(body.companyId).trim() : '';
+  var ss =
+    reqCompanyId && reqCompanyId !== 'ALL' && typeof getTenantSpreadsheetForCompany_ === 'function'
+      ? getTenantSpreadsheetForCompany_(reqCompanyId, masterSs)
+      : masterSs;
   var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
   var cacheSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE, PROFILE_HEADERS.RESUME_TEXT_CACHE);
   var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
@@ -2094,13 +2214,18 @@ function normalizeStringArray_(val, maxLen) {
 }
 
 function handleProfileParseResume_(resumeObj, _auth) {
+  return parseResumeWithGeminiCore_(resumeObj);
+}
+
+function parseResumeWithGeminiCore_(resumeObj) {
   if (!resumeObj || typeof resumeObj !== 'object') {
     throw trackerError_('VALIDATION_ERROR', 'A resume file is required for automatic parsing.');
   }
 
   var fileName = String(resumeObj.fileName || '').trim().slice(0, 180);
   var mimeType = String(resumeObj.mimeType || '').trim().toLowerCase();
-  var base64Content = String(resumeObj.base64Content || '').trim();
+  var rawBase64 = String(resumeObj.base64Content || '').trim();
+  var base64Content = (rawBase64.indexOf(',') >= 0 ? rawBase64.split(',').pop() : rawBase64).replace(/\s+/g, '');
 
   if (!fileName || !base64Content) {
     throw trackerError_('VALIDATION_ERROR', 'A resume file is required for automatic parsing.');
@@ -2118,6 +2243,21 @@ function handleProfileParseResume_(resumeObj, _auth) {
 
   if (!isPdf && !isDocx && !isDoc) {
     throw trackerError_('VALIDATION_ERROR', 'Only PDF, DOC, and DOCX resumes can be parsed automatically.');
+  }
+
+  if (
+    mimeType &&
+    mimeType !== 'application/octet-stream' &&
+    mimeType !== 'application/pdf' &&
+    mimeType !== 'application/msword' &&
+    mimeType !== 'application/x-msword' &&
+    mimeType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    throw trackerError_('VALIDATION_ERROR', 'Only PDF, DOC, and DOCX resumes can be parsed automatically.');
+  }
+
+  if (base64Content.length > Math.ceil(PROFILE_RESUME_MAX_BYTES * 1.4)) {
+    throw trackerError_('VALIDATION_ERROR', 'Resume must be a non-empty file up to 1 MB.');
   }
 
   var decodedBytes;

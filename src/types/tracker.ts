@@ -10,6 +10,20 @@ export interface CompanyRecord {
   status: CompanyStatus;
   createdAt?: string;
   updatedAt?: string;
+  primaryAdminEmail?: string;
+  domain?: string;
+  recruiterName?: string;
+  recruiterRole?: string;
+  companyWebsite?: string;
+  interviewDateTime?: string;
+  notes?: string;
+  folderId?: string;
+  spreadsheetId?: string;
+  resumesFolderId?: string;
+  offersFolderId?: string;
+  onboardingDocsFolderId?: string;
+  backupsFolderId?: string;
+  legacyCompanyId?: string;
 }
 
 export interface PlatformSettingRecord {

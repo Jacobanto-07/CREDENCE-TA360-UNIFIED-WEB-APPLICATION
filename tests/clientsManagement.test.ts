@@ -1,0 +1,1007 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import {
+  ADMIN_NAV_ITEMS,
+  SUPER_ADMIN_NAV_ITEMS,
+} from '../src/config/portalModules.ts';
+import {
+  CLIENTS_SUPER_ADMIN_EMAIL,
+  isClientsSuperAdminUser,
+} from '../src/components/auth/ProtectedRoute.tsx';
+
+function read(relPath: string): string {
+  return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+}
+
+interface MockFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  content: string;
+  parentFolderId?: string;
+}
+
+interface MockFolder {
+  id: string;
+  name: string;
+  parentFolderId?: string;
+}
+
+interface MockSpreadsheet {
+  id: string;
+  name: string;
+  sheets: Map<string, any[][]>;
+}
+
+function createMultiTenantHarness() {
+  const spreadsheets = new Map<string, MockSpreadsheet>();
+  const folders = new Map<string, MockFolder>();
+  const files = new Map<string, MockFile>();
+  const scriptProps = new Map<string, string>();
+  const scriptCache = new Map<string, string>();
+  const sentEmails: Array<{ to: string; subject: string; body: string }> = [];
+
+  let folderSeq = 0;
+  let sheetSeq = 0;
+  let fileSeq = 0;
+
+  function makeSheetWrapper(ssObj: MockSpreadsheet, name: string) {
+    if (!ssObj.sheets.has(name)) ssObj.sheets.set(name, []);
+    const getRows = () => ssObj.sheets.get(name)!;
+    return {
+      getName: () => name,
+      getDataRange: () => ({
+        getValues: () => getRows().map((r) => [...r]),
+      }),
+      getRange: (row: number, col: number, numRows = 1, numCols = 1) => ({
+        setValue: (val: any) => {
+          const data = getRows();
+          while (data.length <= row - 1) data.push([]);
+          data[row - 1][col - 1] = val;
+        },
+        getValue: () => {
+          const data = getRows();
+          return data[row - 1] ? data[row - 1][col - 1] ?? '' : '';
+        },
+        setValues: (vals: any[][]) => {
+          const data = getRows();
+          for (let r = 0; r < numRows; r++) {
+            const targetRow = row - 1 + r;
+            while (data.length <= targetRow) data.push([]);
+            for (let c = 0; c < numCols; c++) {
+              data[targetRow][col - 1 + c] = vals[r][c];
+            }
+          }
+        },
+        getValues: () => {
+          const data = getRows();
+          const out: any[][] = [];
+          for (let r = 0; r < numRows; r++) {
+            const src = data[row - 1 + r] || [];
+            out.push(src.slice(col - 1, col - 1 + numCols));
+          }
+          return out;
+        },
+        clearContent: () => {
+          const data = getRows();
+          for (let r = 0; r < numRows; r++) {
+            const targetRow = row - 1 + r;
+            if (!data[targetRow]) continue;
+            for (let c = 0; c < numCols; c++) {
+              data[targetRow][col - 1 + c] = '';
+            }
+          }
+        },
+        setNumberFormat: () => undefined,
+      }),
+      appendRow: (row: any[]) => {
+        getRows().push([...row]);
+      },
+      setFrozenRows: () => undefined,
+      getLastRow: () => getRows().length,
+      getLastColumn: () => {
+        const rows = getRows();
+        return rows.reduce((max, r) => Math.max(max, r.length), 0);
+      },
+    };
+  }
+
+  function makeSpreadsheetWrapper(ssObj: MockSpreadsheet) {
+    return {
+      getId: () => ssObj.id,
+      getName: () => ssObj.name,
+      getSheetByName: (name: string) =>
+        ssObj.sheets.has(name) ? makeSheetWrapper(ssObj, name) : null,
+      getSheets: () =>
+        Array.from(ssObj.sheets.keys()).map((name) => makeSheetWrapper(ssObj, name)),
+      insertSheet: (name: string) => {
+        ssObj.sheets.set(name, []);
+        return makeSheetWrapper(ssObj, name);
+      },
+    };
+  }
+
+  function makeFileWrapper(fileObj: MockFile) {
+    return {
+      getId: () => fileObj.id,
+      getName: () => fileObj.name,
+      setName: (nextName: string) => {
+        fileObj.name = nextName;
+      },
+      setContent: (nextContent: string) => {
+        fileObj.content = nextContent;
+      },
+      getUrl: () => `https://drive.google.com/file/d/${fileObj.id}/view`,
+      setSharing: () => undefined,
+      getBlob: () => ({
+        getDataAsString: () => fileObj.content,
+        getBytes: () => Array.from(Buffer.from(fileObj.content, 'utf8')),
+      }),
+      moveTo: (targetFolder: { getId: () => string }) => {
+        fileObj.parentFolderId = targetFolder.getId();
+      },
+      makeCopy: (name: string) => {
+        const copyId = `FILE-COPY-${++fileSeq}`;
+        const copyObj: MockFile = {
+          id: copyId,
+          name,
+          mimeType: fileObj.mimeType,
+          content: fileObj.content,
+          parentFolderId: fileObj.parentFolderId,
+        };
+        files.set(copyId, copyObj);
+        return makeFileWrapper(copyObj);
+      },
+    };
+  }
+
+  function makeIterator<T>(items: T[]) {
+    let idx = 0;
+    return {
+      hasNext: () => idx < items.length,
+      next: () => items[idx++],
+    };
+  }
+
+  function makeFolderWrapper(folderObj: MockFolder) {
+    return {
+      getId: () => folderObj.id,
+      getName: () => folderObj.name,
+      getFoldersByName: (name: string) =>
+        makeIterator(
+          Array.from(folders.values())
+            .filter((f) => f.parentFolderId === folderObj.id && f.name === name)
+            .map((f) => makeFolderWrapper(f))
+        ),
+      createFolder: (name: string) => {
+        const newId = `FOLDER-${++folderSeq}`;
+        const newFolder: MockFolder = {
+          id: newId,
+          name,
+          parentFolderId: folderObj.id,
+        };
+        folders.set(newId, newFolder);
+        return makeFolderWrapper(newFolder);
+      },
+      getFilesByName: (name: string) =>
+        makeIterator(
+          Array.from(files.values())
+            .filter((f) => f.parentFolderId === folderObj.id && f.name === name)
+            .map((f) => makeFileWrapper(f))
+        ),
+      createFile: (blobOrName: any, content?: string, mimeType?: string) => {
+        const newId = `FILE-${++fileSeq}`;
+        const isBlob = typeof blobOrName === 'object' && blobOrName !== null;
+        const name = isBlob
+          ? String(blobOrName.name || blobOrName.getName?.() || `file-${newId}`)
+          : String(blobOrName);
+        const body = isBlob
+          ? String(blobOrName.content ?? blobOrName.getDataAsString?.() ?? '')
+          : String(content ?? '');
+        const mt = isBlob
+          ? String(blobOrName.mimeType || 'application/octet-stream')
+          : String(mimeType || 'text/plain');
+        const newFile: MockFile = {
+          id: newId,
+          name,
+          mimeType: mt,
+          content: body,
+          parentFolderId: folderObj.id,
+        };
+        files.set(newId, newFile);
+        return makeFileWrapper(newFile);
+      },
+      removeFile: () => undefined,
+      addFile: () => undefined,
+    };
+  }
+
+  // Root workspace folder & master spreadsheet (Credence Bright Labs)
+  const rootFolder: MockFolder = { id: 'FOLDER-ROOT', name: 'Credence_TA360_Workspace' };
+  const cblResumesFolder: MockFolder = {
+    id: 'FOLDER-CBL-RESUMES',
+    name: 'Resumes',
+    parentFolderId: rootFolder.id,
+  };
+  folders.set(rootFolder.id, rootFolder);
+  folders.set(cblResumesFolder.id, cblResumesFolder);
+
+  const masterSs: MockSpreadsheet = {
+    id: 'SS-MASTER-CBL',
+    name: 'Credence Bright Labs Tracker',
+    sheets: new Map(),
+  };
+  spreadsheets.set(masterSs.id, masterSs);
+
+  masterSs.sheets.set('Candidates', [
+    [
+      'Date',
+      'Time',
+      'Candidate Name',
+      'Contact Number',
+      'Email ID',
+      'Total Experience',
+      'Applied Role',
+      'Current Company',
+      'Current CTC',
+      'Expected CTC',
+      'Notice Period',
+      'Source',
+      'Resume File Name',
+      'Resume URL',
+    ],
+    [
+      '2026-01-10',
+      '10:00',
+      'Existing CBL Candidate',
+      '+91 90000 00001',
+      'cbl.candidate@example.com',
+      '4',
+      'Engineer',
+      'Legacy Corp',
+      '10 LPA',
+      '14 LPA',
+      '30 Days',
+      'Public Form Link',
+      'cbl.pdf',
+      'https://drive.google.com/file/d/cbl-1/view',
+    ],
+  ]);
+
+  masterSs.sheets.set('Tracker_Companies', [
+    [
+      'companyId',
+      'companyName',
+      'status',
+      'primaryAdminEmail',
+      'domain',
+      'notes',
+      'createdAt',
+      'updatedAt',
+      'createdBy',
+    ],
+    [
+      'COMP-DEFAULT',
+      'Credence Bright Labs',
+      'Active',
+      'jacoban335@gmail.com',
+      'credencebrightlabs.com',
+      'Primary protected workspace',
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:00:00.000Z',
+      'USR-SA-1',
+    ],
+  ]);
+
+  masterSs.sheets.set('Tracker_Users', [
+    ['userId', 'name', 'email', 'role', 'status', 'createdAt', 'companyId', 'managerId'],
+    ['USR-SA-1', 'Jacob Super Admin', 'jacoban335@gmail.com', 'Admin', 'Active', '2026-01-01T00:00:00.000Z', 'COMP-DEFAULT', ''],
+    ['USR-ADMIN-1', 'Client Admin', 'admin@example.com', 'Admin', 'Active', '2026-01-01T00:00:00.000Z', 'COMP-DEFAULT', ''],
+    ['USR-MGR-1', 'Client Manager', 'mgr@example.com', 'Manager', 'Active', '2026-01-01T00:00:00.000Z', 'COMP-DEFAULT', ''],
+    ['USR-REC-1', 'Client Recruiter', 'rec@example.com', 'Recruiter', 'Active', '2026-01-01T00:00:00.000Z', 'COMP-DEFAULT', ''],
+  ]);
+
+  // Existing Credence_TA360_Companies.json containing legacy UUID for Credence Bright Labs
+  const registryFile: MockFile = {
+    id: 'FILE-COMP-REGISTRY',
+    name: 'Credence_TA360_Companies.json',
+    mimeType: 'application/json',
+    parentFolderId: rootFolder.id,
+    content: JSON.stringify({
+      companies: [
+        {
+          id: '6ceb9f13-e0a2-441c-928a-4adb21ad7b60',
+          name: 'Credence Bright Labs',
+          status: 'Active',
+          folderId: rootFolder.id,
+          spreadsheetId: masterSs.id,
+          resumesFolderId: cblResumesFolder.id,
+        },
+      ],
+    }),
+  };
+  files.set(registryFile.id, registryFile);
+
+  scriptProps.set('AUTH_HMAC_SECRET', 'clients-test-hmac-secret-32chars-minimum');
+  scriptProps.set('SUPER_ADMIN_EMAIL', 'jacoban335@gmail.com');
+  scriptProps.set('PHASE2_MIGRATION_COMPLETE', 'true');
+  scriptProps.set('TRACKER_SHEET_ID', masterSs.id);
+  scriptProps.set('WORKSPACE_FOLDER_ID', rootFolder.id);
+  scriptProps.set('RESUME_FOLDER_ID', cblResumesFolder.id);
+
+  const sandbox: Record<string, any> = {
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => makeSpreadsheetWrapper(masterSs),
+      openById: (id: string) => {
+        const found = spreadsheets.get(id);
+        if (!found) throw new Error(`Spreadsheet not found: ${id}`);
+        return makeSpreadsheetWrapper(found);
+      },
+      create: (name: string) => {
+        const newId = `SS-CLIENT-${++sheetSeq}`;
+        const created: MockSpreadsheet = {
+          id: newId,
+          name,
+          sheets: new Map([['Sheet1', []]]),
+        };
+        spreadsheets.set(newId, created);
+        return makeSpreadsheetWrapper(created);
+      },
+      flush: () => undefined,
+    },
+    DriveApp: {
+      getRootFolder: () => makeFolderWrapper(rootFolder),
+      getFolderById: (id: string) => {
+        const found = folders.get(id);
+        if (!found) throw new Error(`Folder not found: ${id}`);
+        return makeFolderWrapper(found);
+      },
+      getFoldersByName: (name: string) =>
+        makeIterator(
+          Array.from(folders.values())
+            .filter((f) => f.name === name)
+            .map((f) => makeFolderWrapper(f))
+        ),
+      createFolder: (name: string) => {
+        const newId = `FOLDER-${++folderSeq}`;
+        const created: MockFolder = {
+          id: newId,
+          name,
+          parentFolderId: rootFolder.id,
+        };
+        folders.set(newId, created);
+        return makeFolderWrapper(created);
+      },
+      getFileById: (id: string) => {
+        const found = files.get(id);
+        if (found) return makeFileWrapper(found);
+        const ssFound = spreadsheets.get(id);
+        if (ssFound) {
+          const fakeSsFile: MockFile = {
+            id: ssFound.id,
+            name: ssFound.name,
+            mimeType: 'application/vnd.google-apps.spreadsheet',
+            content: '',
+            parentFolderId: rootFolder.id,
+          };
+          files.set(fakeSsFile.id, fakeSsFile);
+          return makeFileWrapper(fakeSsFile);
+        }
+        throw new Error(`File not found: ${id}`);
+      },
+    },
+    MimeType: { PLAIN_TEXT: 'text/plain' },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (txt: string) => ({
+        _content: txt,
+        setMimeType: function () {
+          return this;
+        },
+        getContent: function () {
+          return this._content;
+        },
+      }),
+    },
+    Session: {
+      getScriptTimeZone: () => 'UTC',
+      getEffectiveUser: () => ({ getEmail: () => 'jacoban335@gmail.com' }),
+    },
+    Logger: { log: () => undefined },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k: string) => scriptCache.get(k) ?? null,
+        put: (k: string, v: string) => {
+          scriptCache.set(k, v);
+        },
+        remove: (k: string) => {
+          scriptCache.delete(k);
+        },
+      }),
+    },
+    LockService: {
+      getScriptLock: () => ({ waitLock: () => undefined, releaseLock: () => undefined }),
+    },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: (k: string) => scriptProps.get(k) ?? null,
+        getProperties: () => Object.fromEntries(scriptProps.entries()),
+        setProperty: (k: string, v: string) => scriptProps.set(k, v),
+        deleteProperty: (k: string) => scriptProps.delete(k),
+      }),
+    },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: 'sha256' },
+      getUuid: () => crypto.randomUUID(),
+      computeDigest: (_alg: string, input: string) =>
+        Array.from(crypto.createHash('sha256').update(String(input), 'utf8').digest()),
+      computeHmacSha256Signature: (msg: string, secret: string) =>
+        Array.from(crypto.createHmac('sha256', String(secret)).update(String(msg), 'utf8').digest()),
+      base64Encode: (bytes: number[]) => Buffer.from(bytes).toString('base64'),
+      base64Decode: (b64: string) => Array.from(Buffer.from(b64, 'base64')),
+      base64EncodeWebSafe: (bytesOrStr: number[] | Buffer | string) => {
+        const buf =
+          typeof bytesOrStr === 'string'
+            ? Buffer.from(bytesOrStr, 'utf8')
+            : Buffer.isBuffer(bytesOrStr)
+              ? bytesOrStr
+              : Buffer.from(Uint8Array.from(bytesOrStr));
+        return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+      },
+      base64DecodeWebSafe: (b64: string) => {
+        const norm = String(b64).replace(/-/g, '+').replace(/_/g, '/');
+        return Array.from(Buffer.from(norm, 'base64'));
+      },
+      formatDate: (d: Date, _tz: string, fmt?: string) => {
+        if (fmt === 'yyyy-MM-dd') return d.toISOString().slice(0, 10);
+        if (fmt === 'HH:mm') return d.toISOString().slice(11, 16);
+        return d.toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
+      },
+      newBlob: (contentOrBytes: string | number[], mime?: string, name?: string) => {
+        const buf =
+          typeof contentOrBytes === 'string'
+            ? Buffer.from(contentOrBytes, 'utf8')
+            : Buffer.from(Uint8Array.from(contentOrBytes));
+        return {
+          name: name || 'blob.bin',
+          mimeType: mime || 'application/octet-stream',
+          content: buf.toString('utf8'),
+          getName: () => name || 'blob.bin',
+          getBytes: () => Array.from(buf),
+          getDataAsString: () => buf.toString('utf8'),
+          getAs: () => ({
+            name: name || 'blob.pdf',
+            mimeType: 'application/pdf',
+            content: buf.toString('utf8'),
+            setName: (n: string) => ({
+              name: n,
+              mimeType: 'application/pdf',
+              content: buf.toString('utf8'),
+            }),
+          }),
+        };
+      },
+    },
+    MailApp: {
+      sendEmail: (opts: any) => {
+        sentEmails.push({
+          to: String(opts.to || ''),
+          subject: String(opts.subject || ''),
+          body: String(opts.body || ''),
+        });
+      },
+    },
+    UrlFetchApp: {
+      fetch: () => ({
+        getResponseCode: () => 200,
+        getContentText: () => '{}',
+      }),
+    },
+  };
+
+  vm.createContext(sandbox);
+  for (const relPath of [
+    'docs/Code.gs',
+    'docs/Code.tracker.gs',
+    'docs/Code.profileSubmissions.gs',
+    'docs/Code.offersOnboarding.gs',
+    'docs/Code.interviewAutomation.gs',
+  ]) {
+    vm.runInContext(fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8'), sandbox, {
+      filename: relPath,
+    });
+  }
+
+  function callDoPost(body: Record<string, any>) {
+    const out = sandbox.doPost({ postData: { contents: JSON.stringify(body) } });
+    return JSON.parse(out.getContent());
+  }
+
+  function bootstrapSuperAdmin(email = 'jacoban335@gmail.com'): string {
+    const prep = sandbox.prepareSuperAdminBootstrap_(email);
+    const req = callDoPost({
+      action: 'tracker.bootstrapSuperAdminRequestOtp',
+      email,
+      setupSecret: prep.setupSecret,
+    });
+    assert.equal(req.success, true, `Bootstrap OTP request failed: ${req.message}`);
+    const lastEmail = sentEmails[sentEmails.length - 1];
+    const otpMatch = lastEmail.body.match(/\b(\d{6})\b/);
+    assert.ok(otpMatch, 'Bootstrap OTP not found in email');
+    const ver = callDoPost({
+      action: 'tracker.bootstrapSuperAdminVerify',
+      email,
+      setupSecret: prep.setupSecret,
+      otp: otpMatch[1],
+    });
+    assert.equal(ver.success, true, `Bootstrap OTP verify failed: ${ver.message}`);
+    return ver.data.token;
+  }
+
+  function issueTokenFor(email: string): string {
+    const req = callDoPost({ action: 'tracker.authRequestOtp', email });
+    assert.equal(req.success, true, `OTP request failed for ${email}: ${req.message}`);
+    const lastEmail = sentEmails[sentEmails.length - 1];
+    const otpMatch = lastEmail.body.match(/\b(\d{6})\b/);
+    assert.ok(otpMatch, `OTP not found in email for ${email}`);
+    const verify = callDoPost({
+      action: 'tracker.authVerifyOtp',
+      email,
+      otp: otpMatch[1],
+    });
+    assert.equal(verify.success, true, `OTP verify failed for ${email}: ${verify.message}`);
+    return verify.data.token;
+  }
+
+  return {
+    sandbox,
+    spreadsheets,
+    folders,
+    files,
+    masterSs,
+    registryFile,
+    callDoPost,
+    bootstrapSuperAdmin,
+    issueTokenFor,
+  };
+}
+
+test('Clients sidebar entry sits directly below Offers & Onboarding and is guarded strictly to Credence Super Admin jacoban335@gmail.com', () => {
+  const adminOffersIdx = ADMIN_NAV_ITEMS.findIndex((i) => i.id === 'offers-onboarding');
+  const adminClientsIdx = ADMIN_NAV_ITEMS.findIndex((i) => i.id === 'clients');
+  assert.ok(adminOffersIdx >= 0);
+  assert.equal(adminClientsIdx, adminOffersIdx + 1);
+  assert.equal(ADMIN_NAV_ITEMS[adminClientsIdx].label, 'Clients');
+  assert.equal(ADMIN_NAV_ITEMS[adminClientsIdx].path, '/admin/clients');
+
+  const saOffersIdx = SUPER_ADMIN_NAV_ITEMS.findIndex((i) => i.id === 'offers-onboarding');
+  const saClientsIdx = SUPER_ADMIN_NAV_ITEMS.findIndex((i) => i.id === 'clients');
+  assert.ok(saOffersIdx >= 0);
+  assert.equal(saClientsIdx, saOffersIdx + 1);
+  assert.equal(SUPER_ADMIN_NAV_ITEMS[saClientsIdx].label, 'Clients');
+  assert.equal(SUPER_ADMIN_NAV_ITEMS[saClientsIdx].path, '/super-admin/clients');
+
+  // Strict email + role guard
+  assert.equal(CLIENTS_SUPER_ADMIN_EMAIL, 'jacoban335@gmail.com');
+  assert.equal(isClientsSuperAdminUser({ role: 'SUPER_ADMIN', email: 'jacoban335@gmail.com' }), true);
+  assert.equal(isClientsSuperAdminUser({ role: 'SUPER_ADMIN', email: 'JACOBAN335@GMAIL.COM' }), true);
+  assert.equal(isClientsSuperAdminUser({ role: 'SUPER_ADMIN', email: 'other.sa@example.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'Admin', email: 'jacoban335@gmail.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'Manager', email: 'jacoban335@gmail.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'Recruiter', email: 'jacoban335@gmail.com' }), false);
+  assert.equal(isClientsSuperAdminUser(null), false);
+
+  // Layouts filter clients item and App.tsx guards both routes
+  assert.match(read('src/layouts/AdminLayout.tsx'), /isClientsSuperAdminUser/);
+  assert.match(read('src/layouts/SuperAdminLayout.tsx'), /isClientsSuperAdminUser/);
+  const appSrc = read('src/App.tsx');
+  assert.match(appSrc, /path="\/admin\/clients"/);
+  assert.match(appSrc, /path="clients" element=\{<ClientsPage \/>\}/);
+  assert.match(appSrc, /allowedEmails=\{\[CLIENTS_SUPER_ADMIN_EMAIL\]\}/);
+});
+
+test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isolated Drive/Sheet workspaces idempotently, and preserves Credence Bright Labs', () => {
+  const h = createMultiTenantHarness();
+
+  const saToken = h.bootstrapSuperAdmin('jacoban335@gmail.com');
+  // Add a second SUPER_ADMIN account after bootstrap to verify backend still restricts Clients to jacoban335@gmail.com
+  h.masterSs.sheets.get('Tracker_Users')!.push([
+    'USR-SA-2',
+    'Other Super Admin',
+    'other.sa@example.com',
+    'SUPER_ADMIN',
+    'Active',
+    '2026-01-01T00:00:00.000Z',
+    'PLATFORM',
+    '',
+  ]);
+  const otherSaSession = h.sandbox.mintSessionToken_(
+    {
+      userId: 'USR-SA-2',
+      email: 'other.sa@example.com',
+      name: 'Other Super Admin',
+      role: 'SUPER_ADMIN',
+      companyId: 'PLATFORM',
+      status: 'Active',
+    },
+    'clients-test-hmac-secret-32chars-minimum'
+  );
+  const otherSaToken = otherSaSession.token;
+  const adminToken = h.issueTokenFor('admin@example.com');
+  const mgrToken = h.issueTokenFor('mgr@example.com');
+  const recToken = h.issueTokenFor('rec@example.com');
+
+  // 1. RBAC: Reject everyone except jacoban335@gmail.com SUPER_ADMIN
+  for (const [label, tok, expectedCode] of [
+    ['other SUPER_ADMIN', otherSaToken, 'NOT_AUTHORIZED'],
+    ['Admin', adminToken, 'FORBIDDEN'],
+    ['Manager', mgrToken, 'FORBIDDEN'],
+    ['Recruiter', recToken, 'FORBIDDEN'],
+  ] as const) {
+    const res = h.callDoPost({
+      action: 'tracker.company.upsert',
+      token: tok,
+      company: { companyName: `Blocked ${label}`, status: 'Active' },
+    });
+    assert.equal(res.success, false, `Expected ${label} upsert to fail`);
+    assert.equal(res.code, expectedCode, `Unexpected code for ${label} upsert`);
+
+    const provRes = h.callDoPost({
+      action: 'tracker.company.provision',
+      token: tok,
+      companyId: 'COMP-DEFAULT',
+    });
+    assert.equal(provRes.success, false, `Expected ${label} provision to fail`);
+    assert.equal(provRes.code, expectedCode, `Unexpected code for ${label} provision`);
+  }
+
+  // Defense-in-depth: even if another SUPER_ADMIN passes session auth, handlers still throw FORBIDDEN
+  assert.throws(
+    () =>
+      h.sandbox.handleTrackerCompanyUpsert_(
+        { companyName: 'Sneaky Corp', status: 'Active' },
+        { userId: 'USR-SA-2', email: 'other.sa@example.com', role: 'SUPER_ADMIN', companyId: 'PLATFORM' }
+      ),
+    (err: any) => err && err.trackerCode === 'FORBIDDEN'
+  );
+  assert.throws(
+    () =>
+      h.sandbox.handleTrackerCompanyProvision_(
+        { companyId: 'COMP-DEFAULT' },
+        { userId: 'USR-SA-2', email: 'other.sa@example.com', role: 'SUPER_ADMIN', companyId: 'PLATFORM' }
+      ),
+    (err: any) => err && err.trackerCode === 'FORBIDDEN'
+  );
+
+  // 2. Credence Bright Labs protection: cannot be deactivated or duplicated
+  const cblDeactivate = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: 'COMP-DEFAULT',
+      companyName: 'Credence Bright Labs',
+      status: 'Inactive',
+    },
+  });
+  assert.equal(cblDeactivate.success, false);
+  assert.equal(cblDeactivate.code, 'VALIDATION_ERROR');
+
+  const cblCountBefore = h.spreadsheets.size;
+  const cblEdit = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: 'COMP-DEFAULT',
+      companyName: 'Credence Bright Labs',
+      status: 'Active',
+      domain: 'credencebrightlabs.com',
+    },
+  });
+  assert.equal(cblEdit.success, true);
+  assert.equal(h.spreadsheets.size, cblCountBefore);
+  assert.equal(cblEdit.data.company.companyId, 'COMP-DEFAULT');
+  assert.equal(cblEdit.data.company.legacyCompanyId, '6ceb9f13-e0a2-441c-928a-4adb21ad7b60');
+  assert.equal(cblEdit.data.company.spreadsheetId, 'SS-MASTER-CBL');
+  assert.equal(h.masterSs.sheets.get('Candidates')!.length, 2);
+
+  // 3. Create Client A with blank companyId -> auto-generates COMP-..., folder, spreadsheet & 4 subfolders
+  const createA = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyName: 'Alpha Tech Solutions',
+      status: 'Active',
+      primaryAdminEmail: 'admin@alphatech.io',
+      domain: 'alphatech.io',
+      companyWebsite: 'https://alphatech.io',
+      recruiterName: 'Ria Mehta',
+      recruiterRole: 'TA Lead',
+      interviewDateTime: 'Mon-Fri 10am-5pm',
+      notes: 'Enterprise client A',
+      provisionResources: true,
+    },
+  });
+  assert.equal(createA.success, true);
+  const clientA = createA.data.company;
+  assert.match(clientA.companyId, /^COMP-/);
+  assert.ok(clientA.folderId);
+  assert.ok(clientA.spreadsheetId);
+  assert.notEqual(clientA.spreadsheetId, 'SS-MASTER-CBL');
+  assert.ok(clientA.resumesFolderId);
+  assert.ok(clientA.offersFolderId);
+  assert.ok(clientA.onboardingDocsFolderId);
+  assert.ok(clientA.backupsFolderId);
+
+  // Verify subfolders exist inside Client A's folder
+  const clientASubNames = Array.from(h.folders.values())
+    .filter((f) => f.parentFolderId === clientA.folderId)
+    .map((f) => f.name)
+    .sort();
+  assert.deepEqual(clientASubNames, ['Backups', 'Offers', 'Onboarding_Documents', 'Resumes']);
+
+  // Verify Client A spreadsheet has Candidates A-N exact headers
+  const clientASs = h.spreadsheets.get(clientA.spreadsheetId)!;
+  assert.equal(clientASs.sheets.get('Candidates')![0].length, 14);
+
+  // Verify Tracker_Companies stays exact 9 columns A-I
+  assert.equal(h.masterSs.sheets.get('Tracker_Companies')![0].length, 9);
+
+  // Verify Tracker_Client_Workspaces & Credence_TA360_Companies.json stay synced
+  const wsRows = h.masterSs.sheets.get('Tracker_Client_Workspaces')!;
+  assert.ok(wsRows.some((r) => r[0] === clientA.companyId && r[4] === clientA.spreadsheetId));
+  const syncedJson = JSON.parse(h.registryFile.content);
+  assert.ok(
+    syncedJson.companies.some(
+      (c: any) =>
+        (c.companyId === clientA.companyId || c.id === clientA.companyId) &&
+        c.spreadsheetId === clientA.spreadsheetId &&
+        c.resumesFolderId === clientA.resumesFolderId
+    )
+  );
+  // Credence Bright Labs legacy UUID stays preserved in registry
+  assert.ok(
+    syncedJson.companies.some(
+      (c: any) =>
+        c.id === '6ceb9f13-e0a2-441c-928a-4adb21ad7b60' &&
+        c.spreadsheetId === 'SS-MASTER-CBL'
+    )
+  );
+
+  // 4. Idempotency: edit + explicit re-provision do NOT duplicate folders or spreadsheets
+  const folderCountAfterA = h.folders.size;
+  const sheetCountAfterA = h.spreadsheets.size;
+  const editA = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: clientA.companyId,
+      companyName: 'Alpha Tech Solutions',
+      status: 'Active',
+      notes: 'Updated notes',
+    },
+  });
+  assert.equal(editA.success, true);
+  const reprovA = h.callDoPost({
+    action: 'tracker.company.provision',
+    token: saToken,
+    companyId: clientA.companyId,
+  });
+  assert.equal(reprovA.success, true);
+  assert.equal(h.folders.size, folderCountAfterA);
+  assert.equal(h.spreadsheets.size, sheetCountAfterA);
+  assert.equal(reprovA.data.company.folderId, clientA.folderId);
+  assert.equal(reprovA.data.company.spreadsheetId, clientA.spreadsheetId);
+
+  // 5. Create Client B -> separate isolated spreadsheet & folders
+  const createB = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: 'COMP-BETA',
+      companyName: 'Beta Cloud Systems',
+      status: 'Active',
+      provisionResources: true,
+    },
+  });
+  assert.equal(createB.success, true);
+  const clientB = createB.data.company;
+  assert.notEqual(clientB.folderId, clientA.folderId);
+  assert.notEqual(clientB.spreadsheetId, clientA.spreadsheetId);
+  assert.notEqual(clientB.resumesFolderId, clientA.resumesFolderId);
+
+  // 6. Strict Tenant Isolation: Recruiters, Requirements, Profile Submissions, Drive Resumes & Public Registration
+  const recARes = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Alpha Recruiter',
+      email: 'rec.a@alphatech.io',
+      role: 'Recruiter',
+      status: 'Active',
+      companyId: clientA.companyId,
+    },
+  });
+  assert.equal(recARes.success, true, recARes.message);
+  const recAId = recARes.data.user.userId;
+
+  const recBRes = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Beta Recruiter',
+      email: 'rec.b@betacloud.io',
+      role: 'Recruiter',
+      status: 'Active',
+      companyId: clientB.companyId,
+    },
+  });
+  assert.equal(recBRes.success, true, recBRes.message);
+  const recBId = recBRes.data.user.userId;
+
+  // Cross-tenant recruiter assignment must be rejected
+  const crossAssign = h.callDoPost({
+    action: 'tracker.upsertRequirement',
+    token: saToken,
+    requirement: {
+      companyId: clientA.companyId,
+      jobTitle: 'Cross Tenant Blocked',
+      department: 'Engineering',
+      location: 'Remote',
+      openings: 1,
+      assignedRecruiterIds: [recBId],
+      priority: 'High',
+      status: 'Open',
+    },
+  });
+  assert.equal(crossAssign.success, false);
+
+  const reqA = h.callDoPost({
+    action: 'tracker.upsertRequirement',
+    token: saToken,
+    requirement: {
+      companyId: clientA.companyId,
+      jobTitle: 'Alpha React Engineer',
+      department: 'Engineering',
+      location: 'Remote',
+      openings: 2,
+      assignedRecruiterIds: [recAId],
+      priority: 'High',
+      status: 'Open',
+    },
+  });
+  assert.equal(reqA.success, true, reqA.message);
+  const reqAId = reqA.data.requirement.requirementId;
+
+  const reqB = h.callDoPost({
+    action: 'tracker.upsertRequirement',
+    token: saToken,
+    requirement: {
+      companyId: clientB.companyId,
+      jobTitle: 'Beta Go Architect',
+      department: 'Platform',
+      location: 'Bengaluru',
+      openings: 1,
+      assignedRecruiterIds: [recBId],
+      priority: 'Medium',
+      status: 'Open',
+    },
+  });
+  assert.equal(reqB.success, true, reqB.message);
+
+  // Verify requirements landed ONLY in each client's own spreadsheet
+  const alphaReqRows = clientASs.sheets.get('Requirements')!;
+  const betaReqRows = h.spreadsheets.get(clientB.spreadsheetId)!.sheets.get('Requirements')!;
+  assert.equal(alphaReqRows.length, 2);
+  assert.equal(alphaReqRows[1][1], 'Alpha React Engineer');
+  assert.equal(betaReqRows.length, 2);
+  assert.equal(betaReqRows[1][1], 'Beta Go Architect');
+  assert.ok((h.masterSs.sheets.get('Requirements') || []).length <= 1);
+
+  // Submit profile + resume under Client A -> lands in Client A's sheet & Resumes folder
+  const profA = h.callDoPost({
+    action: 'tracker.profile.create',
+    token: saToken,
+    profile: {
+      companyId: clientA.companyId,
+      requirementId: reqAId,
+      recruiterId: recAId,
+      candidateName: 'Asha Candidate',
+      mobile: '+91 98111 22233',
+      email: 'asha@alphacand.io',
+      currentCompany: 'Prev Corp',
+      currentDesignation: 'Frontend Dev',
+      totalExperience: '5',
+      currentCtc: '18 LPA',
+      expectedCtc: '24 LPA',
+      noticePeriod: '30 Days',
+      resume: {
+        fileName: 'asha_resume.pdf',
+        mimeType: 'application/pdf',
+        base64Content: Buffer.from('%PDF-1.4 Asha resume').toString('base64'),
+      },
+    },
+  });
+  assert.equal(profA.success, true, profA.message);
+  assert.equal(clientASs.sheets.get('Profile_Submissions')!.length, 2);
+  assert.ok(
+    (h.spreadsheets.get(clientB.spreadsheetId)!.sheets.get('Profile_Submissions') || []).length <= 1
+  );
+  const resumeFilesInA = Array.from(h.files.values()).filter(
+    (f) => f.parentFolderId === clientA.resumesFolderId
+  );
+  assert.equal(resumeFilesInA.length, 1);
+
+  // Verify Client B list does NOT see Client A's profile
+  const listB = h.callDoPost({
+    action: 'tracker.profile.list',
+    token: saToken,
+    companyId: clientB.companyId,
+  });
+  assert.equal(listB.success, true);
+  assert.equal(listB.data.profiles.length, 0);
+
+  // Public candidate registration routes to Client A's Candidates sheet & Resumes folder
+  const pubRegA = h.callDoPost({
+    companyId: clientA.companyId,
+    fullName: 'Public Alpha Applicant',
+    phone: '+91 97000 12345',
+    email: 'public.alpha@example.com',
+    totalExperience: '4',
+    currentDesignation: 'Software Engineer',
+    currentCompany: 'Startup X',
+    currentCtc: '12 LPA',
+    expectedCtc: '18 LPA',
+    noticePeriod: '30 Days',
+    resumeFileName: 'pub_alpha.pdf',
+    resumeMimeType: 'application/pdf',
+    resumeBase64: Buffer.from('%PDF-1.4 Public Alpha').toString('base64'),
+  });
+  assert.equal(pubRegA.success, true);
+  assert.equal(clientASs.sheets.get('Candidates')!.length, 2);
+  assert.equal(h.masterSs.sheets.get('Candidates')!.length, 2); // CBL untouched
+
+  // 7. Deactivate Client B -> public registration & lookup rejected
+  const deactB = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: clientB.companyId,
+      companyName: clientB.companyName,
+      status: 'Inactive',
+    },
+  });
+  assert.equal(deactB.success, true);
+  assert.equal(deactB.data.company.status, 'Inactive');
+  assert.equal(h.sandbox.findCompanyById_(clientB.companyId), null);
+
+  const pubRegB = h.callDoPost({
+    companyId: clientB.companyId,
+    fullName: 'Blocked Beta Applicant',
+    phone: '+91 97000 99999',
+    email: 'blocked.beta@example.com',
+    totalExperience: '3',
+    currentDesignation: 'Engineer',
+    resumeFileName: 'pub_beta.pdf',
+    resumeMimeType: 'application/pdf',
+    resumeBase64: Buffer.from('%PDF-1.4 Blocked Beta').toString('base64'),
+  });
+  assert.equal(pubRegB.success, false);
+  assert.match(String(pubRegB.error || pubRegB.message || ''), /unavailable|inactive/i);
+
+  // Reactivate Client B -> lookup succeeds again
+  const reactB = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: clientB.companyId,
+      companyName: clientB.companyName,
+      status: 'Active',
+    },
+  });
+  assert.equal(reactB.success, true);
+  assert.ok(h.sandbox.findCompanyById_(clientB.companyId));
+});

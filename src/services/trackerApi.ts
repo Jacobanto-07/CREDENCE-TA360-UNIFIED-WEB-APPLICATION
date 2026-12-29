@@ -418,13 +418,23 @@ export async function fetchCompanies(token: string): Promise<CompanyRecord[]> {
   return Array.isArray(remote.companies) ? remote.companies : [];
 }
 
+export interface UpsertCompanyInput {
+  companyId?: string;
+  companyName: string;
+  status: CompanyStatus;
+  primaryAdminEmail?: string;
+  domain?: string;
+  recruiterName?: string;
+  recruiterRole?: string;
+  companyWebsite?: string;
+  interviewDateTime?: string;
+  notes?: string;
+  provisionResources?: boolean;
+}
+
 export async function upsertCompany(
   token: string,
-  company: {
-    companyId?: string;
-    companyName: string;
-    status: CompanyStatus;
-  }
+  company: UpsertCompanyInput
 ): Promise<CompanyRecord> {
   if (!token) {
     throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
@@ -432,6 +442,20 @@ export async function upsertCompany(
   const remote = await postAppsScriptTracker<{ company: CompanyRecord }>(
     'tracker.company.upsert',
     { token, company }
+  );
+  return remote.company;
+}
+
+export async function provisionCompanyResources(
+  token: string,
+  companyId: string
+): Promise<CompanyRecord> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{ company: CompanyRecord }>(
+    'tracker.company.provision',
+    { token, companyId }
   );
   return remote.company;
 }

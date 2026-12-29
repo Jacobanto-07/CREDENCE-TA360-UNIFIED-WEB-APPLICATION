@@ -30,11 +30,15 @@ export const DEFAULT_COMPANY_ID =
 export const RESUME_RULES = {
   maxSizeBytes: 1 * 1024 * 1024, // 1 MB
   maxSizeLabel: '1 MB',
-  allowedExtensions: ['.pdf'] as const,
+  allowedExtensions: ['.pdf', '.doc', '.docx'] as const,
   allowedMimeTypes: [
     'application/pdf',
+    'application/msword',
+    'application/x-msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   ] as const,
-  acceptAttribute: '.pdf,application/pdf',
+  acceptAttribute:
+    '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
 
 /**

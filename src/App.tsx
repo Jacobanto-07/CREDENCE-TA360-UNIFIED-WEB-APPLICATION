@@ -1,5 +1,8 @@
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
-import { ProtectedRoute } from './components/auth/ProtectedRoute';
+import {
+  CLIENTS_SUPER_ADMIN_EMAIL,
+  ProtectedRoute,
+} from './components/auth/ProtectedRoute';
 import { RouteSeoManager } from './components/seo/RouteSeoManager';
 import { AuthProvider } from './context/AuthContext';
 import { TrackerProvider } from './context/TrackerContext';
@@ -12,6 +15,7 @@ import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { RecruitersPage } from './pages/admin/RecruitersPage';
 import { RequirementFormPage } from './pages/admin/RequirementFormPage';
 import { RequirementsPage } from './pages/admin/RequirementsPage';
+import { ClientsPage } from './pages/superAdmin/ClientsPage';
 import { CompaniesPage } from './pages/superAdmin/CompaniesPage';
 import { PlatformSettingsPage } from './pages/superAdmin/PlatformSettingsPage';
 import { LoginPage } from './pages/LoginPage';
@@ -72,6 +76,16 @@ export default function App() {
                 <Route path="profiles" element={<ProfileSubmissionsPage mode="admin" />} />
                 <Route path="interviews" element={<InterviewsAutomationPage mode="admin" />} />
                 <Route path="offers-onboarding" element={<OffersOnboardingPage mode="admin" />} />
+                <Route
+                  element={
+                    <ProtectedRoute
+                      allowedRoles={['SUPER_ADMIN']}
+                      allowedEmails={[CLIENTS_SUPER_ADMIN_EMAIL]}
+                    />
+                  }
+                >
+                  <Route path="clients" element={<ClientsPage />} />
+                </Route>
                 <Route path="recruiters" element={<RecruitersPage />} />
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="settings" element={<PlatformSettingsPage />} />
@@ -114,6 +128,20 @@ export default function App() {
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="offers-onboarding" element={<OffersOnboardingPage mode="admin" />} />
                 <Route path="*" element={<Navigate to="/admin" replace />} />
+              </Route>
+            </Route>
+
+            {/* Admin Portal Clients entry — strictly limited to Credence Super Admin jacoban335@gmail.com */}
+            <Route
+              element={
+                <ProtectedRoute
+                  allowedRoles={['SUPER_ADMIN']}
+                  allowedEmails={[CLIENTS_SUPER_ADMIN_EMAIL]}
+                />
+              }
+            >
+              <Route path="/admin/clients" element={<AdminLayout />}>
+                <Route index element={<ClientsPage />} />
               </Route>
             </Route>
 

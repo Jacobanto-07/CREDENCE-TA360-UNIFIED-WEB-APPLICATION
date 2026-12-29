@@ -99,7 +99,7 @@ export function ResumeUploadField({
           <span className="sr-only"> (required)</span>
         </label>
         <span className="text-xs text-slate-500">
-          PDF only · Max {RESUME_RULES.maxSizeLabel}
+          PDF, DOC, DOCX · Max {RESUME_RULES.maxSizeLabel}
         </span>
       </div>
 

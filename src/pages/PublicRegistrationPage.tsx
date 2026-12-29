@@ -37,12 +37,13 @@ import {
   fetchCompanyDetails,
   submitCandidateRegistration,
 } from '../services/appsScriptApi';
-import { parseResumeForRegistration } from '../services/resumeParsingApi';
+import { parsePublicRegistrationResume } from '../services/resumeParsingApi';
 import {
   ALLOWED_AUTOFILL_FIELDS,
   MANUAL_ONLY_REGISTRATION_FIELDS,
   mergeParsedFieldsIntoForm,
   sanitizeParsedResumeFields,
+  type AllowedAutofillField,
 } from '../utils/resumeParsingUtils';
 import {
   RegistrationApiError,
@@ -99,6 +100,7 @@ export function PublicRegistrationPage() {
 
   const alertRef = useRef<HTMLDivElement>(null);
   const parseAbortRef = useRef<AbortController | null>(null);
+  const editedDuringParseRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     return () => {
@@ -146,6 +148,7 @@ export function PublicRegistrationPage() {
   }, [companyId]);
 
   function handleFieldChange(field: RegistrationFieldConfig, nextValue: string) {
+    editedDuringParseRef.current.add(field.id);
     setValues((prev) => ({ ...prev, [field.id]: nextValue }));
     setAutoFilledFields((prev) => {
       if (!prev[field.id]) return prev;
@@ -212,7 +215,7 @@ export function PublicRegistrationPage() {
     const clientErrors = validateAllFormFields(values);
     const missingResumeMsg = resume
       ? null
-      : `Please upload your resume in PDF format (max ${RESUME_RULES.maxSizeLabel}).`;
+      : `Please upload your resume in PDF, DOC, or DOCX format (max ${RESUME_RULES.maxSizeLabel}).`;
 
     setFieldErrors(clientErrors);
     setResumeError(missingResumeMsg);
@@ -284,6 +287,7 @@ export function PublicRegistrationPage() {
     parseAbortRef.current?.abort();
     const controller = new AbortController();
     parseAbortRef.current = controller;
+    editedDuringParseRef.current.clear();
 
     setResume(parsed);
     setResumeError(null);
@@ -295,21 +299,37 @@ export function PublicRegistrationPage() {
     });
 
     try {
-      const result = await parseResumeForRegistration(parsed, controller.signal);
+      const result = await parsePublicRegistrationResume(
+        companyId,
+        parsed,
+        controller.signal
+      );
       if (controller.signal.aborted) return;
 
       const sanitizedFields = sanitizeParsedResumeFields(result.fields);
-      const populatedList = ALLOWED_AUTOFILL_FIELDS.filter((key) =>
+      const editedDuringParse = editedDuringParseRef.current;
+      const uneditedFields: Partial<Record<AllowedAutofillField, string>> = {};
+      for (const key of ALLOWED_AUTOFILL_FIELDS) {
+        const extractedVal = sanitizedFields[key];
+        if (!editedDuringParse.has(key) && extractedVal?.trim()) {
+          uneditedFields[key] = extractedVal;
+        }
+      }
+
+      const extractedList = ALLOWED_AUTOFILL_FIELDS.filter((key) =>
         Boolean(sanitizedFields[key]?.trim())
       );
+      const appliedList = ALLOWED_AUTOFILL_FIELDS.filter((key) =>
+        Boolean(uneditedFields[key]?.trim())
+      );
 
-      setValues((prev) => mergeParsedFieldsIntoForm(prev, sanitizedFields).nextValues);
+      setValues((prev) => mergeParsedFieldsIntoForm(prev, uneditedFields).nextValues);
 
-      if (populatedList.length > 0) {
+      if (extractedList.length > 0) {
         const flags: Record<string, boolean> = {};
         setFieldErrors((prev) => {
           const next = { ...prev };
-          for (const key of populatedList) {
+          for (const key of appliedList) {
             flags[key] = true;
             delete next[key];
           }
@@ -318,9 +338,12 @@ export function PublicRegistrationPage() {
         setAutoFilledFields(flags);
         setParseState({
           status: 'success',
-          message: `Auto-filled ${populatedList.length} ${
-            populatedList.length === 1 ? 'field' : 'fields'
-          } from your resume. Please review and edit as needed. Current CTC, Expected CTC, and Notice Period must be entered manually.`,
+          message:
+            appliedList.length > 0
+              ? `Auto-filled ${appliedList.length} ${
+                  appliedList.length === 1 ? 'field' : 'fields'
+                } from your resume. Please review and edit as needed. Current CTC, Expected CTC, and Notice Period must be entered manually.`
+              : 'Resume details were extracted, and your manual edits were preserved. Current CTC, Expected CTC, and Notice Period must be entered manually.',
         });
       } else {
         setParseState({
@@ -592,7 +615,7 @@ export function PublicRegistrationPage() {
               attachment={resume}
               error={resumeError}
               disabled={isSubmitting}
-              autoFillNote="Upload your PDF resume to auto-fill details below (editable). Current CTC, Expected CTC, and Notice Period remain manual."
+              autoFillNote="Upload your resume (PDF, DOC, or DOCX) to auto-fill details below (editable). Current CTC, Expected CTC, and Notice Period remain manual."
               onSelect={(parsed) => {
                 void handleResumeSelected(parsed);
               }}

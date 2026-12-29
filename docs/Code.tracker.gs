@@ -33,6 +33,7 @@
 
 var TRACKER_SHEET_NAMES = {
   COMPANIES: 'Tracker_Companies',
+  CLIENT_WORKSPACES: 'Tracker_Client_Workspaces',
   PLATFORM_SETTINGS: 'Platform_Settings',
   USERS: 'Tracker_Users',
   REQUIREMENTS: 'Requirements',
@@ -52,6 +53,24 @@ var TRACKER_HEADERS = {
     'createdAt',
     'updatedAt',
     'createdBy',
+  ],
+  CLIENT_WORKSPACES: [
+    'companyId',
+    'companyName',
+    'status',
+    'folderId',
+    'spreadsheetId',
+    'resumesFolderId',
+    'offersFolderId',
+    'onboardingDocsFolderId',
+    'backupsFolderId',
+    'recruiterName',
+    'recruiterRole',
+    'companyWebsite',
+    'interviewDateTime',
+    'legacyCompanyId',
+    'updatedAt',
+    'updatedBy',
   ],
   PLATFORM_SETTINGS: [
     'settingKey',
@@ -135,6 +154,9 @@ var PLATFORM_COMPANY_ID = 'PLATFORM';
 var DEFAULT_COMPANY_ID = 'COMP-DEFAULT';
 var DEFAULT_COMPANY_NAME = 'Default Organization';
 var DEFAULT_SUPER_ADMIN_EMAIL = 'jacoban335@gmail.com';
+var CLIENTS_SUPER_ADMIN_EMAIL = 'jacoban335@gmail.com';
+var LEGACY_DEFAULT_COMPANY_UUID = '6ceb9f13-e0a2-441c-928a-4adb21ad7b60';
+var COMPANIES_REGISTRY_JSON_NAME = 'Credence_TA360_Companies.json';
 var BOOTSTRAP_TTL_MS = 30 * 60 * 1000; // 30-minute one-time claim window
 
 var TRACKER_AUTH_CONFIG = {
@@ -312,6 +334,13 @@ function dispatchTrackerAction_(body) {
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerCompanyUpsert_(body.company || body, compUpsertAuth),
+      });
+    }
+    if (action === 'tracker.company.provision') {
+      var compProvisionAuth = authorizeTracker_(body, ['SUPER_ADMIN']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerCompanyProvision_(body.company || body, compProvisionAuth),
       });
     }
     if (action === 'tracker.settings.get') {
@@ -1560,7 +1589,7 @@ function enforcePhase1UnmigratedModuleGate_(auth, moduleLabel) {
 function handleTrackerGetState_(auth, body) {
   var requestedCompanyId =
     body && body.companyId ? String(body.companyId).trim() : '';
-  var fullState = readAllTrackerState_();
+  var fullState = readAllTrackerState_(auth, requestedCompanyId);
   return scopeTrackerStateForAuth_(fullState, auth, requestedCompanyId);
 }
 
@@ -1895,7 +1924,7 @@ function handleTrackerUpsertUser_(input, auth) {
       createdBy: existingCreatedBy,
     };
 
-    var fullState = readAllTrackerState_();
+    var fullState = readAllTrackerState_(auth, targetCompanyId);
     var scopedState = auth
       ? scopeTrackerStateForAuth_(fullState, auth, targetCompanyId)
       : fullState;
@@ -1942,18 +1971,19 @@ function handleTrackerUpsertRequirement_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    var sheet = ensureTrackerSheet_(
-      ss,
-      TRACKER_SHEET_NAMES.REQUIREMENTS,
-      TRACKER_HEADERS.REQUIREMENTS
-    );
-    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var masterSs = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
     var users = readUsersRows_(usersSheet);
 
     var now = new Date().toISOString();
     var requestedId = input.requirementId ? String(input.requirementId).trim() : '';
 
+    var ss = masterSs;
+    var sheet = ensureTrackerSheet_(
+      ss,
+      TRACKER_SHEET_NAMES.REQUIREMENTS,
+      TRACKER_HEADERS.REQUIREMENTS
+    );
     var values = sheet.getDataRange().getValues();
     var targetRowIndex = -1;
     var existingCreatedAt = now;
@@ -1966,29 +1996,47 @@ function handleTrackerUpsertRequirement_(input, auth) {
     var existingAssignedRecruiters = [];
 
     if (requestedId) {
-      for (var r = 1; r < values.length; r++) {
-        if (String(values[r][0] || '').trim() === requestedId) {
-          targetRowIndex = r + 1;
-          existingCreatedAt = normalizeTimestamp_(values[r][8]) || now;
-          existingCompanyName = unescapeCell_(values[r][10]);
-          existingExperience = unescapeCell_(values[r][11]);
-          existingSkills = unescapeCell_(values[r][12]);
-          existingJobDescription = unescapeCell_(values[r][13]);
-          existingJdSource = normalizeJdSource_(values[r][14]);
-          existingCompanyId =
-            String(values[r][15] || '').trim() ||
-            (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
-          var rawExistingRecs = String(values[r][5] || '').trim();
-          existingAssignedRecruiters = rawExistingRecs
-            ? rawExistingRecs
-                .split(',')
-                .map(function (s) {
-                  return s.trim();
-                })
-                .filter(Boolean)
-            : [];
-          break;
+      var scopeInfo = getTenantSpreadsheetsForScope_(
+        effectiveAuth,
+        input.companyId ? String(input.companyId).trim() : '',
+        masterSs
+      );
+      for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+        var candSs = scopeInfo.spreadsheets[si];
+        var candSheet = ensureTrackerSheet_(
+          candSs,
+          TRACKER_SHEET_NAMES.REQUIREMENTS,
+          TRACKER_HEADERS.REQUIREMENTS
+        );
+        var candValues = candSheet.getDataRange().getValues();
+        for (var r = 1; r < candValues.length; r++) {
+          if (String(candValues[r][0] || '').trim() === requestedId) {
+            ss = candSs;
+            sheet = candSheet;
+            values = candValues;
+            targetRowIndex = r + 1;
+            existingCreatedAt = normalizeTimestamp_(candValues[r][8]) || now;
+            existingCompanyName = unescapeCell_(candValues[r][10]);
+            existingExperience = unescapeCell_(candValues[r][11]);
+            existingSkills = unescapeCell_(candValues[r][12]);
+            existingJobDescription = unescapeCell_(candValues[r][13]);
+            existingJdSource = normalizeJdSource_(candValues[r][14]);
+            existingCompanyId =
+              String(candValues[r][15] || '').trim() ||
+              (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
+            var rawExistingRecs = String(candValues[r][5] || '').trim();
+            existingAssignedRecruiters = rawExistingRecs
+              ? rawExistingRecs
+                  .split(',')
+                  .map(function (s) {
+                    return s.trim();
+                  })
+                  .filter(Boolean)
+              : [];
+            break;
+          }
         }
+        if (targetRowIndex > 0) break;
       }
     }
 
@@ -2002,6 +2050,15 @@ function handleTrackerUpsertRequirement_(input, auth) {
       throw trackerError_(
         'FORBIDDEN',
         'You cannot modify a requirement belonging to another organization.'
+      );
+    }
+
+    if (targetRowIndex === -1) {
+      ss = getTenantSpreadsheetForCompany_(targetCompanyId, masterSs);
+      sheet = ensureTrackerSheet_(
+        ss,
+        TRACKER_SHEET_NAMES.REQUIREMENTS,
+        TRACKER_HEADERS.REQUIREMENTS
       );
     }
 
@@ -2144,7 +2201,7 @@ function handleTrackerUpsertRequirement_(input, auth) {
       companyId: targetCompanyId,
     };
 
-    var fullState = readAllTrackerState_();
+    var fullState = readAllTrackerState_(effectiveAuth, targetCompanyId);
     var scopedState = effectiveAuth
       ? scopeTrackerStateForAuth_(fullState, effectiveAuth, targetCompanyId)
       : fullState;
@@ -2179,34 +2236,46 @@ function handleTrackerDeleteRequirement_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    var sheet = ensureTrackerSheet_(
-      ss,
-      TRACKER_SHEET_NAMES.REQUIREMENTS,
-      TRACKER_HEADERS.REQUIREMENTS
-    );
-
-    var values = sheet.getDataRange().getValues();
-    var targetRowIndex = -1;
-    var rowCompanyId = isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID;
-    for (var r = 1; r < values.length; r++) {
-      if (String(values[r][0] || '').trim() === reqId) {
-        targetRowIndex = r + 1;
-        rowCompanyId =
-          String(values[r][15] || '').trim() ||
-          (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
-        break;
-      }
-    }
-
-    if (targetRowIndex < 2) {
-      throw trackerError_('NOT_FOUND', 'Requirement not found: ' + reqId);
-    }
-
     var effectiveDelAuth = normalizeCompatAuth_(auth);
     if (!effectiveDelAuth || !effectiveDelAuth.role) {
       throw trackerError_('UNAUTHORIZED', 'Authentication required.');
     }
+
+    var masterSs = getTrackerSpreadsheet_();
+    var reqCompHint =
+      input && typeof input === 'object' && input.companyId
+        ? String(input.companyId).trim()
+        : '';
+    var scopeInfo = getTenantSpreadsheetsForScope_(effectiveDelAuth, reqCompHint, masterSs);
+
+    var sheet = null;
+    var targetRowIndex = -1;
+    var rowCompanyId = isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      var candSheet = ensureTrackerSheet_(
+        candSs,
+        TRACKER_SHEET_NAMES.REQUIREMENTS,
+        TRACKER_HEADERS.REQUIREMENTS
+      );
+      var values = candSheet.getDataRange().getValues();
+      for (var r = 1; r < values.length; r++) {
+        if (String(values[r][0] || '').trim() === reqId) {
+          sheet = candSheet;
+          targetRowIndex = r + 1;
+          rowCompanyId =
+            String(values[r][15] || '').trim() ||
+            (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
+          break;
+        }
+      }
+      if (targetRowIndex >= 2) break;
+    }
+
+    if (targetRowIndex < 2 || !sheet) {
+      throw trackerError_('NOT_FOUND', 'Requirement not found: ' + reqId);
+    }
+
     if (
       effectiveDelAuth.companyId &&
       effectiveDelAuth.role !== TRACKER_ROLES.SUPER_ADMIN &&
@@ -2229,7 +2298,7 @@ function handleTrackerDeleteRequirement_(input, auth) {
       SpreadsheetApp.flush();
     }
 
-    var fullState = readAllTrackerState_();
+    var fullState = readAllTrackerState_(effectiveDelAuth, rowCompanyId);
     var scopedState =
       effectiveDelAuth && effectiveDelAuth.role
         ? scopeTrackerStateForAuth_(fullState, effectiveDelAuth, rowCompanyId)
@@ -2373,8 +2442,8 @@ function handleTrackerSetDailyTarget_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var masterSs = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
     var users = readUsersRows_(usersSheet);
     var matchedRecruiter = findUserById_(users, recruiterId);
     if (!matchedRecruiter) {
@@ -2412,6 +2481,7 @@ function handleTrackerSetDailyTarget_(input, auth) {
       );
     }
 
+    var ss = getTenantSpreadsheetForCompany_(targetCompanyId, masterSs);
     var reqSheet = ensureTrackerSheet_(
       ss,
       TRACKER_SHEET_NAMES.REQUIREMENTS,
@@ -2491,7 +2561,7 @@ function handleTrackerSetDailyTarget_(input, auth) {
       sheet.getRange(sheet.getLastRow(), 2).setNumberFormat('@');
     }
 
-    var fullState = readAllTrackerState_();
+    var fullState = readAllTrackerState_(auth, targetCompanyId);
     var scopedState = auth
       ? scopeTrackerStateForAuth_(fullState, auth, targetCompanyId)
       : fullState;
@@ -2566,8 +2636,8 @@ function handleTrackerSetMonthlyTarget_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var masterSs = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
     var users = readUsersRows_(usersSheet);
     var matchedRecruiter = findUserById_(users, recruiterId);
     if (!matchedRecruiter) {
@@ -2605,6 +2675,7 @@ function handleTrackerSetMonthlyTarget_(input, auth) {
       );
     }
 
+    var ss = getTenantSpreadsheetForCompany_(targetCompanyId, masterSs);
     var sheet = ensureTrackerSheet_(
       ss,
       TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
@@ -2660,7 +2731,7 @@ function handleTrackerSetMonthlyTarget_(input, auth) {
       sheet.appendRow(rowData);
     }
 
-    var fullState = readAllTrackerState_();
+    var fullState = readAllTrackerState_(auth, targetCompanyId);
     var scopedState = auth
       ? scopeTrackerStateForAuth_(fullState, auth, targetCompanyId)
       : fullState;
@@ -2696,16 +2767,18 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var masterSs = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
     var users = readUsersRows_(usersSheet);
 
-    var sheet = ensureTrackerSheet_(
-      ss,
-      TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
-      TRACKER_HEADERS.MONTHLY_TARGETS
+    var scopeInfo = getTenantSpreadsheetsForScope_(
+      auth,
+      input.companyId ? String(input.companyId).trim() : '',
+      masterSs
     );
-    var values = sheet.getDataRange().getValues();
+    var ss = masterSs;
+    var sheet = null;
+    var values = [];
     var targetRowIndex = -1;
     var existingRecruiterId = '';
     var existingMonth = 0;
@@ -2713,19 +2786,32 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
     var existingCreatedAt = '';
     var existingCompanyId = DEFAULT_COMPANY_ID;
 
-    for (var r = 1; r < values.length; r++) {
-      if (String(values[r][0] || '').trim() === requestedTargetId) {
-        targetRowIndex = r + 1;
-        existingRecruiterId = String(values[r][1] || '').trim();
-        existingMonth = parseInt(values[r][2], 10);
-        existingYear = parseInt(values[r][3], 10);
-        existingCreatedAt = normalizeTimestamp_(values[r][5]);
-        existingCompanyId = String(values[r][8] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
-        break;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      var candSheet = ensureTrackerSheet_(
+        candSs,
+        TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
+        TRACKER_HEADERS.MONTHLY_TARGETS
+      );
+      var candValues = candSheet.getDataRange().getValues();
+      for (var r = 1; r < candValues.length; r++) {
+        if (String(candValues[r][0] || '').trim() === requestedTargetId) {
+          ss = candSs;
+          sheet = candSheet;
+          values = candValues;
+          targetRowIndex = r + 1;
+          existingRecruiterId = String(candValues[r][1] || '').trim();
+          existingMonth = parseInt(candValues[r][2], 10);
+          existingYear = parseInt(candValues[r][3], 10);
+          existingCreatedAt = normalizeTimestamp_(candValues[r][5]);
+          existingCompanyId = String(candValues[r][8] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+          break;
+        }
       }
+      if (targetRowIndex !== -1) break;
     }
 
-    if (targetRowIndex === -1) {
+    if (targetRowIndex === -1 || !sheet) {
       throw trackerError_('NOT_FOUND', 'Monthly target record not found.');
     }
 
@@ -2822,7 +2908,7 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
 
     sheet.getRange(targetRowIndex, 1, 1, rowData.length).setValues([rowData]);
 
-    var fullState = readAllTrackerState_();
+    var fullState = readAllTrackerState_(auth, targetCompanyId);
     var scopedState = auth
       ? scopeTrackerStateForAuth_(fullState, auth, targetCompanyId)
       : fullState;
@@ -2902,12 +2988,17 @@ function handleTrackerGetMonthlyTargets_(filters, auth) {
       ? parseYearInt_(filters.targetYear)
       : null;
 
-  var sheet = ensureTrackerSheet_(
-    ss,
-    TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
-    TRACKER_HEADERS.MONTHLY_TARGETS
-  );
-  var rows = readMonthlyTargetsRows_(sheet);
+  var masterSs = getTrackerSpreadsheet_();
+  var scopeInfo = getTenantSpreadsheetsForScope_(auth, effectiveCompanyId, masterSs);
+  var rows = [];
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var sheet = ensureTrackerSheet_(
+      scopeInfo.spreadsheets[si],
+      TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
+      TRACKER_HEADERS.MONTHLY_TARGETS
+    );
+    rows = rows.concat(readMonthlyTargetsRows_(sheet));
+  }
 
   var filtered = rows.filter(function (row) {
     if (effectiveCompanyId && row.companyId !== effectiveCompanyId) return false;
@@ -2925,8 +3016,8 @@ function handleTrackerGetMonthlyTargets_(filters, auth) {
 
 function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
   var requestedRecruiterId = input && input.recruiterId ? String(input.recruiterId).trim() : '';
-  var ss = getTrackerSpreadsheet_();
-  var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+  var masterSs = getTrackerSpreadsheet_();
+  var usersSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
   var users = readUsersRows_(usersSheet);
 
   if (auth && auth.role === TRACKER_ROLES.RECRUITER) {
@@ -2976,6 +3067,7 @@ function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
   var monthPrefix =
     String(targetYear) + '-' + ('00' + String(targetMonth)).slice(-2);
 
+  var ss = getTenantSpreadsheetForCompany_(targetUser.companyId, masterSs);
   var mtSheet = ensureTrackerSheet_(
     ss,
     TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
@@ -3075,8 +3167,8 @@ function handleTrackerUpsertSubmission_(input, auth) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
-    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var masterSs = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
     var users = readUsersRows_(usersSheet);
     var matchedRecruiter = findUserById_(users, recruiterId);
     if (!matchedRecruiter) {
@@ -3107,6 +3199,7 @@ function handleTrackerUpsertSubmission_(input, auth) {
       );
     }
 
+    var ss = getTenantSpreadsheetForCompany_(targetCompanyId, masterSs);
     var reqSheet = ensureTrackerSheet_(
       ss,
       TRACKER_SHEET_NAMES.REQUIREMENTS,
@@ -3195,7 +3288,7 @@ function handleTrackerUpsertSubmission_(input, auth) {
       sheet.getRange(sheet.getLastRow(), 2).setNumberFormat('@');
     }
 
-    var fullState = readAllTrackerState_();
+    var fullState = readAllTrackerState_(auth, targetCompanyId);
     var nextState = auth
       ? scopeTrackerStateForAuth_(fullState, auth, targetCompanyId)
       : fullState;
@@ -3222,6 +3315,654 @@ function handleTrackerUpsertSubmission_(input, auth) {
 /*                     Company & Platform Settings Handlers                   */
 /* -------------------------------------------------------------------------- */
 
+function isAuthorizedClientsSuperAdmin_(auth) {
+  if (!auth || auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
+    return false;
+  }
+  return normalizeEmail_(auth.email) === CLIENTS_SUPER_ADMIN_EMAIL;
+}
+
+function isCredenceBrightLabsCompany_(companyId, companyName, existingWorkspace) {
+  var cid = String(companyId || '').trim();
+  var cname = String(companyName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (cid === DEFAULT_COMPANY_ID || cid === LEGACY_DEFAULT_COMPANY_UUID) {
+    return true;
+  }
+  if (cname === 'credence bright labs') {
+    return true;
+  }
+  if (existingWorkspace && existingWorkspace.legacyCompanyId === LEGACY_DEFAULT_COMPANY_UUID) {
+    return true;
+  }
+  return false;
+}
+
+function readClientWorkspacesMap_(masterSs) {
+  var map = {};
+  if (!masterSs) return map;
+  var sheet = masterSs.getSheetByName(TRACKER_SHEET_NAMES.CLIENT_WORKSPACES);
+  if (!sheet) return map;
+  var values = sheet.getDataRange().getValues();
+  for (var r = 1; r < values.length; r++) {
+    var cid = String(values[r][0] || '').trim();
+    if (!cid) continue;
+    map[cid] = {
+      rowNum: r + 1,
+      companyId: cid,
+      companyName: unescapeCell_(values[r][1]),
+      status: String(values[r][2] || 'Active').trim(),
+      folderId: String(values[r][3] || '').trim(),
+      spreadsheetId: String(values[r][4] || '').trim(),
+      resumesFolderId: String(values[r][5] || '').trim(),
+      offersFolderId: String(values[r][6] || '').trim(),
+      onboardingDocsFolderId: String(values[r][7] || '').trim(),
+      backupsFolderId: String(values[r][8] || '').trim(),
+      recruiterName: unescapeCell_(values[r][9]),
+      recruiterRole: unescapeCell_(values[r][10]),
+      companyWebsite: unescapeCell_(values[r][11]),
+      interviewDateTime: unescapeCell_(values[r][12]),
+      legacyCompanyId: String(values[r][13] || '').trim(),
+      updatedAt: normalizeTimestamp_(values[r][14]),
+      updatedBy: unescapeCell_(values[r][15]),
+    };
+  }
+  return map;
+}
+
+function upsertClientWorkspaceRow_(masterSs, record) {
+  var sheet = ensureTrackerSheet_(
+    masterSs,
+    TRACKER_SHEET_NAMES.CLIENT_WORKSPACES,
+    TRACKER_HEADERS.CLIENT_WORKSPACES
+  );
+  var existingMap = readClientWorkspacesMap_(masterSs);
+  var existing = existingMap[record.companyId] || null;
+  var row = [
+    record.companyId,
+    sanitizeCell_(record.companyName || ''),
+    record.status || 'Active',
+    String(record.folderId || '').trim(),
+    String(record.spreadsheetId || '').trim(),
+    String(record.resumesFolderId || '').trim(),
+    String(record.offersFolderId || '').trim(),
+    String(record.onboardingDocsFolderId || '').trim(),
+    String(record.backupsFolderId || '').trim(),
+    sanitizeCell_(record.recruiterName || ''),
+    sanitizeCell_(record.recruiterRole || ''),
+    sanitizeCell_(record.companyWebsite || ''),
+    sanitizeCell_(record.interviewDateTime || ''),
+    String(record.legacyCompanyId || '').trim(),
+    record.updatedAt || new Date().toISOString(),
+    sanitizeCell_(record.updatedBy || ''),
+  ];
+  if (existing && existing.rowNum > 1) {
+    sheet.getRange(existing.rowNum, 1, 1, row.length).setValues([row]);
+  } else {
+    sheet.appendRow(row);
+  }
+  return record;
+}
+
+function getWorkspaceRootFolderOrNull_() {
+  if (typeof DriveApp === 'undefined' || !DriveApp) return null;
+  var props = PropertiesService.getScriptProperties();
+  var propId =
+    props.getProperty('WORKSPACE_FOLDER_ID') ||
+    props.getProperty('PARENT_FOLDER_ID');
+  if (propId && String(propId).trim()) {
+    try {
+      return DriveApp.getFolderById(String(propId).trim());
+    } catch (ignore) {}
+  }
+  if (typeof DriveApp.getFoldersByName === 'function') {
+    var names = ['Credence TA360', 'HireSheet'];
+    for (var i = 0; i < names.length; i++) {
+      try {
+        var iter = DriveApp.getFoldersByName(names[i]);
+        if (iter && iter.hasNext()) {
+          return iter.next();
+        }
+      } catch (ignoreSearch) {}
+    }
+  }
+  return null;
+}
+
+function mergeCompanyWithWorkspace_(company, workspace, masterSs) {
+  var out = {
+    companyId: company.companyId,
+    companyName: company.companyName,
+    status: company.status,
+    primaryAdminEmail: company.primaryAdminEmail || '',
+    domain: company.domain || '',
+    notes: company.notes || '',
+    createdAt: company.createdAt || '',
+    updatedAt: company.updatedAt || '',
+    createdBy: company.createdBy || '',
+  };
+
+  if (workspace) {
+    if (workspace.folderId) out.folderId = workspace.folderId;
+    if (workspace.spreadsheetId) out.spreadsheetId = workspace.spreadsheetId;
+    if (workspace.resumesFolderId) out.resumesFolderId = workspace.resumesFolderId;
+    if (workspace.offersFolderId) out.offersFolderId = workspace.offersFolderId;
+    if (workspace.onboardingDocsFolderId) out.onboardingDocsFolderId = workspace.onboardingDocsFolderId;
+    if (workspace.backupsFolderId) out.backupsFolderId = workspace.backupsFolderId;
+    if (workspace.recruiterName) out.recruiterName = workspace.recruiterName;
+    if (workspace.recruiterRole) out.recruiterRole = workspace.recruiterRole;
+    if (workspace.companyWebsite) out.companyWebsite = workspace.companyWebsite;
+    if (workspace.interviewDateTime) out.interviewDateTime = workspace.interviewDateTime;
+    if (workspace.legacyCompanyId) out.legacyCompanyId = workspace.legacyCompanyId;
+  } else if (isCredenceBrightLabsCompany_(company.companyId, company.companyName, null)) {
+    var props = PropertiesService.getScriptProperties();
+    var masterId = '';
+    try {
+      masterId =
+        String(props.getProperty('TRACKER_SHEET_ID') || '').trim() ||
+        (masterSs && typeof masterSs.getId === 'function' ? masterSs.getId() : '');
+    } catch (ignoreMasterId) {}
+    var propRootId = String(
+      props.getProperty('WORKSPACE_FOLDER_ID') || props.getProperty('PARENT_FOLDER_ID') || ''
+    ).trim();
+    var propResId = String(
+      props.getProperty('RESUME_FOLDER_ID') ||
+        props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
+        ''
+    ).trim();
+    var propOfferId = String(
+      props.getProperty('OFFER_LETTERS_DRIVE_FOLDER_ID') ||
+        props.getProperty('OFFERS_DRIVE_FOLDER_ID') ||
+        ''
+    ).trim();
+    var propOnbId = String(
+      props.getProperty('ONBOARDING_DOCS_DRIVE_FOLDER_ID') ||
+        props.getProperty('ONBOARDING_DOCUMENTS_DRIVE_FOLDER_ID') ||
+        ''
+    ).trim();
+    var propBakId = String(
+      props.getProperty('BACKUP_DRIVE_FOLDER_ID') || props.getProperty('BACKUPS_FOLDER_ID') || ''
+    ).trim();
+    if (propRootId) out.folderId = propRootId;
+    if (masterId) out.spreadsheetId = masterId;
+    if (propResId) out.resumesFolderId = propResId;
+    if (propOfferId) out.offersFolderId = propOfferId;
+    if (propOnbId) out.onboardingDocsFolderId = propOnbId;
+    if (propBakId) out.backupsFolderId = propBakId;
+    out.legacyCompanyId = LEGACY_DEFAULT_COMPANY_UUID;
+  }
+
+  return out;
+}
+
+function enrichCompaniesWithWorkspaces_(masterSs, companies) {
+  var wsMap = readClientWorkspacesMap_(masterSs);
+  return (companies || []).map(function (c) {
+    return mergeCompanyWithWorkspace_(c, wsMap[c.companyId] || null, masterSs);
+  });
+}
+
+function getOrCreateChildFolderIdempotent_(parentFolder, childName, savedId) {
+  if (savedId && String(savedId).trim()) {
+    try {
+      var byId = DriveApp.getFolderById(String(savedId).trim());
+      if (byId && (typeof byId.isTrashed !== 'function' || !byId.isTrashed())) {
+        return byId;
+      }
+    } catch (ignore) {}
+  }
+  if (parentFolder && typeof parentFolder.getFoldersByName === 'function') {
+    var iter = parentFolder.getFoldersByName(childName);
+    while (iter && iter.hasNext()) {
+      var match = iter.next();
+      if (typeof match.isTrashed !== 'function' || !match.isTrashed()) {
+        return match;
+      }
+    }
+    return parentFolder.createFolder(childName);
+  }
+  return DriveApp.createFolder(childName);
+}
+
+function setupTenantClientSpreadsheet_(tenantSs) {
+  if (!tenantSs) return;
+  var candidatesHeaders = [
+    'Date',
+    'Time',
+    'Candidate Name',
+    'Contact Number',
+    'Email ID',
+    'Total Experience',
+    'Applied Role',
+    'Current Company',
+    'Current CTC',
+    'Expected CTC',
+    'Notice Period',
+    'Source',
+    'Resume Filename',
+    'Resume URL',
+  ];
+  ensureTrackerSheet_(tenantSs, 'Candidates', candidatesHeaders);
+  ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+  ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.SUBMISSIONS, TRACKER_HEADERS.SUBMISSIONS);
+  if (typeof setupProfileSubmissionSheets_ === 'function') {
+    setupProfileSubmissionSheets_(tenantSs);
+  }
+  if (typeof setupOffersOnboardingSheets_ === 'function') {
+    setupOffersOnboardingSheets_(tenantSs);
+  }
+  if (typeof setupInterviewAutomationSheets_ === 'function') {
+    setupInterviewAutomationSheets_(tenantSs);
+  }
+  try {
+    var defaultSheet = tenantSs.getSheetByName('Sheet1');
+    if (defaultSheet && tenantSs.getSheets().length > 1 && defaultSheet.getLastRow() === 0) {
+      tenantSs.deleteSheet(defaultSheet);
+    }
+  } catch (ignore) {}
+}
+
+function getOrCreateClientSpreadsheet_(companyFolder, companyName, savedSpreadsheetId) {
+  if (savedSpreadsheetId && String(savedSpreadsheetId).trim()) {
+    try {
+      var existingSs = SpreadsheetApp.openById(String(savedSpreadsheetId).trim());
+      if (existingSs) {
+        setupTenantClientSpreadsheet_(existingSs);
+        return existingSs;
+      }
+    } catch (ignore) {}
+  }
+
+  var ssName = String(companyName || 'Client').trim() + ' - TA360 Tracker';
+  if (companyFolder && typeof companyFolder.getFilesByName === 'function') {
+    try {
+      var iter = companyFolder.getFilesByName(ssName);
+      while (iter && iter.hasNext()) {
+        var existingFile = iter.next();
+        if (typeof existingFile.isTrashed !== 'function' || !existingFile.isTrashed()) {
+          var opened = SpreadsheetApp.openById(existingFile.getId());
+          setupTenantClientSpreadsheet_(opened);
+          return opened;
+        }
+      }
+    } catch (ignoreSearch) {}
+  }
+
+  var createdSs = SpreadsheetApp.create(ssName);
+  setupTenantClientSpreadsheet_(createdSs);
+
+  if (companyFolder && typeof DriveApp !== 'undefined' && DriveApp && typeof DriveApp.getFileById === 'function') {
+    try {
+      var ssFile = DriveApp.getFileById(createdSs.getId());
+      if (ssFile && typeof ssFile.moveTo === 'function') {
+        ssFile.moveTo(companyFolder);
+      } else if (companyFolder && typeof companyFolder.addFile === 'function') {
+        companyFolder.addFile(ssFile);
+      }
+    } catch (ignoreMove) {}
+  }
+
+  return createdSs;
+}
+
+function syncCompaniesJsonRegistry_(masterSs, optRootFolder) {
+  try {
+    var rootFolder = optRootFolder || getWorkspaceRootFolderOrNull_();
+    if (!rootFolder || typeof rootFolder.getFilesByName !== 'function') return;
+
+    var compSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.COMPANIES, TRACKER_HEADERS.COMPANIES);
+    var companies = enrichCompaniesWithWorkspaces_(masterSs, readCompaniesRows_(compSheet));
+
+    var file = null;
+    var existingEntries = [];
+    var files = rootFolder.getFilesByName(COMPANIES_REGISTRY_JSON_NAME);
+    if (files && files.hasNext()) {
+      file = files.next();
+      try {
+        var raw = file.getBlob().getDataAsString();
+        var parsed = raw ? JSON.parse(raw) : {};
+        existingEntries = Array.isArray(parsed.companies) ? parsed.companies : [];
+      } catch (ignoreParse) {
+        existingEntries = [];
+      }
+    }
+
+    var byId = {};
+    for (var i = 0; i < existingEntries.length; i++) {
+      if (existingEntries[i] && existingEntries[i].id) {
+        byId[String(existingEntries[i].id)] = existingEntries[i];
+      }
+    }
+
+    var merged = [];
+    var seenIds = {};
+    for (var j = 0; j < companies.length; j++) {
+      var comp = companies[j];
+      var existingEntry =
+        byId[comp.companyId] ||
+        (comp.legacyCompanyId ? byId[comp.legacyCompanyId] : null) ||
+        null;
+
+      if (isCredenceBrightLabsCompany_(comp.companyId, comp.companyName, comp)) {
+        if (existingEntry) {
+          existingEntry.status = comp.status || 'Active';
+          merged.push(existingEntry);
+          seenIds[String(existingEntry.id)] = true;
+          seenIds[comp.companyId] = true;
+          continue;
+        }
+      }
+
+      var entry = existingEntry ? Object.assign({}, existingEntry) : {};
+      entry.id = existingEntry && existingEntry.id ? existingEntry.id : comp.companyId;
+      entry.companyId = comp.companyId;
+      entry.name = comp.companyName;
+      entry.status = comp.status || 'Active';
+      if (comp.folderId) entry.folderId = comp.folderId;
+      if (comp.spreadsheetId) entry.spreadsheetId = comp.spreadsheetId;
+      if (comp.resumesFolderId) entry.resumesFolderId = comp.resumesFolderId;
+      if (comp.offersFolderId) entry.offersFolderId = comp.offersFolderId;
+      if (comp.onboardingDocsFolderId) entry.onboardingDocsFolderId = comp.onboardingDocsFolderId;
+      if (comp.backupsFolderId) entry.backupsFolderId = comp.backupsFolderId;
+      if (comp.recruiterName !== undefined) entry.recruiterName = comp.recruiterName || '';
+      if (comp.recruiterRole !== undefined) entry.recruiterRole = comp.recruiterRole || '';
+      if (comp.companyWebsite !== undefined) entry.companyWebsite = comp.companyWebsite || '';
+      if (comp.interviewDateTime !== undefined) entry.interviewDateTime = comp.interviewDateTime || '';
+      if (comp.primaryAdminEmail !== undefined) entry.primaryAdminEmail = comp.primaryAdminEmail || '';
+      if (comp.domain !== undefined) entry.domain = comp.domain || '';
+      merged.push(entry);
+      seenIds[String(entry.id)] = true;
+      seenIds[comp.companyId] = true;
+    }
+
+    for (var k = 0; k < existingEntries.length; k++) {
+      var left = existingEntries[k];
+      if (left && left.id && !seenIds[String(left.id)]) {
+        merged.push(left);
+      }
+    }
+
+    var json = JSON.stringify({ companies: merged }, null, 2);
+    if (file && typeof file.setContent === 'function') {
+      file.setContent(json);
+    } else if (typeof rootFolder.createFile === 'function') {
+      rootFolder.createFile(COMPANIES_REGISTRY_JSON_NAME, json, 'text/plain');
+    }
+  } catch (ignoreSync) {}
+}
+
+function provisionClientCompanyInfrastructure_(masterSs, savedCompany, inputDetails, actor, forceProvision) {
+  var wsMap = readClientWorkspacesMap_(masterSs);
+  var existingWs = wsMap[savedCompany.companyId] || null;
+  var now = new Date().toISOString();
+  var details = inputDetails || {};
+
+  var baseRecord = {
+    companyId: savedCompany.companyId,
+    companyName: savedCompany.companyName,
+    status: savedCompany.status || 'Active',
+    folderId: (existingWs && existingWs.folderId) || '',
+    spreadsheetId: (existingWs && existingWs.spreadsheetId) || '',
+    resumesFolderId: (existingWs && existingWs.resumesFolderId) || '',
+    offersFolderId: (existingWs && existingWs.offersFolderId) || '',
+    onboardingDocsFolderId: (existingWs && existingWs.onboardingDocsFolderId) || '',
+    backupsFolderId: (existingWs && existingWs.backupsFolderId) || '',
+    recruiterName:
+      details.recruiterName !== undefined
+        ? String(details.recruiterName || '').trim()
+        : (existingWs && existingWs.recruiterName) || '',
+    recruiterRole:
+      details.recruiterRole !== undefined
+        ? String(details.recruiterRole || '').trim()
+        : (existingWs && existingWs.recruiterRole) || '',
+    companyWebsite:
+      details.companyWebsite !== undefined
+        ? String(details.companyWebsite || '').trim()
+        : (existingWs && existingWs.companyWebsite) || '',
+    interviewDateTime:
+      details.interviewDateTime !== undefined
+        ? String(details.interviewDateTime || '').trim()
+        : (existingWs && existingWs.interviewDateTime) || '',
+    legacyCompanyId:
+      details.legacyCompanyId !== undefined
+        ? String(details.legacyCompanyId || '').trim()
+        : (existingWs && existingWs.legacyCompanyId) || '',
+    updatedAt: now,
+    updatedBy: actor || '',
+  };
+
+  if (isCredenceBrightLabsCompany_(savedCompany.companyId, savedCompany.companyName, existingWs)) {
+    var props = PropertiesService.getScriptProperties();
+    var masterId =
+      String(props.getProperty('TRACKER_SHEET_ID') || '').trim() ||
+      (masterSs && typeof masterSs.getId === 'function' ? masterSs.getId() : '');
+    baseRecord.folderId =
+      baseRecord.folderId ||
+      String(props.getProperty('WORKSPACE_FOLDER_ID') || props.getProperty('PARENT_FOLDER_ID') || '').trim();
+    baseRecord.spreadsheetId = baseRecord.spreadsheetId || masterId;
+    baseRecord.resumesFolderId =
+      baseRecord.resumesFolderId ||
+      String(props.getProperty('RESUME_FOLDER_ID') || props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') || '').trim();
+    baseRecord.offersFolderId =
+      baseRecord.offersFolderId ||
+      String(props.getProperty('OFFER_LETTERS_DRIVE_FOLDER_ID') || props.getProperty('OFFERS_DRIVE_FOLDER_ID') || '').trim();
+    baseRecord.onboardingDocsFolderId =
+      baseRecord.onboardingDocsFolderId ||
+      String(props.getProperty('ONBOARDING_DOCS_DRIVE_FOLDER_ID') || props.getProperty('ONBOARDING_DOCUMENTS_DRIVE_FOLDER_ID') || '').trim();
+    baseRecord.backupsFolderId =
+      baseRecord.backupsFolderId ||
+      String(props.getProperty('BACKUP_DRIVE_FOLDER_ID') || props.getProperty('BACKUPS_FOLDER_ID') || '').trim();
+    baseRecord.legacyCompanyId = baseRecord.legacyCompanyId || LEGACY_DEFAULT_COMPANY_UUID;
+
+    upsertClientWorkspaceRow_(masterSs, baseRecord);
+    syncCompaniesJsonRegistry_(masterSs, getWorkspaceRootFolderOrNull_());
+    return baseRecord;
+  }
+
+  var hasDriveCreate =
+    typeof DriveApp !== 'undefined' &&
+    DriveApp &&
+    typeof DriveApp.createFolder === 'function';
+  var hasSpreadsheetCreate =
+    typeof SpreadsheetApp !== 'undefined' &&
+    SpreadsheetApp &&
+    typeof SpreadsheetApp.create === 'function';
+
+  if (!hasDriveCreate || !hasSpreadsheetCreate) {
+    if (forceProvision === true) {
+      throw trackerError_(
+        'PROVISIONING_UNAVAILABLE',
+        'Google Drive and Spreadsheet provisioning services are not available in this runtime.'
+      );
+    }
+    var hasMetadataUpdates =
+      Boolean(existingWs) ||
+      details.recruiterName !== undefined ||
+      details.recruiterRole !== undefined ||
+      details.companyWebsite !== undefined ||
+      details.interviewDateTime !== undefined ||
+      details.legacyCompanyId !== undefined;
+    if (hasMetadataUpdates) {
+      upsertClientWorkspaceRow_(masterSs, baseRecord);
+    }
+    return baseRecord;
+  }
+
+  var rootFolder = getWorkspaceRootFolderOrNull_();
+  var companyFolder = getOrCreateChildFolderIdempotent_(
+    rootFolder,
+    savedCompany.companyName,
+    baseRecord.folderId
+  );
+  var resumesFolder = getOrCreateChildFolderIdempotent_(
+    companyFolder,
+    'Resumes',
+    baseRecord.resumesFolderId
+  );
+  var offersFolder = getOrCreateChildFolderIdempotent_(
+    companyFolder,
+    'Offers',
+    baseRecord.offersFolderId
+  );
+  var onboardingFolder = getOrCreateChildFolderIdempotent_(
+    companyFolder,
+    'Onboarding_Documents',
+    baseRecord.onboardingDocsFolderId
+  );
+  var backupsFolder = getOrCreateChildFolderIdempotent_(
+    companyFolder,
+    'Backups',
+    baseRecord.backupsFolderId
+  );
+
+  var clientSs = getOrCreateClientSpreadsheet_(
+    companyFolder,
+    savedCompany.companyName,
+    baseRecord.spreadsheetId
+  );
+
+  baseRecord.folderId = companyFolder.getId();
+  baseRecord.spreadsheetId = clientSs.getId();
+  baseRecord.resumesFolderId = resumesFolder.getId();
+  baseRecord.offersFolderId = offersFolder.getId();
+  baseRecord.onboardingDocsFolderId = onboardingFolder.getId();
+  baseRecord.backupsFolderId = backupsFolder.getId();
+
+  upsertClientWorkspaceRow_(masterSs, baseRecord);
+  syncCompaniesJsonRegistry_(masterSs, rootFolder);
+  return baseRecord;
+}
+
+function getCompanyWorkspaceRecord_(companyId, optMasterSs) {
+  var cid = String(companyId || '').trim();
+  if (!cid || cid === PLATFORM_COMPANY_ID) return null;
+  var masterSs = optMasterSs || getTrackerSpreadsheet_();
+  var wsMap = readClientWorkspacesMap_(masterSs);
+  return wsMap[cid] || null;
+}
+
+function getTenantSpreadsheetForCompany_(companyId, optMasterSs) {
+  var masterSs = optMasterSs || getTrackerSpreadsheet_();
+  var cid = String(companyId || '').trim();
+  if (!cid || cid === PLATFORM_COMPANY_ID) {
+    return masterSs;
+  }
+  var ws = getCompanyWorkspaceRecord_(cid, masterSs);
+  if (!ws || !ws.spreadsheetId) {
+    return masterSs;
+  }
+  if (isCredenceBrightLabsCompany_(cid, ws.companyName, ws)) {
+    return masterSs;
+  }
+  try {
+    var masterId = typeof masterSs.getId === 'function' ? masterSs.getId() : '';
+    if (masterId && ws.spreadsheetId === masterId) {
+      return masterSs;
+    }
+    var tenantSs = SpreadsheetApp.openById(ws.spreadsheetId);
+    if (tenantSs) {
+      return tenantSs;
+    }
+  } catch (ignoreOpen) {}
+  return masterSs;
+}
+
+function getTenantSpreadsheetsForScope_(auth, requestedCompanyId, optMasterSs) {
+  var masterSs = optMasterSs || getTrackerSpreadsheet_();
+  var scopeCompanyId =
+    auth && typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(auth, requestedCompanyId)
+      : String(requestedCompanyId || '').trim();
+
+  if (scopeCompanyId && scopeCompanyId !== 'ALL' && scopeCompanyId !== PLATFORM_COMPANY_ID) {
+    var scopedSs = getTenantSpreadsheetForCompany_(scopeCompanyId, masterSs);
+    return {
+      masterSs: masterSs,
+      spreadsheets: [scopedSs],
+      scopeCompanyId: scopeCompanyId,
+    };
+  }
+
+  var spreadsheets = [masterSs];
+  var seenIds = {};
+  try {
+    var masterId = typeof masterSs.getId === 'function' ? masterSs.getId() : '';
+    if (masterId) seenIds[masterId] = true;
+  } catch (ignoreMaster) {}
+
+  var wsMap = readClientWorkspacesMap_(masterSs);
+  for (var cid in wsMap) {
+    if (!Object.prototype.hasOwnProperty.call(wsMap, cid)) continue;
+    var ws = wsMap[cid];
+    if (!ws || !ws.spreadsheetId || seenIds[ws.spreadsheetId]) continue;
+    try {
+      var tenantSs = SpreadsheetApp.openById(ws.spreadsheetId);
+      if (tenantSs) {
+        spreadsheets.push(tenantSs);
+        seenIds[ws.spreadsheetId] = true;
+      }
+    } catch (ignoreTenant) {}
+  }
+
+  return {
+    masterSs: masterSs,
+    spreadsheets: spreadsheets,
+    scopeCompanyId: scopeCompanyId,
+  };
+}
+
+function getCompanyDriveFolder_(companyId, folderKind) {
+  var cid = String(companyId || '').trim();
+  var kind = String(folderKind || 'resumes').trim().toLowerCase();
+  var masterSs = null;
+  try {
+    masterSs = getTrackerSpreadsheet_();
+  } catch (ignoreMasterSs) {
+    return null;
+  }
+  var ws = cid ? getCompanyWorkspaceRecord_(cid, masterSs) : null;
+  var isDefault = !cid || isCredenceBrightLabsCompany_(cid, ws ? ws.companyName : '', ws);
+
+  if (!isDefault && ws) {
+    var mappedFolderId = '';
+    if (kind === 'root') mappedFolderId = ws.folderId;
+    else if (kind === 'resumes') mappedFolderId = ws.resumesFolderId;
+    else if (kind === 'offers') mappedFolderId = ws.offersFolderId;
+    else if (kind === 'onboarding') mappedFolderId = ws.onboardingDocsFolderId;
+    else if (kind === 'backups') mappedFolderId = ws.backupsFolderId;
+
+    if (mappedFolderId) {
+      try {
+        return DriveApp.getFolderById(mappedFolderId);
+      } catch (ignoreMapped) {}
+    }
+
+    if (ws.folderId) {
+      try {
+        var compFolder = DriveApp.getFolderById(ws.folderId);
+        if (kind === 'root') return compFolder;
+        var childName =
+          kind === 'offers'
+            ? 'Offers'
+            : kind === 'onboarding'
+              ? 'Onboarding_Documents'
+              : kind === 'backups'
+                ? 'Backups'
+                : 'Resumes';
+        var childFolder = getOrCreateChildFolderIdempotent_(compFolder, childName, '');
+        if (kind === 'resumes') ws.resumesFolderId = childFolder.getId();
+        else if (kind === 'offers') ws.offersFolderId = childFolder.getId();
+        else if (kind === 'onboarding') ws.onboardingDocsFolderId = childFolder.getId();
+        else if (kind === 'backups') ws.backupsFolderId = childFolder.getId();
+        ws.updatedAt = new Date().toISOString();
+        upsertClientWorkspaceRow_(masterSs, ws);
+        return childFolder;
+      } catch (ignoreCompFolder) {}
+    }
+  }
+
+  return null;
+}
+
 function handleTrackerCompanyList_(auth) {
   var ss = getTrackerSpreadsheet_();
   var compSheet = ensureTrackerSheet_(
@@ -3230,7 +3971,7 @@ function handleTrackerCompanyList_(auth) {
     TRACKER_HEADERS.COMPANIES
   );
   ensureDefaultCompanySeed_(ss);
-  var companies = readCompaniesRows_(compSheet);
+  var companies = enrichCompaniesWithWorkspaces_(ss, readCompaniesRows_(compSheet));
 
   if (auth && auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
     companies = companies.filter(function (c) {
@@ -3244,8 +3985,11 @@ function handleTrackerCompanyList_(auth) {
 }
 
 function handleTrackerCompanyUpsert_(input, auth) {
-  if (!auth || auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
-    throw trackerError_('FORBIDDEN', 'Only Super Admin can manage client companies.');
+  if (!isAuthorizedClientsSuperAdmin_(auth)) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'Only Credence Super Admin (jacoban335@gmail.com) can manage client companies.'
+    );
   }
   if (!input || !input.companyName || !String(input.companyName).trim()) {
     throw trackerError_('VALIDATION_ERROR', 'companyName is required.');
@@ -3322,6 +4066,13 @@ function handleTrackerCompanyUpsert_(input, auth) {
     }
 
     var finalCompanyId = requestedId || generateTrackerId_('COMP');
+    if (isCredenceBrightLabsCompany_(finalCompanyId, cleanName, null) && status !== 'Active') {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'Credence Bright Labs (COMP-DEFAULT) cannot be set to Inactive.'
+      );
+    }
+
     var now = new Date().toISOString();
     var finalPrimaryEmail =
       input.primaryAdminEmail !== undefined ? primaryAdminEmail : existingAdminEmail;
@@ -3346,7 +4097,27 @@ function handleTrackerCompanyUpsert_(input, auth) {
       sheet.appendRow(rowData);
     }
 
-    var companies = readCompaniesRows_(sheet);
+    var savedCompanyRaw = {
+      companyId: finalCompanyId,
+      companyName: cleanName,
+      status: status,
+      primaryAdminEmail: finalPrimaryEmail,
+      domain: finalDomain,
+      notes: finalNotes,
+      createdAt: existingCreatedAt,
+      updatedAt: now,
+      createdBy: existingCreatedBy,
+    };
+
+    provisionClientCompanyInfrastructure_(
+      ss,
+      savedCompanyRaw,
+      input,
+      auth.email || auth.userId,
+      input.provisionResources === true
+    );
+
+    var companies = enrichCompaniesWithWorkspaces_(ss, readCompaniesRows_(sheet));
     var savedCompany = null;
     for (var i = 0; i < companies.length; i++) {
       if (companies[i].companyId === finalCompanyId) {
@@ -3357,6 +4128,62 @@ function handleTrackerCompanyUpsert_(input, auth) {
 
     return {
       company: savedCompany,
+      companies: companies,
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleTrackerCompanyProvision_(input, auth) {
+  if (!isAuthorizedClientsSuperAdmin_(auth)) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'Only Credence Super Admin (jacoban335@gmail.com) can provision client workspaces.'
+    );
+  }
+  var companyId = String((input && input.companyId) || '').trim();
+  if (!companyId) {
+    throw trackerError_('VALIDATION_ERROR', 'companyId is required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    var sheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.COMPANIES, TRACKER_HEADERS.COMPANIES);
+    ensureDefaultCompanySeed_(ss);
+    var rows = readCompaniesRows_(sheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].companyId === companyId) {
+        target = rows[i];
+        break;
+      }
+    }
+    if (!target) {
+      throw trackerError_('NOT_FOUND', 'Client company not found: ' + companyId);
+    }
+
+    provisionClientCompanyInfrastructure_(
+      ss,
+      target,
+      input || {},
+      auth.email || auth.userId,
+      true
+    );
+
+    var companies = enrichCompaniesWithWorkspaces_(ss, readCompaniesRows_(sheet));
+    var updatedCompany = null;
+    for (var j = 0; j < companies.length; j++) {
+      if (companies[j].companyId === companyId) {
+        updatedCompany = companies[j];
+        break;
+      }
+    }
+
+    return {
+      company: updatedCompany,
       companies: companies,
     };
   } finally {
@@ -3451,7 +4278,7 @@ function handleTrackerSettingsUpsert_(input, auth) {
 /*                               Sheet Readers                                */
 /* -------------------------------------------------------------------------- */
 
-function readAllTrackerState_() {
+function readAllTrackerState_(optAuth, optRequestedCompanyId) {
   var ss = getTrackerSpreadsheet_();
   var compSheet = ensureTrackerSheet_(
     ss,
@@ -3463,30 +4290,51 @@ function readAllTrackerState_() {
   var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
   ensureDefaultAdminSeed_(ss);
 
-  var reqSheet = ensureTrackerSheet_(
-    ss,
-    TRACKER_SHEET_NAMES.REQUIREMENTS,
-    TRACKER_HEADERS.REQUIREMENTS
-  );
-  var tgtSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.TARGETS, TRACKER_HEADERS.TARGETS);
-  var mtSheet = ensureTrackerSheet_(
-    ss,
-    TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
-    TRACKER_HEADERS.MONTHLY_TARGETS
-  );
-  var subSheet = ensureTrackerSheet_(
-    ss,
-    TRACKER_SHEET_NAMES.SUBMISSIONS,
-    TRACKER_HEADERS.SUBMISSIONS
-  );
+  var scopeInfo = getTenantSpreadsheetsForScope_(optAuth, optRequestedCompanyId, ss);
+  var reqs = [];
+  var tgts = [];
+  var mts = [];
+  var subs = [];
+
+  for (var i = 0; i < scopeInfo.spreadsheets.length; i++) {
+    var tenantSs = scopeInfo.spreadsheets[i];
+    var isMaster = tenantSs === ss;
+    var reqSheet = isMaster
+      ? ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS)
+      : tenantSs.getSheetByName(TRACKER_SHEET_NAMES.REQUIREMENTS);
+    if (reqSheet) {
+      reqs = reqs.concat(readRequirementsRows_(reqSheet));
+    }
+
+    var tgtSheet = isMaster
+      ? ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.TARGETS, TRACKER_HEADERS.TARGETS)
+      : tenantSs.getSheetByName(TRACKER_SHEET_NAMES.TARGETS);
+    if (tgtSheet) {
+      tgts = tgts.concat(readTargetsRows_(tgtSheet));
+    }
+
+    var mtSheet = isMaster
+      ? ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.MONTHLY_TARGETS, TRACKER_HEADERS.MONTHLY_TARGETS)
+      : tenantSs.getSheetByName(TRACKER_SHEET_NAMES.MONTHLY_TARGETS);
+    if (mtSheet) {
+      mts = mts.concat(readMonthlyTargetsRows_(mtSheet));
+    }
+
+    var subSheet = isMaster
+      ? ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.SUBMISSIONS, TRACKER_HEADERS.SUBMISSIONS)
+      : tenantSs.getSheetByName(TRACKER_SHEET_NAMES.SUBMISSIONS);
+    if (subSheet) {
+      subs = subs.concat(readSubmissionsRows_(subSheet));
+    }
+  }
 
   return {
-    companies: readCompaniesRows_(compSheet),
+    companies: enrichCompaniesWithWorkspaces_(ss, readCompaniesRows_(compSheet)),
     users: readUsersRows_(usersSheet),
-    requirements: readRequirementsRows_(reqSheet),
-    targets: readTargetsRows_(tgtSheet),
-    monthlyTargets: readMonthlyTargetsRows_(mtSheet),
-    submissions: readSubmissionsRows_(subSheet),
+    requirements: reqs,
+    targets: tgts,
+    monthlyTargets: mts,
+    submissions: subs,
   };
 }
 

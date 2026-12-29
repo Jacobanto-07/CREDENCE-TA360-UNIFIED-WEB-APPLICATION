@@ -14,6 +14,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { isClientsSuperAdminUser } from '../components/auth/ProtectedRoute';
 import { SUPER_ADMIN_NAV_ITEMS } from '../config/portalModules';
 import { useAuth } from '../context/AuthContext';
 import { useTracker } from '../context/TrackerContext';
@@ -25,6 +26,7 @@ const SUPER_ADMIN_ICONS: Record<string, typeof LayoutDashboard> = {
   profiles: UserCheck,
   interviews: Calendar,
   'offers-onboarding': FileSignature,
+  clients: Building2,
   recruiters: Users,
   reports: BarChart3,
   settings: Settings,
@@ -37,12 +39,17 @@ export function SuperAdminLayout() {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const canManageClients = isClientsSuperAdminUser(user);
+  const navItems = SUPER_ADMIN_NAV_ITEMS.filter(
+    (item) => item.id !== 'clients' || canManageClients
+  );
+
   const currentNav =
-    SUPER_ADMIN_NAV_ITEMS.find((item) => item.path === location.pathname) ??
-    SUPER_ADMIN_NAV_ITEMS.filter(
+    navItems.find((item) => item.path === location.pathname) ??
+    navItems.filter(
       (item) => item.path !== '/super-admin' && location.pathname.startsWith(`${item.path}/`)
     ).sort((a, b) => b.path.length - a.path.length)[0] ??
-    SUPER_ADMIN_NAV_ITEMS[0];
+    navItems[0];
 
   function handleSignOut() {
     signOut();
@@ -54,7 +61,7 @@ export function SuperAdminLayout() {
       aria-label="Super Admin Navigation"
       className="flex-1 overflow-y-auto px-3 py-4 space-y-1"
     >
-      {SUPER_ADMIN_NAV_ITEMS.map((item) => {
+      {navItems.map((item) => {
         const Icon = SUPER_ADMIN_ICONS[item.id] ?? LayoutDashboard;
         return (
           <NavLink

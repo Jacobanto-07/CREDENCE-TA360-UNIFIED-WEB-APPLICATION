@@ -11,6 +11,7 @@ export const SUPER_ADMIN_NAV_ITEMS: PortalNavItem[] = [
   { id: 'profiles', label: 'Profile Submissions', path: '/super-admin/profiles' },
   { id: 'interviews', label: 'Interviews & Follow-ups', path: '/super-admin/interviews' },
   { id: 'offers-onboarding', label: 'Offers & Onboarding', path: '/super-admin/offers-onboarding' },
+  { id: 'clients', label: 'Clients', path: '/super-admin/clients' },
   { id: 'recruiters', label: 'Users & Recruiters', path: '/super-admin/recruiters' },
   { id: 'reports', label: 'Reports', path: '/super-admin/reports' },
   { id: 'settings', label: 'Platform Settings', path: '/super-admin/settings' },
@@ -34,6 +35,7 @@ export const ADMIN_NAV_ITEMS: PortalNavItem[] = [
   { id: 'recruiters', label: 'Recruiters', path: '/admin/recruiters' },
   { id: 'reports', label: 'Performance Reports', path: '/admin/reports' },
   { id: 'offers-onboarding', label: 'Offers & Onboarding', path: '/admin/offers-onboarding' },
+  { id: 'clients', label: 'Clients', path: '/admin/clients' },
 ];
 
 export const RECRUITER_NAV_ITEMS: PortalNavItem[] = [

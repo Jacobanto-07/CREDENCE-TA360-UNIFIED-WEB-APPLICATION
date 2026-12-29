@@ -78,6 +78,11 @@ function doPost(e) {
         // Non-tracker requests continue through the existing candidate registration flow.
         var trackerResponse = dispatchTrackerAction_(payload);
         if (trackerResponse) return trackerResponse;
+
+        // Dedicated public candidate registration resume parsing endpoint (unauthenticated).
+        if (payload && payload.action === 'publicRegistrationParseResume') {
+          return handlePublicRegistrationParseResume_(payload);
+        }
       }
     }
     if ((!payload || !payload.companyId) && e && e.parameter) {
@@ -166,12 +171,16 @@ function submitCandidateRegistration(payload) {
     const context = loadWorkspaceContext_();
     let company = null;
     for (let i = 0; i < context.companies.length; i++) {
-      if (String(context.companies[i].id) === companyId) {
-        company = context.companies[i];
+      const c = context.companies[i];
+      if (String(c.id) === companyId || (c.companyId && String(c.companyId) === companyId) || (c.legacyCompanyId && String(c.legacyCompanyId) === companyId)) {
+        company = c;
         break;
       }
     }
-    if (!company || !company.spreadsheetId) {
+    if (!company || (company.status && String(company.status).trim().toLowerCase() === 'inactive')) {
+      throw new Error('This registration link is unavailable or inactive.');
+    }
+    if (!company.spreadsheetId) {
       throw new Error('Company spreadsheet could not be located.');
     }
 
@@ -309,6 +318,7 @@ function loadWorkspaceContextFromFolder_(folder) {
 function loadWorkspaceContext_() {
   const props = PropertiesService.getScriptProperties();
   let fallbackRootFolder = null;
+  let registryCompanies = [];
 
   const folderId =
     props.getProperty('WORKSPACE_FOLDER_ID') ||
@@ -320,7 +330,7 @@ function loadWorkspaceContext_() {
       fallbackRootFolder = folder;
       const ctx = loadWorkspaceContextFromFolder_(folder);
       if (ctx && Array.isArray(ctx.companies) && ctx.companies.length > 0) {
-        return ctx;
+        registryCompanies = ctx.companies;
       }
     } catch (err) {
       // Folder inaccessible by ID, continue to folder-name discovery and tracker sheet
@@ -328,55 +338,110 @@ function loadWorkspaceContext_() {
   }
 
   // Restore existing Drive workspace discovery ('Credence TA360' / legacy 'HireSheet')
-  const folderNames = [CREDENCE_FOLDER_NAME, LEGACY_FOLDER_NAME];
-  for (let n = 0; n < folderNames.length; n++) {
-    try {
-      const folders = DriveApp.getFoldersByName(folderNames[n]);
-      while (folders.hasNext()) {
-        const candidateFolder = folders.next();
-        if (!fallbackRootFolder) {
-          fallbackRootFolder = candidateFolder;
+  if (registryCompanies.length === 0) {
+    const folderNames = [CREDENCE_FOLDER_NAME, LEGACY_FOLDER_NAME];
+    for (let n = 0; n < folderNames.length; n++) {
+      try {
+        const folders = DriveApp.getFoldersByName(folderNames[n]);
+        while (folders.hasNext()) {
+          const candidateFolder = folders.next();
+          if (!fallbackRootFolder) {
+            fallbackRootFolder = candidateFolder;
+          }
+          const ctx = loadWorkspaceContextFromFolder_(candidateFolder);
+          if (ctx && Array.isArray(ctx.companies)) {
+            registryCompanies = ctx.companies;
+            break;
+          }
         }
-        const ctx = loadWorkspaceContextFromFolder_(candidateFolder);
-        if (ctx) {
-          return ctx;
-        }
+        if (registryCompanies.length > 0) break;
+      } catch (err) {
+        // Continue to fallback below
       }
-    } catch (err) {
-      // Continue to fallback below
     }
   }
 
-  // Fallback: read active companies directly from TRACKER_SHEET_ID -> Tracker_Companies
+  // Merge Tracker_Companies + Tracker_Client_Workspaces so newly provisioned client tenants
+  // work immediately with strict per-company spreadsheet and Drive folder IDs.
+  const mergedById = {};
+  const ordered = [];
+  for (let i = 0; i < registryCompanies.length; i++) {
+    const rc = registryCompanies[i];
+    if (!rc || !rc.id) continue;
+    const copy = Object.assign({}, rc);
+    mergedById[String(copy.id)] = copy;
+    if (copy.companyId) mergedById[String(copy.companyId)] = copy;
+    ordered.push(copy);
+  }
+
   const trackerSheetId = props.getProperty('TRACKER_SHEET_ID');
   if (trackerSheetId && String(trackerSheetId).trim()) {
     try {
       const ss = SpreadsheetApp.openById(String(trackerSheetId).trim());
+      const wsMap =
+        typeof readClientWorkspacesMap_ === 'function'
+          ? readClientWorkspacesMap_(ss)
+          : {};
       const compSheet = ss.getSheetByName('Tracker_Companies');
       if (compSheet && compSheet.getLastRow() > 1) {
         const rows = compSheet.getDataRange().getValues();
-        const companies = [];
         for (let r = 1; r < rows.length; r++) {
           const cid = String(rows[r][0] || '').trim();
           const cname = String(rows[r][1] || '').trim();
-          const status = String(rows[r][2] || '').trim();
-          if (cid && status !== 'Inactive') {
-            companies.push({
+          const status = String(rows[r][2] || 'Active').trim();
+          if (!cid) continue;
+          const ws = wsMap[cid] || null;
+          const defaultResFolder =
+            props.getProperty('RESUME_FOLDER_ID') ||
+            props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
+            '';
+          const existing =
+            mergedById[cid] ||
+            (ws && ws.legacyCompanyId ? mergedById[ws.legacyCompanyId] : null) ||
+            null;
+          if (existing) {
+            existing.status = status;
+            if (!existing.companyId) existing.companyId = cid;
+            if (ws) {
+              if (ws.folderId) existing.folderId = ws.folderId;
+              if (ws.spreadsheetId) existing.spreadsheetId = ws.spreadsheetId;
+              if (ws.resumesFolderId) existing.resumesFolderId = ws.resumesFolderId;
+              if (ws.recruiterName) existing.recruiterName = ws.recruiterName;
+              if (ws.recruiterRole) existing.recruiterRole = ws.recruiterRole;
+              if (ws.companyWebsite) existing.companyWebsite = ws.companyWebsite;
+              if (ws.interviewDateTime) existing.interviewDateTime = ws.interviewDateTime;
+              if (ws.legacyCompanyId) existing.legacyCompanyId = ws.legacyCompanyId;
+            }
+          } else {
+            const isDefault = cid === 'COMP-DEFAULT' || /^credence\s+bright\s+labs$/i.test(cname);
+            const created = {
               id: cid,
+              companyId: cid,
               name: cname || cid,
-              spreadsheetId: String(trackerSheetId).trim(),
+              status: status,
+              folderId: ws && ws.folderId ? ws.folderId : '',
+              spreadsheetId:
+                ws && ws.spreadsheetId
+                  ? ws.spreadsheetId
+                  : isDefault
+                    ? String(trackerSheetId).trim()
+                    : '',
               resumesFolderId:
-                props.getProperty('RESUME_FOLDER_ID') ||
-                props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
-                ''
-            });
+                ws && ws.resumesFolderId
+                  ? ws.resumesFolderId
+                  : isDefault
+                    ? defaultResFolder
+                    : '',
+              recruiterName: ws && ws.recruiterName ? ws.recruiterName : '',
+              recruiterRole: ws && ws.recruiterRole ? ws.recruiterRole : '',
+              companyWebsite: ws && ws.companyWebsite ? ws.companyWebsite : '',
+              interviewDateTime: ws && ws.interviewDateTime ? ws.interviewDateTime : '',
+              legacyCompanyId: ws && ws.legacyCompanyId ? ws.legacyCompanyId : '',
+            };
+            mergedById[cid] = created;
+            if (created.legacyCompanyId) mergedById[created.legacyCompanyId] = created;
+            ordered.push(created);
           }
-        }
-        if (companies.length > 0) {
-          return {
-            rootFolder: fallbackRootFolder,
-            companies: companies
-          };
         }
       }
     } catch (err) {
@@ -384,10 +449,10 @@ function loadWorkspaceContext_() {
     }
   }
 
-  if (fallbackRootFolder) {
+  if (ordered.length > 0 || fallbackRootFolder) {
     return {
       rootFolder: fallbackRootFolder,
-      companies: []
+      companies: ordered,
     };
   }
 
@@ -395,11 +460,21 @@ function loadWorkspaceContext_() {
 }
 
 function findCompanyById_(companyId) {
+  const cleanId = String(companyId || '').trim();
+  if (!cleanId) return null;
   try {
     const context = loadWorkspaceContext_();
     for (let i = 0; i < context.companies.length; i++) {
-      if (String(context.companies[i].id) === companyId) {
-        return context.companies[i];
+      const c = context.companies[i];
+      if (
+        String(c.id) === cleanId ||
+        (c.companyId && String(c.companyId) === cleanId) ||
+        (c.legacyCompanyId && String(c.legacyCompanyId) === cleanId)
+      ) {
+        if (c.status && String(c.status).trim().toLowerCase() === 'inactive') {
+          return null;
+        }
+        return c;
       }
     }
   } catch (err) {
@@ -411,20 +486,46 @@ function findCompanyById_(companyId) {
     const trackerSheetId = props.getProperty('TRACKER_SHEET_ID');
     if (trackerSheetId && String(trackerSheetId).trim()) {
       const ss = SpreadsheetApp.openById(String(trackerSheetId).trim());
+      const wsMap =
+        typeof readClientWorkspacesMap_ === 'function'
+          ? readClientWorkspacesMap_(ss)
+          : {};
       const compSheet = ss.getSheetByName('Tracker_Companies');
       if (compSheet && compSheet.getLastRow() > 1) {
         const rows = compSheet.getDataRange().getValues();
         for (let r = 1; r < rows.length; r++) {
           const cid = String(rows[r][0] || '').trim();
-          if (cid === companyId) {
+          const status = String(rows[r][2] || 'Active').trim();
+          const ws = wsMap[cid] || null;
+          if (cid === cleanId || (ws && ws.legacyCompanyId === cleanId)) {
+            if (status.toLowerCase() === 'inactive') {
+              return null;
+            }
+            const cname = String(rows[r][1] || cid).trim();
+            const isDefault = cid === 'COMP-DEFAULT' || /^credence\s+bright\s+labs$/i.test(cname);
             return {
               id: cid,
-              name: String(rows[r][1] || cid).trim(),
-              spreadsheetId: String(trackerSheetId).trim(),
+              companyId: cid,
+              name: cname,
+              status: status,
+              spreadsheetId:
+                ws && ws.spreadsheetId
+                  ? ws.spreadsheetId
+                  : isDefault
+                    ? String(trackerSheetId).trim()
+                    : '',
               resumesFolderId:
-                props.getProperty('RESUME_FOLDER_ID') ||
-                props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
-                ''
+                ws && ws.resumesFolderId
+                  ? ws.resumesFolderId
+                  : isDefault
+                    ? (props.getProperty('RESUME_FOLDER_ID') ||
+                      props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
+                      '')
+                    : '',
+              recruiterName: ws && ws.recruiterName ? ws.recruiterName : '',
+              recruiterRole: ws && ws.recruiterRole ? ws.recruiterRole : '',
+              companyWebsite: ws && ws.companyWebsite ? ws.companyWebsite : '',
+              interviewDateTime: ws && ws.interviewDateTime ? ws.interviewDateTime : '',
             };
           }
         }
@@ -519,14 +620,37 @@ function ensureCompanyResumesFolder_(rootFolder, company) {
       return DriveApp.getFolderById(company.resumesFolderId);
     } catch (ignore) {}
   }
-  const props = PropertiesService.getScriptProperties();
-  const configuredResumeFolder =
-    props.getProperty('RESUME_FOLDER_ID') ||
-    props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID');
-  if (configuredResumeFolder && String(configuredResumeFolder).trim()) {
+  const compKey = String((company && (company.companyId || company.id)) || '').trim();
+  if (compKey && typeof getCompanyDriveFolder_ === 'function') {
     try {
-      return DriveApp.getFolderById(String(configuredResumeFolder).trim());
-    } catch (ignore) {}
+      const mappedFolder = getCompanyDriveFolder_(compKey, 'resumes');
+      if (mappedFolder) {
+        return mappedFolder;
+      }
+    } catch (ignoreMappedFolder) {}
+  }
+  const isDefaultCompany =
+    !compKey ||
+    compKey === 'COMP-DEFAULT' ||
+    compKey === '6ceb9f13-e0a2-441c-928a-4adb21ad7b60' ||
+    /^credence\s+bright\s+labs$/i.test(String((company && company.name) || ''));
+  if (isDefaultCompany) {
+    const props = PropertiesService.getScriptProperties();
+    const configuredResumeFolder =
+      props.getProperty('RESUME_FOLDER_ID') ||
+      props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID');
+    if (configuredResumeFolder && String(configuredResumeFolder).trim()) {
+      try {
+        return DriveApp.getFolderById(String(configuredResumeFolder).trim());
+      } catch (ignore) {}
+    }
+  }
+  if (company && company.folderId) {
+    try {
+      const compFolder = DriveApp.getFolderById(String(company.folderId).trim());
+      const subIter = compFolder.getFoldersByName('Resumes');
+      return subIter.hasNext() ? subIter.next() : compFolder.createFolder('Resumes');
+    } catch (ignoreCompFolder) {}
   }
   if (rootFolder) {
     let rootIter = rootFolder.getFoldersByName(RESUMES_ROOT_FOLDER_NAME);
@@ -800,3 +924,189 @@ function jsonOutput_(payload) {
     .createTextOutput(JSON.stringify(payload))
     .setMimeType(ContentService.MimeType.JSON);
 }
+
+const PUBLIC_PARSE_COMPANY_LIMIT_PER_MIN = 15;
+const PUBLIC_PARSE_GLOBAL_LIMIT_PER_MIN = 45;
+const PUBLIC_PARSE_CACHE_TTL_SECONDS = 300;
+
+function hashPublicKeyString_(input) {
+  const str = String(input || '');
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 ^= ch;
+    h1 = (h1 + (h1 << 1) + (h1 << 4) + (h1 << 7) + (h1 << 8) + (h1 << 24)) >>> 0;
+    h2 ^= ch + (i & 255);
+    h2 = (h2 * 2654435761) >>> 0;
+  }
+  return h1.toString(16) + '_' + h2.toString(16) + '_' + str.length;
+}
+
+function checkPublicResumeParseRateLimit_(companyId) {
+  try {
+    const cache = CacheService.getScriptCache();
+    if (!cache) return;
+    const minuteBucket = Math.floor(Date.now() / 60000);
+    const globalKey = 'pub_parse_rl_g_' + minuteBucket;
+    const companyKey = 'pub_parse_rl_c_' + hashPublicKeyString_(companyId) + '_' + minuteBucket;
+
+    const globalCount = Number(cache.get(globalKey) || '0');
+    if (globalCount >= PUBLIC_PARSE_GLOBAL_LIMIT_PER_MIN) {
+      const rateErr = new Error(
+        'Resume parsing service is temporarily busy. Please wait a minute and try again, or enter your details manually.'
+      );
+      rateErr.trackerCode = 'RATE_LIMITED';
+      throw rateErr;
+    }
+
+    const companyCount = Number(cache.get(companyKey) || '0');
+    if (companyCount >= PUBLIC_PARSE_COMPANY_LIMIT_PER_MIN) {
+      const companyRateErr = new Error(
+        'Too many resume parsing attempts for this registration link. Please wait a minute and try again, or enter your details manually.'
+      );
+      companyRateErr.trackerCode = 'RATE_LIMITED';
+      throw companyRateErr;
+    }
+
+    cache.put(globalKey, String(globalCount + 1), 120);
+    cache.put(companyKey, String(companyCount + 1), 120);
+  } catch (err) {
+    if (err && err.trackerCode === 'RATE_LIMITED') {
+      throw err;
+    }
+    // Fail open only if CacheService itself is unavailable in an environment
+  }
+}
+
+function handlePublicRegistrationParseResume_(payload) {
+  try {
+    if (!payload || typeof payload !== 'object') {
+      return jsonOutput_({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid resume parsing request.'
+      });
+    }
+
+    const companyId = String(payload.companyId || '').trim().slice(0, 120);
+    if (!companyId) {
+      return jsonOutput_({
+        success: false,
+        code: 'MISSING_COMPANY_ID',
+        message: 'A valid companyId is required before parsing a resume.'
+      });
+    }
+
+    const company = findCompanyById_(companyId);
+    if (!company || (company.status && String(company.status).trim().toLowerCase() === 'inactive')) {
+      return jsonOutput_({
+        success: false,
+        code: 'COMPANY_NOT_FOUND',
+        message: 'Registration company link is invalid or inactive.'
+      });
+    }
+
+    const resumeObj = (payload.resume && typeof payload.resume === 'object') ? payload.resume : payload;
+    const fileName = String(resumeObj.fileName || '').trim().slice(0, 180);
+    const mimeType = String(resumeObj.mimeType || '').trim().toLowerCase().slice(0, 140);
+    const rawB64 = String(resumeObj.base64Content || resumeObj.resumeBase64 || '').trim();
+    const cleanB64 = (rawB64.indexOf(',') >= 0 ? rawB64.split(',').pop() : rawB64).replace(/\s+/g, '');
+
+    if (!fileName || !cleanB64) {
+      return jsonOutput_({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'A PDF, DOC, or DOCX resume file (max 1 MB) is required.'
+      });
+    }
+
+    // Validate extension, MIME, and decoded byte budget before consuming rate-limit/Gemini quota
+    const dotIdx = fileName.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? fileName.slice(dotIdx + 1).toLowerCase() : '';
+    if (!ALLOWED_RESUME_EXT[ext] && !ALLOWED_RESUME_MIME[mimeType] && mimeType !== 'application/x-msword') {
+      return jsonOutput_({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Only PDF, DOC, and DOCX resumes up to 1 MB are supported.'
+      });
+    }
+    if (
+      mimeType &&
+      mimeType !== 'application/octet-stream' &&
+      !ALLOWED_RESUME_MIME[mimeType] &&
+      mimeType !== 'application/x-msword'
+    ) {
+      return jsonOutput_({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid file MIME type. Only PDF, DOC, and DOCX resumes are supported.'
+      });
+    }
+    if (cleanB64.length > Math.ceil(MAX_RESUME_BYTES * 1.4)) {
+      return jsonOutput_({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Resume file exceeds the 1 MB limit.'
+      });
+    }
+
+    checkPublicResumeParseRateLimit_(companyId);
+
+    const fileHashKey = 'pub_parse_res_' + hashPublicKeyString_(ext + ':' + cleanB64);
+    try {
+      const cache = CacheService.getScriptCache();
+      if (cache) {
+        const cachedRaw = cache.get(fileHashKey);
+        if (cachedRaw) {
+          const cachedParsed = JSON.parse(cachedRaw);
+          if (cachedParsed && cachedParsed.fields) {
+            return jsonOutput_({
+              success: true,
+              data: {
+                fields: sanitizeParsedResumeFieldsGas_(cachedParsed.fields)
+              }
+            });
+          }
+        }
+      }
+    } catch (ignoreCacheRead) {}
+
+    if (typeof parseResumeWithGeminiCore_ !== 'function') {
+      return jsonOutput_({
+        success: false,
+        code: 'PARSER_UNAVAILABLE',
+        message: 'Resume parser module is unavailable. Please fill in your details manually.'
+      });
+    }
+
+    const parsed = parseResumeWithGeminiCore_({
+      fileName: fileName,
+      mimeType: mimeType,
+      base64Content: cleanB64
+    });
+
+    const safeFields = sanitizeParsedResumeFieldsGas_(parsed && parsed.fields ? parsed.fields : {});
+
+    try {
+      const cache = CacheService.getScriptCache();
+      if (cache) {
+        cache.put(fileHashKey, JSON.stringify({ fields: safeFields }), PUBLIC_PARSE_CACHE_TTL_SECONDS);
+      }
+    } catch (ignoreCacheWrite) {}
+
+    return jsonOutput_({
+      success: true,
+      data: {
+        fields: safeFields
+      }
+    });
+  } catch (err) {
+    return jsonOutput_({
+      success: false,
+      code: err && err.trackerCode ? err.trackerCode : 'PUBLIC_PARSE_ERROR',
+      message: err && err.message ? err.message : 'Unable to parse resume right now. Please fill in your details manually.'
+    });
+  }
+}
+
