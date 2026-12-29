@@ -6,20 +6,14 @@ import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import { fetchInterviewSchedules } from '../../services/interviewAutomationApi';
 import type { InterviewScheduleRecord } from '../../types/interviewAutomation';
+import { formatShortDateTimeInTimeZone } from '../../utils/interviewTime';
 
 interface UpcomingInterviewsWidgetProps {
   mode: 'admin' | 'recruiter';
 }
 
-function formatShortDateTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+function formatShortDateTime(iso: string, timeZone: string): string {
+  return formatShortDateTimeInTimeZone(iso, timeZone);
 }
 
 function meetingBadgeLabel(provider: string): string {
@@ -143,7 +137,7 @@ export function UpcomingInterviewsWidget({ mode }: UpcomingInterviewsWidgetProps
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 mt-1 font-mono">
-                  {formatShortDateTime(item.startTimeIso)} ({item.timezone}) · Interviewer: {item.interviewerName}
+                  {formatShortDateTime(item.startTimeIso, item.timezone)} ({item.timezone}) · Interviewer: {item.interviewerName}
                 </p>
               </div>
 

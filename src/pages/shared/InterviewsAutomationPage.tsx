@@ -44,6 +44,7 @@ import type {
   InterviewScheduleRecord,
   UpsertInterviewScheduleInput,
 } from '../../types/interviewAutomation';
+import { formatDateTimeRangeInTimeZone } from '../../utils/interviewTime';
 
 interface InterviewsAutomationPageProps {
   mode: 'admin' | 'recruiter';
@@ -52,20 +53,7 @@ interface InterviewsAutomationPageProps {
 type ActiveTab = 'schedule' | 'chatbot' | 'rules';
 
 function formatDateTimeRange(startIso: string, endIso: string, tz: string): string {
-  const s = new Date(startIso);
-  const e = new Date(endIso);
-  if (Number.isNaN(s.getTime())) return startIso;
-  const startStr = s.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-  const endStr = Number.isNaN(e.getTime())
-    ? ''
-    : e.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  return `${startStr}${endStr ? ` – ${endStr}` : ''} (${tz})`;
+  return formatDateTimeRangeInTimeZone(startIso, endIso, tz);
 }
 
 function statusBadgeClass(status: string): string {
@@ -230,13 +218,39 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
   ) {
     if (!token) return;
     setBanner(null);
-    if (isReschedule && input.scheduleId) {
-      await rescheduleInterviewSchedule(token, { ...input, scheduleId: input.scheduleId });
-      setBanner('Interview rescheduled and updated invitations sent.');
+    setError(null);
+    const result =
+      isReschedule && input.scheduleId
+        ? await rescheduleInterviewSchedule(token, { ...input, scheduleId: input.scheduleId })
+        : await createInterviewSchedule(token, input);
+
+    const actionWord = isReschedule ? 'rescheduled' : 'scheduled';
+    const shouldHaveSent = input.sendInvites !== false;
+    const delivery = result.inviteDelivery;
+
+    if (!shouldHaveSent) {
+      setBanner(`Interview ${actionWord} (email invitations were not requested).`);
+    } else if (delivery?.sent) {
+      const recipientList = delivery.recipients.length
+        ? delivery.recipients.join(', ')
+        : 'candidate and interviewer';
+      setBanner(
+        `Interview ${actionWord} and calendar invitations sent via ${delivery.providerUsed} to ${recipientList}.`
+      );
+    } else if (delivery && !delivery.sent) {
+      setError(
+        `Interview was ${actionWord}, but email invitations could NOT be sent: ${
+          delivery.error || 'Unknown email dispatch error.'
+        }`
+      );
+    } else if (result.schedule.inviteSentAt) {
+      setBanner(`Interview ${actionWord} and calendar invitations sent.`);
     } else {
-      await createInterviewSchedule(token, input);
-      setBanner('Interview scheduled and calendar invitations sent.');
+      setError(
+        `Interview was ${actionWord}, but email invitation delivery was not confirmed by the server. Verify Apps Script email permissions and quota.`
+      );
     }
+
     await loadWorkspace();
   }
 
@@ -244,10 +258,27 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
     if (!token || !cancelTarget) return;
     setCancelling(true);
     setError(null);
+    setBanner(null);
     try {
-      await cancelInterviewSchedule(token, cancelTarget.scheduleId, cancelReason.trim());
+      const result = await cancelInterviewSchedule(
+        token,
+        cancelTarget.scheduleId,
+        cancelReason.trim()
+      );
       setCancelTarget(null);
-      setBanner('Interview cancelled and cancellation (.ics) notice emailed to all attendees.');
+      if (result.inviteDelivery?.sent) {
+        setBanner(
+          `Interview cancelled and cancellation (.ics) notice emailed via ${result.inviteDelivery.providerUsed} to ${result.inviteDelivery.recipients.join(', ')}.`
+        );
+      } else if (result.inviteDelivery && !result.inviteDelivery.sent) {
+        setError(
+          `Interview cancelled, but cancellation email could NOT be sent: ${
+            result.inviteDelivery.error || 'Unknown email dispatch error.'
+          }`
+        );
+      } else {
+        setBanner('Interview cancelled. Cancellation email delivery was not confirmed.');
+      }
       await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to cancel interview.');

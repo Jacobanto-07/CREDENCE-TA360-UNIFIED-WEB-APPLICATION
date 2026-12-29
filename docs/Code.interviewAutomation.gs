@@ -947,18 +947,19 @@ function checkGoogleFreeBusy_(accessToken, calendarId, startTimeIso, endTimeIso)
 }
 
 function checkMicrosoftSchedule_(accessToken, schedulesEmails, startTimeIso, endTimeIso, timezone) {
+  var tz = iaResolveTimeZone_(timezone);
   var resp = UrlFetchApp.fetch('https://graph.microsoft.com/v1.0/me/calendar/getSchedule', {
     method: 'post',
     contentType: 'application/json',
     muteHttpExceptions: true,
     headers: {
       Authorization: 'Bearer ' + accessToken,
-      Prefer: 'outlook.timezone="' + (timezone || 'UTC') + '"',
+      Prefer: 'outlook.timezone="' + tz + '"',
     },
     payload: JSON.stringify({
       schedules: schedulesEmails,
-      startTime: { dateTime: startTimeIso.replace(/Z$/, ''), timeZone: timezone || 'UTC' },
-      endTime: { dateTime: endTimeIso.replace(/Z$/, ''), timeZone: timezone || 'UTC' },
+      startTime: { dateTime: iaFormatWallClockDateTime_(startTimeIso, tz), timeZone: tz },
+      endTime: { dateTime: iaFormatWallClockDateTime_(endTimeIso, tz), timeZone: tz },
       availabilityViewInterval: 30,
     }),
   });
@@ -1040,9 +1041,9 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
   var submissionId = String(body.submissionId || '').trim();
   var roundName = iaCleanText_(body.roundName, 80) || 'Technical Round 1';
   var roundNumber = Math.max(1, parseInt(body.roundNumber || 1, 10) || 1);
-  var startTimeIso = iaNormalizeIsoDatetime_(body.startTimeIso);
-  var endTimeIso = iaNormalizeIsoDatetime_(body.endTimeIso);
-  var timezone = iaCleanText_(body.timezone, 60) || 'Asia/Kolkata';
+  var timezone = iaResolveTimeZone_(iaCleanText_(body.timezone, 60) || 'Asia/Kolkata');
+  var startTimeIso = iaNormalizeScheduleDatetime_(body.startTimeIso, timezone);
+  var endTimeIso = iaNormalizeScheduleDatetime_(body.endTimeIso, timezone);
   var interviewerName = iaCleanText_(body.interviewerName, 120);
   var interviewerEmail = normalizeEmail_(body.interviewerEmail);
   var customMeetUrl = iaCleanUrl_(body.customMeetUrl);
@@ -1269,11 +1270,13 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     // Sync summary row in Interviews sheet cleanly without altering OO_HEADERS
     record.linkedInterviewId = syncScheduleToOoInterviews_(ss, profile, record, auth);
 
+    var inviteDelivery = null;
     if (sendInvites) {
-      var inviteResult = sendUniversalIcsInvitationEmail_(record, jobTitle, companyName, allAttendees, 'REQUEST');
-      if (inviteResult.sent) {
+      inviteDelivery = sendUniversalIcsInvitationEmail_(record, jobTitle, companyName, allAttendees, 'REQUEST');
+      if (inviteDelivery.sent) {
         record.inviteSentAt = now;
       }
+      logInterviewInviteDelivery_(ss, profile, record, inviteDelivery, 'REQUEST', actor);
     }
 
     if (existing) {
@@ -1305,7 +1308,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       record
     );
 
-    return { schedule: record };
+    return { schedule: record, inviteDelivery: inviteDelivery };
   } finally {
     lock.releaseLock();
   }
@@ -1386,9 +1389,19 @@ function handleIaCancelSchedule_(body, auth) {
     var allAttendees = dedupeEmails_(
       [target.candidateEmail, target.interviewerEmail].concat(parseEmailList_(target.attendeeEmails))
     );
-    sendUniversalIcsInvitationEmail_(target, jobTitle, companyName, allAttendees, 'CANCEL', reason);
+    var cancelInviteDelivery = sendUniversalIcsInvitationEmail_(target, jobTitle, companyName, allAttendees, 'CANCEL', reason);
+    try {
+      var pSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+      var pRows = readProfileSubmissionRows_(pSheet);
+      var pIdx = findProfileIndexById_(pRows, target.submissionId);
+      if (pIdx !== -1) {
+        logInterviewInviteDelivery_(ss, pRows[pIdx], target, cancelInviteDelivery, 'CANCEL', formatActorLabel_(auth));
+      }
+    } catch (logErr) {
+      // Do not fail cancellation if delivery log lookup fails
+    }
 
-    return { schedule: target };
+    return { schedule: target, inviteDelivery: cancelInviteDelivery };
   } finally {
     lock.releaseLock();
   }
@@ -1442,7 +1455,7 @@ function handleIaCompleteSchedule_(body, auth) {
           interviewId: target.linkedInterviewId || undefined,
           submissionId: target.submissionId,
           interviewRound: target.roundName,
-          interviewDate: String(target.startTimeIso || '').slice(0, 10) || now.slice(0, 10),
+          interviewDate: iaFormatDateKeyInTimeZone_(target.startTimeIso, target.timezone) || now.slice(0, 10),
           interviewer: target.interviewerName,
           interviewFeedback: iaCleanMultiline_(body.interviewFeedback, 2000),
           interviewResult: body.interviewResult || 'Pending',
@@ -1484,11 +1497,12 @@ function upsertGoogleCalendarEvent_(accessToken, existingEventId, details) {
     ? 'https://www.googleapis.com/calendar/v3/calendars/primary/events/' + encodeURIComponent(existingEventId) + '?conferenceDataVersion=1&sendUpdates=all'
     : 'https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all';
 
+  var tz = iaResolveTimeZone_(details.timezone);
   var payload = {
     summary: details.summary,
     description: details.description,
-    start: { dateTime: details.startTimeIso, timeZone: details.timezone || 'UTC' },
-    end: { dateTime: details.endTimeIso, timeZone: details.timezone || 'UTC' },
+    start: { dateTime: iaFormatWallClockDateTime_(details.startTimeIso, tz), timeZone: tz },
+    end: { dateTime: iaFormatWallClockDateTime_(details.endTimeIso, tz), timeZone: tz },
     attendees: details.attendees.map(function (email) {
       return { email: email };
     }),
@@ -1552,6 +1566,7 @@ function upsertMicrosoftCalendarEvent_(accessToken, existingEventId, details) {
     ? 'https://graph.microsoft.com/v1.0/me/events/' + encodeURIComponent(existingEventId)
     : 'https://graph.microsoft.com/v1.0/me/events';
 
+  var tz = iaResolveTimeZone_(details.timezone);
   var payload = {
     subject: details.subject,
     body: {
@@ -1559,12 +1574,12 @@ function upsertMicrosoftCalendarEvent_(accessToken, existingEventId, details) {
       content: details.bodyText,
     },
     start: {
-      dateTime: details.startTimeIso.replace(/Z$/, ''),
-      timeZone: details.timezone || 'UTC',
+      dateTime: iaFormatWallClockDateTime_(details.startTimeIso, tz),
+      timeZone: tz,
     },
     end: {
-      dateTime: details.endTimeIso.replace(/Z$/, ''),
-      timeZone: details.timezone || 'UTC',
+      dateTime: iaFormatWallClockDateTime_(details.endTimeIso, tz),
+      timeZone: tz,
     },
     attendees: details.attendees.map(function (email) {
       return { emailAddress: { address: email }, type: 'required' };
@@ -1631,7 +1646,7 @@ function syncScheduleToOoInterviews_(ss, profile, scheduleRecord, auth) {
       requirementId: profile.requirementId,
       recruiterId: profile.recruiterId,
       interviewRound: scheduleRecord.roundName,
-      interviewDate: String(scheduleRecord.startTimeIso || '').slice(0, 10) || now.slice(0, 10),
+      interviewDate: iaFormatDateKeyInTimeZone_(scheduleRecord.startTimeIso, scheduleRecord.timezone) || now.slice(0, 10),
       interviewer: scheduleRecord.interviewerName,
       interviewFeedback: existing ? existing.interviewFeedback : '',
       interviewResult: existing ? existing.interviewResult : 'Pending',
@@ -1715,13 +1730,53 @@ function buildIcsCalendarContent_(schedule, jobTitle, companyName, attendees, me
   return lines.join('\r\n');
 }
 
+function iaMeetingProviderLabel_(provider) {
+  if (provider === 'google_meet') return 'Google Meet';
+  if (provider === 'microsoft_teams') return 'Microsoft Teams';
+  return 'Meeting Link';
+}
+
 function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, attendees, method, cancelReason) {
-  if (!attendees || attendees.length === 0) {
-    return { sent: false, error: 'No valid recipient email addresses.' };
-  }
   var isCancel = method === 'CANCEL';
+  var normalizedMethod = isCancel ? 'CANCEL' : 'REQUEST';
+  var validRecipients = dedupeEmails_(attendees || []).filter(function (em) {
+    return isValidEmail_(em);
+  });
+
+  if (validRecipients.length === 0) {
+    return {
+      sent: false,
+      recipients: [],
+      providerUsed: 'none',
+      remainingQuota: null,
+      method: normalizedMethod,
+      error: 'No valid recipient email addresses found for candidate or interviewer.',
+    };
+  }
+
+  var remainingQuota = null;
+  if (typeof MailApp !== 'undefined' && MailApp && typeof MailApp.getRemainingDailyQuota === 'function') {
+    try {
+      remainingQuota = Number(MailApp.getRemainingDailyQuota());
+      if (isFinite(remainingQuota) && remainingQuota < 1) {
+        return {
+          sent: false,
+          recipients: validRecipients,
+          providerUsed: 'none',
+          remainingQuota: remainingQuota,
+          method: normalizedMethod,
+          error: 'Apps Script daily email quota exhausted (0 emails remaining today). Retry after daily quota resets.',
+        };
+      }
+    } catch (quotaErr) {
+      // Continue to send attempt; sendEmail will report authorization or service errors accurately
+    }
+  }
+
   var prefix = isCancel ? 'Cancelled: ' : (schedule.icsSequence > 0 ? 'Rescheduled: ' : 'Invitation: ');
   var subject = prefix + schedule.roundName + ' Interview — ' + jobTitle + ' (' + schedule.candidateName + ')';
+  var readableWhen = iaFormatReadableDateTimeRange_(schedule.startTimeIso, schedule.endTimeIso, schedule.timezone);
+  var meetLabel = iaMeetingProviderLabel_(schedule.meetingProvider);
 
   var plainBody = [
     isCancel ? 'INTERVIEW CANCELLED' : (schedule.icsSequence > 0 ? 'INTERVIEW RESCHEDULED' : 'INTERVIEW INVITATION'),
@@ -1729,14 +1784,14 @@ function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, atten
     'Role: ' + jobTitle + ' — ' + companyName,
     'Candidate: ' + schedule.candidateName,
     'Round: ' + schedule.roundName,
-    'When: ' + schedule.startTimeIso + ' to ' + schedule.endTimeIso + ' (' + schedule.timezone + ')',
+    'When: ' + readableWhen,
     'Interviewer: ' + schedule.interviewerName + ' (' + schedule.interviewerEmail + ')',
-    schedule.meetUrl ? 'Join Meeting Link: ' + schedule.meetUrl : '',
-    isCancel && cancelReason ? 'Reason: ' + cancelReason : '',
-    schedule.notes ? 'Notes: ' + schedule.notes : '',
+    schedule.meetUrl && !isCancel ? meetLabel + ': ' + schedule.meetUrl : null,
+    isCancel && cancelReason ? 'Reason: ' + cancelReason : null,
+    schedule.notes ? 'Notes: ' + schedule.notes : null,
     '',
     'A standard calendar (.ics) file is attached and compatible with Outlook, GoDaddy Workspace, Yahoo Mail, Gmail, and Apple Calendar.',
-  ].filter(function (l) { return l !== ''; }).join('\n');
+  ].filter(function (l) { return l !== null; }).join('\n');
 
   var htmlBody = [
     '<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;color:#0f172a;line-height:1.5">',
@@ -1749,32 +1804,106 @@ function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, atten
     '<table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:16px">',
     '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;width:32%"><strong>Candidate</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(schedule.candidateName) + '</td></tr>',
     '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Round</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(schedule.roundName) + '</td></tr>',
-    '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Date &amp; Time</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(schedule.startTimeIso + ' → ' + schedule.endTimeIso + ' (' + schedule.timezone + ')') + '</td></tr>',
+    '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Date &amp; Time</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(readableWhen) + '</td></tr>',
     '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Interviewer</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(schedule.interviewerName + ' (' + schedule.interviewerEmail + ')') + '</td></tr>',
-    (schedule.meetUrl && !isCancel ? '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Meeting Link</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0"><a href="' + iaEscapeHtml_(schedule.meetUrl) + '">' + iaEscapeHtml_(schedule.meetUrl) + '</a></td></tr>' : ''),
+    (schedule.meetUrl && !isCancel ? '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>' + iaEscapeHtml_(meetLabel) + '</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0"><a href="' + iaEscapeHtml_(schedule.meetUrl) + '">' + iaEscapeHtml_(schedule.meetUrl) + '</a></td></tr>' : ''),
     '</table>',
     (schedule.meetUrl && !isCancel
-      ? '<p style="margin:14px 0"><a href="' + iaEscapeHtml_(schedule.meetUrl) + '" style="display:inline-block;background:#1d4ed8;color:#fff;text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:600;font-size:13px">Join Interview Meeting</a></p>'
+      ? '<p style="margin:14px 0"><a href="' + iaEscapeHtml_(schedule.meetUrl) + '" style="display:inline-block;background:#1d4ed8;color:#fff;text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:600;font-size:13px">Join ' + iaEscapeHtml_(meetLabel) + '</a></p>'
       : ''),
     (isCancel && cancelReason ? '<p style="color:#991b1b;font-size:13px"><strong>Reason:</strong> ' + iaEscapeHtml_(cancelReason) + '</p>' : ''),
     '<p style="color:#64748b;font-size:11px;margin-top:18px">Attached calendar invite (.ics) works with any email or calendar provider.</p>',
     '</div>',
   ].join('');
 
-  var icsContent = buildIcsCalendarContent_(schedule, jobTitle, companyName, attendees, method, cancelReason);
-  var icsBlob = Utilities.newBlob(icsContent, 'text/calendar; charset=utf-8; method=' + (isCancel ? 'CANCEL' : 'REQUEST'), 'interview-invite.ics');
+  var icsContent = buildIcsCalendarContent_(schedule, jobTitle, companyName, validRecipients, normalizedMethod, cancelReason);
+  var icsBlob = Utilities.newBlob(icsContent, 'text/calendar; charset=utf-8; method=' + normalizedMethod, 'interview-invite.ics');
+  var recipientHeader = validRecipients.join(',');
 
+  var mailAppError = '';
+  if (typeof MailApp !== 'undefined' && MailApp && typeof MailApp.sendEmail === 'function') {
+    try {
+      MailApp.sendEmail({
+        to: recipientHeader,
+        subject: subject,
+        body: plainBody,
+        htmlBody: htmlBody,
+        attachments: [icsBlob],
+      });
+      return {
+        sent: true,
+        recipients: validRecipients,
+        providerUsed: 'MailApp',
+        remainingQuota: remainingQuota !== null ? Math.max(0, remainingQuota - 1) : null,
+        method: normalizedMethod,
+        error: '',
+      };
+    } catch (err) {
+      mailAppError = err && err.message ? String(err.message) : 'MailApp dispatch failed.';
+    }
+  } else {
+    mailAppError = 'MailApp service is unavailable in this Apps Script environment.';
+  }
+
+  var isQuotaFailure = /quota|limit exceeded|too many times/i.test(mailAppError);
+  if (!isQuotaFailure && typeof GmailApp !== 'undefined' && GmailApp && typeof GmailApp.sendEmail === 'function') {
+    try {
+      GmailApp.sendEmail(recipientHeader, subject, plainBody, {
+        htmlBody: htmlBody,
+        attachments: [icsBlob],
+      });
+      return {
+        sent: true,
+        recipients: validRecipients,
+        providerUsed: 'GmailApp',
+        remainingQuota: remainingQuota,
+        method: normalizedMethod,
+        error: '',
+      };
+    } catch (gmailErr) {
+      var gmailMsg = gmailErr && gmailErr.message ? String(gmailErr.message) : 'GmailApp dispatch failed.';
+      mailAppError = mailAppError + ' | GmailApp fallback failed: ' + gmailMsg;
+    }
+  }
+
+  var isAuthFailure = /permission|authorization|not authorized|scope|script\.send_mail/i.test(mailAppError);
+  var formattedError = isAuthFailure
+    ? 'Email permission is not authorized in Google Apps Script. Run any setup function in the Apps Script editor to grant MailApp/GmailApp permissions, then redeploy. (' + mailAppError + ')'
+    : mailAppError;
+
+  return {
+    sent: false,
+    recipients: validRecipients,
+    providerUsed: 'none',
+    remainingQuota: remainingQuota,
+    method: normalizedMethod,
+    error: formattedError,
+  };
+}
+
+function logInterviewInviteDelivery_(ss, profile, schedule, deliveryResult, method, actorLabel) {
   try {
-    MailApp.sendEmail({
-      to: attendees.join(','),
-      subject: subject,
-      body: plainBody,
-      htmlBody: htmlBody,
-      attachments: [icsBlob],
+    var conv = ensureConversationForProfile_(ss, profile, 'Interview Scheduling');
+    var label = method === 'CANCEL' ? 'Interview Cancellation (.ics)' : (schedule.icsSequence > 0 ? 'Interview Reschedule (.ics)' : 'Interview Invitation (.ics)');
+    appendCommLog_(ss, {
+      conversationId: conv.conversationId,
+      submissionId: profile.submissionId,
+      stage: 'Interview Scheduling',
+      triggerKey: schedule.scheduleId + '-invite-' + method + '-v' + String(schedule.icsSequence || 0),
+      direction: 'outbound',
+      channel: 'email',
+      senderType: 'system',
+      senderLabel: actorLabel || 'TA360 Scheduler',
+      recipientAddress: (deliveryResult.recipients || []).join(', '),
+      subject: label + ' — ' + schedule.roundName + ' (' + (deliveryResult.providerUsed || 'none') + ')',
+      body: 'When: ' + iaFormatReadableDateTimeRange_(schedule.startTimeIso, schedule.endTimeIso, schedule.timezone) + (schedule.meetUrl ? ' | Meeting: ' + schedule.meetUrl : ''),
+      deliveryStatus: deliveryResult.sent ? 'sent' : 'failed',
+      externalMessageId: schedule.externalEventId || '',
+      errorMessage: deliveryResult.error || '',
+      createdAt: new Date().toISOString(),
     });
-    return { sent: true, error: '' };
   } catch (err) {
-    return { sent: false, error: err && err.message ? err.message : 'MailApp dispatch failed.' };
+    // Non-blocking audit log write
   }
 }
 
@@ -2381,7 +2510,7 @@ function generateGroundedChatbotReplyInGas_(context, question, isEscalated) {
   var parts = ['Hi ' + context.candidateName + ', here is your verified status for ' + context.jobTitle + ' at ' + context.companyName + ':'];
   if (context.upcomingSchedules.length > 0) {
     var next = context.upcomingSchedules[0];
-    parts.push('Next interview: ' + next.roundName + ' on ' + next.startTimeIso + ' (' + next.timezone + ')' + (next.meetUrl ? ' — Join link: ' + next.meetUrl : '') + '.');
+    parts.push('Next interview: ' + next.roundName + ' on ' + iaFormatReadableDateTimeRange_(next.startTimeIso, next.endTimeIso, next.timezone) + (next.meetUrl ? ' — Join link: ' + next.meetUrl : '') + '.');
   } else {
     parts.push('Current stage: ' + context.currentStage + ' (Shortlist: ' + context.shortlistStatus + ', Interview: ' + context.interviewStatus + ').');
   }
@@ -2547,7 +2676,11 @@ function dispatchFollowupForRule_(ss, profile, rule, anchorId, actorLabel, extra
     jobTitle: ctx.jobTitle,
     companyName: ctx.companyName,
     roundName: extraSchedule ? extraSchedule.roundName : (ctx.upcomingSchedules[0] ? ctx.upcomingSchedules[0].roundName : 'Interview'),
-    interviewTime: extraSchedule ? (extraSchedule.startTimeIso + ' (' + extraSchedule.timezone + ')') : (ctx.upcomingSchedules[0] ? ctx.upcomingSchedules[0].startTimeIso : ''),
+    interviewTime: extraSchedule
+      ? iaFormatReadableDateTimeRange_(extraSchedule.startTimeIso, extraSchedule.endTimeIso, extraSchedule.timezone)
+      : (ctx.upcomingSchedules[0]
+        ? iaFormatReadableDateTimeRange_(ctx.upcomingSchedules[0].startTimeIso, ctx.upcomingSchedules[0].endTimeIso, ctx.upcomingSchedules[0].timezone)
+        : ''),
     meetUrl: extraSchedule ? extraSchedule.meetUrl : (ctx.upcomingSchedules[0] ? ctx.upcomingSchedules[0].meetUrl : ''),
     joiningDate: ctx.joiningDate || 'TBD',
   };
@@ -2612,15 +2745,27 @@ function dispatchOutboundFollowupMessage_(ss, profile, conv, opts) {
     if (!isValidEmail_(recipient)) {
       errorMsg = 'Invalid candidate email address.';
     } else {
-      try {
-        MailApp.sendEmail({
-          to: recipient,
-          subject: opts.subject || 'Recruitment Update — Credence TA360',
-          body: opts.body,
-        });
-        status = 'sent';
-      } catch (eErr) {
-        errorMsg = eErr && eErr.message ? eErr.message : 'MailApp send failed.';
+      var remainingQuota = null;
+      if (typeof MailApp !== 'undefined' && MailApp && typeof MailApp.getRemainingDailyQuota === 'function') {
+        try {
+          remainingQuota = Number(MailApp.getRemainingDailyQuota());
+        } catch (quotaErr) {
+          remainingQuota = null;
+        }
+      }
+      if (remainingQuota !== null && isFinite(remainingQuota) && remainingQuota < 1) {
+        errorMsg = 'Apps Script daily email quota exhausted (0 emails remaining today).';
+      } else {
+        try {
+          MailApp.sendEmail({
+            to: recipient,
+            subject: opts.subject || 'Recruitment Update — Credence TA360',
+            body: opts.body,
+          });
+          status = 'sent';
+        } catch (eErr) {
+          errorMsg = eErr && eErr.message ? eErr.message : 'MailApp send failed.';
+        }
       }
     }
   } else if (opts.channel === 'whatsapp') {
@@ -3156,6 +3301,141 @@ function iaCleanUrl_(val) {
   if (!s) return '';
   if (/^https?:\/\/\S+$/i.test(s)) return s.slice(0, 500);
   throw trackerError_('VALIDATION_ERROR', 'Meeting URL must start with https:// or http://.');
+}
+
+function iaResolveTimeZone_(rawTz) {
+  var candidate = String(rawTz || 'Asia/Kolkata').trim() || 'UTC';
+  try {
+    if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+      new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+      return candidate;
+    }
+  } catch (e) {
+    return 'UTC';
+  }
+  return candidate;
+}
+
+function iaGetWallClockParts_(isoStr, rawTz) {
+  var d = new Date(isoStr);
+  if (isNaN(d.getTime())) return null;
+  var tz = iaResolveTimeZone_(rawTz);
+  var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
+  if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+    try {
+      var dtf = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      });
+      var parts = dtf.formatToParts(d);
+      var map = {};
+      for (var i = 0; i < parts.length; i++) {
+        if (parts[i].type !== 'literal') map[parts[i].type] = Number(parts[i].value);
+      }
+      var hr = map.hour === 24 ? 0 : (map.hour || 0);
+      return {
+        year: map.year || d.getUTCFullYear(),
+        month: map.month || (d.getUTCMonth() + 1),
+        day: map.day || d.getUTCDate(),
+        hour: hr,
+        minute: map.minute || 0,
+        second: map.second || 0,
+        tz: tz,
+      };
+    } catch (e) {
+      // Fallback below
+    }
+  }
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+    second: d.getUTCSeconds(),
+    tz: tz,
+  };
+}
+
+function iaFormatWallClockDateTime_(isoStr, rawTz) {
+  var p = iaGetWallClockParts_(isoStr, rawTz);
+  if (!p) return String(isoStr || '').replace(/Z$/, '');
+  var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
+  return p.year + '-' + pad2(p.month) + '-' + pad2(p.day) + 'T' + pad2(p.hour) + ':' + pad2(p.minute) + ':' + pad2(p.second);
+}
+
+function iaFormatDateKeyInTimeZone_(isoStr, rawTz) {
+  var p = iaGetWallClockParts_(isoStr, rawTz);
+  if (!p) return '';
+  var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
+  return p.year + '-' + pad2(p.month) + '-' + pad2(p.day);
+}
+
+function iaFormatReadableDateTimeRange_(startIso, endIso, rawTz) {
+  var tz = iaResolveTimeZone_(rawTz);
+  var s = new Date(startIso);
+  if (isNaN(s.getTime())) return String(startIso || '') + ' (' + tz + ')';
+  if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+    try {
+      var startStr = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(s);
+      var e = new Date(endIso);
+      var endStr = isNaN(e.getTime())
+        ? ''
+        : new Intl.DateTimeFormat('en-US', {
+            timeZone: tz,
+            hour: 'numeric',
+            minute: '2-digit',
+          }).format(e);
+      return startStr + (endStr ? ' – ' + endStr : '') + ' (' + tz + ')';
+    } catch (e) {
+      // Fallback below
+    }
+  }
+  return iaFormatWallClockDateTime_(startIso, tz) + (endIso ? ' – ' + iaFormatWallClockDateTime_(endIso, tz) : '') + ' (' + tz + ')';
+}
+
+function iaGetTimeZoneOffsetMs_(utcMs, tz) {
+  var p = iaGetWallClockParts_(new Date(utcMs).toISOString(), tz);
+  if (!p) return 0;
+  var asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  var wholeSecUtc = Math.floor(utcMs / 1000) * 1000;
+  return asUtc - wholeSecUtc;
+}
+
+function iaNormalizeScheduleDatetime_(val, rawTz) {
+  var s = String(val == null ? '' : val).trim();
+  if (!s) return '';
+  // Zone-less wall-clock timestamp (e.g. "2026-12-29T08:00"): interpret strictly in rawTz
+  var localMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (localMatch) {
+    var tz = iaResolveTimeZone_(rawTz);
+    var wallAsUtc = Date.UTC(
+      Number(localMatch[1]),
+      Number(localMatch[2]) - 1,
+      Number(localMatch[3]),
+      Number(localMatch[4]),
+      Number(localMatch[5]),
+      Number(localMatch[6] || '0')
+    );
+    var firstOff = iaGetTimeZoneOffsetMs_(wallAsUtc, tz);
+    var guess = wallAsUtc - firstOff;
+    var secondOff = iaGetTimeZoneOffsetMs_(guess, tz);
+    return new Date(wallAsUtc - secondOff).toISOString();
+  }
+  return iaNormalizeIsoDatetime_(s);
 }
 
 function iaNormalizeIsoDatetime_(val) {

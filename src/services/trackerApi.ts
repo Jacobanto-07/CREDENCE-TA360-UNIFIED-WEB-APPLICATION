@@ -144,30 +144,144 @@ export interface VerifyOtpResult {
   user: AuthUser;
 }
 
-export async function postAppsScriptTracker<T>(
-  action: string,
-  payload: Record<string, unknown> = {}
-): Promise<T> {
-  const endpointUrl = normalizeEndpointUrl(APPS_SCRIPT_ENDPOINT);
+const TRACKER_REQUEST_TIMEOUT_MS = 45000;
+const TRACKER_READ_RETRY_DELAY_MS = 350;
+
+const IDEMPOTENT_READ_ACTIONS = new Set([
+  'tracker.authMe',
+  'tracker.getState',
+  'tracker.listCompanies',
+  'tracker.listPlatformSettings',
+  'tracker.getMonthlyTargets',
+  'tracker.getRecruiterMonthlyPerformance',
+  'tracker.profile.list',
+  'tracker.profile.getById',
+  'tracker.profile.listByRequirement',
+  'tracker.profile.getStageHistory',
+  'tracker.profile.getSummary',
+  'tracker.profile.getResumeCorpus',
+  'tracker.offer.getWorkspace',
+  'tracker.offer.getAuditHistory',
+  'tracker.interview.getCalendarStatus',
+  'tracker.interview.getFollowupOverview',
+]);
+
+function validateAppsScriptEndpoint(rawUrl: string): string {
+  const endpointUrl = normalizeEndpointUrl(rawUrl);
   if (!endpointUrl) {
     throw new TrackerApiError(
       'BACKEND_UNCONFIGURED',
       'Apps Script endpoint is not configured.'
     );
   }
-
-  let response: Response;
+  let parsed: URL;
   try {
-    response = await fetch(endpointUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      redirect: 'follow',
-      body: JSON.stringify({ action, ...payload }),
-    });
+    parsed = new URL(endpointUrl);
   } catch {
     throw new TrackerApiError(
+      'BACKEND_UNCONFIGURED',
+      'Apps Script endpoint URL is invalid. Verify VITE_APPS_SCRIPT_URL.'
+    );
+  }
+  const isLocalHost =
+    parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocalHost)) {
+    throw new TrackerApiError(
+      'BACKEND_UNCONFIGURED',
+      'Apps Script endpoint URL must use HTTPS.'
+    );
+  }
+  return endpointUrl;
+}
+
+function sanitizeNetworkDetail(err: unknown): string {
+  if (!(err instanceof Error) || !err.message) return '';
+  return err.message.replace(/https?:\/\/\S+/gi, '[url]').trim().slice(0, 120);
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (typeof DOMException !== 'undefined' &&
+      err instanceof DOMException &&
+      err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function postAppsScriptTracker<T>(
+  action: string,
+  payload: Record<string, unknown> = {}
+): Promise<T> {
+  const endpointUrl = validateAppsScriptEndpoint(APPS_SCRIPT_ENDPOINT);
+  const canRetry = IDEMPOTENT_READ_ACTIONS.has(action);
+  const maxAttempts = canRetry ? 2 : 1;
+  const serializedBody = JSON.stringify({ action, ...payload });
+
+  let response: Response | null = null;
+  let lastError: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TRACKER_REQUEST_TIMEOUT_MS);
+    try {
+      // Keep text/plain and body-carried token (no Authorization header) to avoid
+      // CORS OPTIONS preflights, which Google Apps Script Web Apps do not support.
+      response = await fetch(endpointUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        redirect: 'follow',
+        body: serializedBody,
+        signal: controller.signal,
+      });
+      lastError = null;
+      break;
+    } catch (err) {
+      lastError = err;
+      const shouldRetry =
+        attempt < maxAttempts &&
+        canRetry &&
+        !isAbortError(err) &&
+        !(typeof navigator !== 'undefined' && navigator.onLine === false);
+      if (shouldRetry) {
+        await waitMs(TRACKER_READ_RETRY_DELAY_MS);
+        continue;
+      }
+      break;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  if (!response) {
+    if (isAbortError(lastError)) {
+      const retryNote = canRetry
+        ? 'Please try again.'
+        : 'Before retrying, refresh to confirm whether your submission was already saved.';
+      throw new TrackerApiError(
+        'REQUEST_TIMEOUT',
+        `The authentication and tracker server took too long to respond. ${retryNote}`
+      );
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new TrackerApiError(
+        'NETWORK_ERROR',
+        'You appear to be offline. Check your internet connection and try again.'
+      );
+    }
+
+    const detail = sanitizeNetworkDetail(lastError);
+    const suffix = detail ? ` (${detail})` : '';
+    const duplicateHint = canRetry
+      ? ''
+      : ' If you were submitting a profile, refresh the list before retrying to avoid duplicates.';
+    throw new TrackerApiError(
       'NETWORK_ERROR',
-      'Unable to reach the authentication and tracker server. Check your connection and try again.'
+      `Unable to reach the authentication and tracker server${suffix}. Check your connection or verify the Apps Script deployment.${duplicateHint}`
     );
   }
 

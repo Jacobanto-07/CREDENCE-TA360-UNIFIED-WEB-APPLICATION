@@ -116,7 +116,9 @@ function dispatchProfileSubmissionAction_(action, body) {
         : profileAuth.role === 'SUPER_ADMIN' ||
           profileAuth.role === 'Admin' ||
           profileAuth.role === 'Manager' ||
-          profileAuth.role === 'Recruiter';
+          profileAuth.role === 'MANAGER' ||
+          profileAuth.role === 'Recruiter' ||
+          profileAuth.role === 'RECRUITER';
     if (!psAllowed) {
       throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
     }
@@ -232,10 +234,14 @@ function handleProfileCreate_(input, auth) {
     throw trackerError_('VALIDATION_ERROR', 'Candidate profile payload is required.');
   }
 
+  var ss = null;
+  var record = null;
+  var updatedBy = '';
+
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
+    ss = getTrackerSpreadsheet_();
     var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
     var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
     var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
@@ -261,7 +267,7 @@ function handleProfileCreate_(input, auth) {
     var isRecruiter =
       typeof isRecruiterRole_ === 'function'
         ? isRecruiterRole_(auth.role)
-        : auth.role === 'Recruiter';
+        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
 
     // Determine recruiterId strictly from authenticated session for Recruiters
     var recruiterId = isRecruiter
@@ -315,10 +321,10 @@ function handleProfileCreate_(input, auth) {
 
     var now = new Date().toISOString();
     var submissionId = generateTrackerId_('PRF');
-    var updatedBy = formatActorLabel_(auth);
+    updatedBy = formatActorLabel_(auth);
     var sourceRegistrationId = String(input.sourceRegistrationId || '').trim();
 
-    var record = {
+    record = {
       submissionId: submissionId,
       requirementId: requirementId,
       recruiterId: recruiterId,
@@ -348,13 +354,15 @@ function handleProfileCreate_(input, auth) {
     };
 
     profileSheet.appendRow(profileRecordToRow_(record));
-    if (typeof triggerInterviewAutomationStageHook_ === 'function') {
-      triggerInterviewAutomationStageHook_(ss, record.submissionId, 'Profile Submission', record.submissionId, updatedBy);
-    }
-    return { profile: record };
   } finally {
     lock.releaseLock();
   }
+
+  // Run non-blocking automation hook strictly after releasing the script lock
+  if (typeof triggerInterviewAutomationStageHook_ === 'function') {
+    triggerInterviewAutomationStageHook_(ss, record.submissionId, 'Profile Submission', record.submissionId, updatedBy);
+  }
+  return { profile: record };
 }
 
 function handleProfileUpdate_(input, auth) {
@@ -386,7 +394,7 @@ function handleProfileUpdate_(input, auth) {
     var isRecruiter =
       typeof isRecruiterRole_ === 'function'
         ? isRecruiterRole_(auth.role)
-        : auth.role === 'Recruiter';
+        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
     if (isRecruiter && current.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only edit your own submitted profiles.');
     }
@@ -476,7 +484,7 @@ function handleProfileList_(filters, auth) {
   var isRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter';
+      : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
 
   if (reqRequirementId) {
     var requirements = readRequirementsRows_(reqSheet);
@@ -529,7 +537,7 @@ function handleProfileGetById_(rawInput, auth) {
   var isRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter';
+      : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
   if (isRecruiter && profile.recruiterId !== auth.userId) {
     throw trackerError_('FORBIDDEN', 'You are not authorized to view this candidate profile.');
   }
@@ -569,7 +577,7 @@ function handleProfileListByRequirement_(rawInput, auth) {
   var isRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter';
+      : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
   if (isRecruiter && requirement.assignedRecruiterIds.indexOf(auth.userId) === -1) {
     throw trackerError_('FORBIDDEN', 'You are not assigned to requirement ' + requirementId + '.');
   }
@@ -601,10 +609,16 @@ function handleProfileUpdateStage_(input, auth) {
     throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
   }
 
+  var ss = null;
+  var actor = '';
+  var updated = null;
+  var changedEntries = [];
+  var fullHistory = [];
+
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
+    ss = getTrackerSpreadsheet_();
     var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
     var historySheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
 
@@ -621,17 +635,17 @@ function handleProfileUpdateStage_(input, auth) {
     var isRecruiter =
       typeof isRecruiterRole_ === 'function'
         ? isRecruiterRole_(auth.role)
-        : auth.role === 'Recruiter';
+        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
     if (isRecruiter && current.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only update stages on your own submitted profiles.');
     }
 
     var notes = String(input.notes || '').trim();
     var now = new Date().toISOString();
-    var actor = formatActorLabel_(auth);
-    var changedEntries = [];
+    actor = formatActorLabel_(auth);
+    changedEntries = [];
 
-    var updated = {
+    updated = {
       submissionId: current.submissionId,
       requirementId: current.requirementId,
       recruiterId: current.recruiterId,
@@ -751,34 +765,35 @@ function handleProfileUpdateStage_(input, auth) {
       ]);
     }
 
-    if (typeof triggerInterviewAutomationStageHook_ === 'function') {
-      for (var k = 0; k < changedEntries.length; k++) {
-        var ch = changedEntries[k];
-        if (ch.field === 'interviewStatus' && ch.newValue === 'Interviewed') {
-          triggerInterviewAutomationStageHook_(ss, updated.submissionId, 'Interview Completion', ch.historyId, actor);
-        } else if (ch.field === 'offerStatus' && ch.newValue === 'Offered') {
-          triggerInterviewAutomationStageHook_(ss, updated.submissionId, 'Offer', 'OFFER-' + updated.submissionId, actor);
-        } else if (ch.field === 'doj' && ch.newValue) {
-          triggerInterviewAutomationStageHook_(ss, updated.submissionId, 'Joining', 'JOIN-' + updated.submissionId + '-' + ch.newValue, actor);
-        }
-      }
-    }
-
-    var fullHistory = readStageHistoryRows_(historySheet).filter(function (h) {
+    fullHistory = readStageHistoryRows_(historySheet).filter(function (h) {
       return h.submissionId === submissionId;
     });
     fullHistory.sort(function (a, b) {
       return String(b.changedAt || '').localeCompare(String(a.changedAt || ''));
     });
-
-    return {
-      profile: updated,
-      history: fullHistory,
-      changedCount: changedEntries.length,
-    };
   } finally {
     lock.releaseLock();
   }
+
+  // Run non-blocking automation hooks strictly after releasing the script lock
+  if (typeof triggerInterviewAutomationStageHook_ === 'function') {
+    for (var k = 0; k < changedEntries.length; k++) {
+      var ch = changedEntries[k];
+      if (ch.field === 'interviewStatus' && ch.newValue === 'Interviewed') {
+        triggerInterviewAutomationStageHook_(ss, updated.submissionId, 'Interview Completion', ch.historyId, actor);
+      } else if (ch.field === 'offerStatus' && ch.newValue === 'Offered') {
+        triggerInterviewAutomationStageHook_(ss, updated.submissionId, 'Offer', 'OFFER-' + updated.submissionId, actor);
+      } else if (ch.field === 'doj' && ch.newValue) {
+        triggerInterviewAutomationStageHook_(ss, updated.submissionId, 'Joining', 'JOIN-' + updated.submissionId + '-' + ch.newValue, actor);
+      }
+    }
+  }
+
+  return {
+    profile: updated,
+    history: fullHistory,
+    changedCount: changedEntries.length,
+  };
 }
 
 function handleProfileGetStageHistory_(rawInput, auth) {
@@ -806,7 +821,7 @@ function handleProfileGetStageHistory_(rawInput, auth) {
   var isRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter';
+      : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
   if (isRecruiter && allProfiles[idx].recruiterId !== auth.userId) {
     throw trackerError_('FORBIDDEN', 'You are not authorized to view stage history for this profile.');
   }
@@ -833,7 +848,7 @@ function handleProfileGetSummary_(filters, auth) {
   var isRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter';
+      : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
   if (isRecruiter && reqRecruiterId && reqRecruiterId !== auth.userId) {
     throw trackerError_('FORBIDDEN', 'Recruiters can only view their own submission summary.');
   }
@@ -1225,7 +1240,7 @@ function filterProfiles_(profiles, filters, auth) {
   var isRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter';
+      : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
   var companyScope =
     typeof resolveEffectiveCompanyScope_ === 'function'
       ? resolveEffectiveCompanyScope_(auth, filters && filters.companyId)
@@ -1377,7 +1392,7 @@ function handleProfileGetResumeCorpus_(body, auth) {
   var isCorpusRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth && auth.role)
-      : Boolean(auth && auth.role === 'Recruiter');
+      : Boolean(auth && (auth.role === 'Recruiter' || auth.role === 'RECRUITER'));
   var rbacProfiles = allProfiles.filter(function (p) {
     if (corpusCompanyScope && (p.companyId || DEFAULT_COMPANY_ID) !== corpusCompanyScope) return false;
     if (isCorpusRecruiter && p.recruiterId !== auth.userId) return false;
@@ -1853,7 +1868,7 @@ function handleProfileMatchCandidates_(body, auth) {
   var isMatchRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth && auth.role)
-      : Boolean(auth && auth.role === 'Recruiter');
+      : Boolean(auth && (auth.role === 'Recruiter' || auth.role === 'RECRUITER'));
   var scope = isMatchRecruiter ? 'recruiter' : 'all';
   var corpus = handleProfileGetResumeCorpus_(
     { refreshCache: refreshCache, companyId: body && body.companyId },

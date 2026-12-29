@@ -100,6 +100,20 @@ export interface InterviewScheduleRecord {
   updatedBy: string;
 }
 
+export interface InviteDeliveryResult {
+  sent: boolean;
+  recipients: string[];
+  providerUsed: 'MailApp' | 'GmailApp' | 'none';
+  remainingQuota: number | null;
+  method: 'REQUEST' | 'CANCEL';
+  error: string;
+}
+
+export interface ScheduleMutationResult {
+  schedule: InterviewScheduleRecord;
+  inviteDelivery?: InviteDeliveryResult;
+}
+
 export interface ScheduleListResponse {
   schedules: InterviewScheduleRecord[];
   calendarConnection: CalendarConnectionMeta | null;

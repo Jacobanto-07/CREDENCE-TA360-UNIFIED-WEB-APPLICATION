@@ -16,6 +16,12 @@ import type {
   InterviewScheduleRecord,
   UpsertInterviewScheduleInput,
 } from '../../types/interviewAutomation';
+import {
+  defaultStartLocalInTimeZone,
+  formatDateTimeRangeInTimeZone,
+  localDateTimeInTimeZoneToUtcIso,
+  utcIsoToLocalDateTimeInput,
+} from '../../utils/interviewTime';
 
 interface InterviewSchedulerModalProps {
   open: boolean;
@@ -58,17 +64,8 @@ const TIMEZONES = [
   'Asia/Singapore',
 ];
 
-function toLocalDateTimeInputValue(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function defaultStartLocal(): string {
-  const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  d.setMinutes(0, 0, 0);
-  return toLocalDateTimeInputValue(d.toISOString());
+function defaultStartLocal(tz: string): string {
+  return defaultStartLocalInTimeZone(tz);
 }
 
 export function InterviewSchedulerModal({
@@ -87,9 +84,9 @@ export function InterviewSchedulerModal({
   const [submissionId, setSubmissionId] = useState('');
   const [roundName, setRoundName] = useState('Technical Round 1');
   const [roundNumber, setRoundNumber] = useState(1);
-  const [startLocal, setStartLocal] = useState(defaultStartLocal);
-  const [durationMinutes, setDurationMinutes] = useState(45);
   const [timezone, setTimezone] = useState('Asia/Kolkata');
+  const [startLocal, setStartLocal] = useState(() => defaultStartLocal('Asia/Kolkata'));
+  const [durationMinutes, setDurationMinutes] = useState(45);
   const [interviewerName, setInterviewerName] = useState('');
   const [interviewerEmail, setInterviewerEmail] = useState('');
   const [attendeeEmails, setAttendeeEmails] = useState('');
@@ -118,10 +115,11 @@ export function InterviewSchedulerModal({
     setOverrideConflict(false);
 
     if (editingSchedule) {
+      const targetTz = editingSchedule.timezone || 'Asia/Kolkata';
       setSubmissionId(editingSchedule.submissionId);
       setRoundName(editingSchedule.roundName);
       setRoundNumber(editingSchedule.roundNumber || 1);
-      setStartLocal(toLocalDateTimeInputValue(editingSchedule.startTimeIso));
+      setStartLocal(utcIsoToLocalDateTimeInput(editingSchedule.startTimeIso, targetTz));
       const sMs = Date.parse(editingSchedule.startTimeIso);
       const eMs = Date.parse(editingSchedule.endTimeIso);
       setDurationMinutes(
@@ -129,7 +127,7 @@ export function InterviewSchedulerModal({
           ? Math.max(15, Math.round((eMs - sMs) / 60000))
           : 45
       );
-      setTimezone(editingSchedule.timezone || 'Asia/Kolkata');
+      setTimezone(targetTz);
       setInterviewerName(editingSchedule.interviewerName);
       setInterviewerEmail(editingSchedule.interviewerEmail);
       setAttendeeEmails(editingSchedule.attendeeEmails || '');
@@ -142,9 +140,9 @@ export function InterviewSchedulerModal({
       setSubmissionId(preselectedSubmissionId || candidates[0]?.submissionId || '');
       setRoundName('Technical Round 1');
       setRoundNumber(1);
-      setStartLocal(defaultStartLocal());
-      setDurationMinutes(45);
       setTimezone('Asia/Kolkata');
+      setStartLocal(defaultStartLocal('Asia/Kolkata'));
+      setDurationMinutes(45);
       setInterviewerName('');
       setInterviewerEmail('');
       setAttendeeEmails('');
@@ -160,11 +158,15 @@ export function InterviewSchedulerModal({
 
   function computeIsoWindow(): { startTimeIso: string; endTimeIso: string } | null {
     if (!startLocal) return null;
-    const start = new Date(startLocal);
-    if (Number.isNaN(start.getTime())) return null;
-    const end = new Date(start.getTime() + durationMinutes * 60000);
-    return { startTimeIso: start.toISOString(), endTimeIso: end.toISOString() };
+    const startTimeIso = localDateTimeInTimeZoneToUtcIso(startLocal, timezone);
+    if (!startTimeIso) return null;
+    const startMs = Date.parse(startTimeIso);
+    if (!Number.isFinite(startMs)) return null;
+    const endTimeIso = new Date(startMs + durationMinutes * 60000).toISOString();
+    return { startTimeIso, endTimeIso };
   }
+
+  const previewWindow = computeIsoWindow();
 
   async function handleRunAvailabilityCheck() {
     setError(null);
@@ -421,6 +423,11 @@ export function InterviewSchedulerModal({
                 className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm font-mono text-slate-900 focus:border-blue-700 focus:outline-none"
                 required
               />
+              {previewWindow && (
+                <p className="text-[11px] text-slate-600 mt-1 font-mono">
+                  Saved as: {formatDateTimeRangeInTimeZone(previewWindow.startTimeIso, previewWindow.endTimeIso, timezone)}
+                </p>
+              )}
             </div>
 
             <div>

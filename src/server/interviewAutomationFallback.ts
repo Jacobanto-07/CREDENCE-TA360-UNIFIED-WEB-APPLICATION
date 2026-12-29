@@ -20,6 +20,10 @@ import type {
   InterviewScheduleRecord,
   MessageChannel,
 } from '../types/interviewAutomation.ts';
+import {
+  formatDateTimeRangeInTimeZone,
+  formatWallClockIsoNoOffset,
+} from '../utils/interviewTime.ts';
 
 export interface VerifiedTrackerActor {
   userId: string;
@@ -710,7 +714,7 @@ function buildDeterministicReply(context: ChatbotGroundedContext, isEscalated: b
   if (context.upcomingSchedules.length > 0) {
     const next = context.upcomingSchedules[0];
     parts.push(
-      `Next interview: ${next.roundName} on ${next.startTimeIso} (${next.timezone})${next.meetUrl ? ` — Join link: ${next.meetUrl}` : ''}.`
+      `Next interview: ${next.roundName} on ${formatDateTimeRangeInTimeZone(next.startTimeIso, next.endTimeIso, next.timezone)}${next.meetUrl ? ` — Join link: ${next.meetUrl}` : ''}.`
     );
   } else {
     parts.push(
@@ -1073,8 +1077,8 @@ export async function dispatchInterviewAutomationFallback(params: {
               },
               body: JSON.stringify({
                 schedules: emails,
-                startTime: { dateTime: startTimeIso.replace(/Z$/, ''), timeZone: timezone },
-                endTime: { dateTime: endTimeIso.replace(/Z$/, ''), timeZone: timezone },
+                startTime: { dateTime: formatWallClockIsoNoOffset(startTimeIso, timezone), timeZone: timezone },
+                endTime: { dateTime: formatWallClockIsoNoOffset(endTimeIso, timezone), timeZone: timezone },
                 availabilityViewInterval: 30,
               }),
             });
@@ -1258,8 +1262,8 @@ export async function dispatchInterviewAutomationFallback(params: {
           const gPayload: Record<string, unknown> = {
             summary: summaryTitle,
             description: eventDesc,
-            start: { dateTime: startTimeIso, timeZone: timezone },
-            end: { dateTime: endTimeIso, timeZone: timezone },
+            start: { dateTime: formatWallClockIsoNoOffset(startTimeIso, timezone), timeZone: timezone },
+            end: { dateTime: formatWallClockIsoNoOffset(endTimeIso, timezone), timeZone: timezone },
             attendees: allAttendees.map((email) => ({ email })),
           };
           if (!isPatch) {
@@ -1311,8 +1315,8 @@ export async function dispatchInterviewAutomationFallback(params: {
             body: JSON.stringify({
               subject: summaryTitle,
               body: { contentType: 'Text', content: eventDesc },
-              start: { dateTime: startTimeIso.replace(/Z$/, ''), timeZone: timezone },
-              end: { dateTime: endTimeIso.replace(/Z$/, ''), timeZone: timezone },
+              start: { dateTime: formatWallClockIsoNoOffset(startTimeIso, timezone), timeZone: timezone },
+              end: { dateTime: formatWallClockIsoNoOffset(endTimeIso, timezone), timeZone: timezone },
               attendees: allAttendees.map((email) => ({
                 emailAddress: { address: email },
                 type: 'required',
@@ -1380,7 +1384,19 @@ export async function dispatchInterviewAutomationFallback(params: {
 
       ensureConversationForProfile(state, profile, 'Interview Scheduling');
       await writeStateFile(state, dataDir);
-      return { schedule: record, companyName, jobTitle };
+      const sendInvites = body.sendInvites !== false;
+      const inviteDelivery = sendInvites
+        ? {
+            sent: false,
+            recipients: allAttendees,
+            providerUsed: 'none' as const,
+            remainingQuota: null,
+            method: 'REQUEST' as const,
+            error:
+              'Email invitations are sent by Google Apps Script MailApp. Deploy the latest docs/Code.interviewAutomation.gs to dispatch .ics email invitations.',
+          }
+        : undefined;
+      return { schedule: record, companyName, jobTitle, inviteDelivery };
     }
 
     if (action === 'tracker.schedule.cancel') {
@@ -1424,7 +1440,22 @@ export async function dispatchInterviewAutomationFallback(params: {
       target.updatedAt = new Date().toISOString();
       target.updatedBy = actorLabel;
       await writeStateFile(state, dataDir);
-      return { schedule: target };
+      return {
+        schedule: target,
+        inviteDelivery: {
+          sent: false,
+          recipients: dedupeEmails([
+            target.candidateEmail,
+            target.interviewerEmail,
+            ...parseEmailList(target.attendeeEmails),
+          ]),
+          providerUsed: 'none' as const,
+          remainingQuota: null,
+          method: 'CANCEL' as const,
+          error:
+            'Cancellation email invitations are sent by Google Apps Script MailApp. Deploy the latest docs/Code.interviewAutomation.gs to dispatch .ics cancellation emails.',
+        },
+      };
     }
 
     if (action === 'tracker.schedule.complete') {
@@ -1689,7 +1720,7 @@ export async function dispatchInterviewAutomationFallback(params: {
             companyName: reqObj?.companyName || 'Credence TA360',
             roundName: matchedSched?.roundName || 'Interview',
             interviewTime: matchedSched
-              ? `${matchedSched.startTimeIso} (${matchedSched.timezone})`
+              ? formatDateTimeRangeInTimeZone(matchedSched.startTimeIso, matchedSched.endTimeIso, matchedSched.timezone)
               : '',
             meetUrl: matchedSched?.meetUrl || '',
             joiningDate: p.doj || 'TBD',

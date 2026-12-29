@@ -15,6 +15,7 @@ import type {
   InterviewScheduleRecord,
   MessageChannel,
   ScheduleListResponse,
+  ScheduleMutationResult,
   UpsertInterviewScheduleInput,
 } from '../types/interviewAutomation';
 
@@ -388,38 +389,47 @@ export async function fetchInterviewSchedules(
 export async function createInterviewSchedule(
   token: string,
   input: UpsertInterviewScheduleInput
-): Promise<InterviewScheduleRecord> {
+): Promise<ScheduleMutationResult> {
   requireToken(token);
-  const res = await postInterviewAutomationAction<{ schedule: InterviewScheduleRecord }>(
+  const res = await postInterviewAutomationAction<ScheduleMutationResult>(
     'tracker.schedule.create',
     { token, ...input }
   );
-  return res.schedule;
+  return {
+    schedule: res.schedule,
+    inviteDelivery: res.inviteDelivery,
+  };
 }
 
 export async function rescheduleInterviewSchedule(
   token: string,
   input: UpsertInterviewScheduleInput & { scheduleId: string }
-): Promise<InterviewScheduleRecord> {
+): Promise<ScheduleMutationResult> {
   requireToken(token);
-  const res = await postInterviewAutomationAction<{ schedule: InterviewScheduleRecord }>(
+  const res = await postInterviewAutomationAction<ScheduleMutationResult>(
     'tracker.schedule.reschedule',
     { token, ...input }
   );
-  return res.schedule;
+  return {
+    schedule: res.schedule,
+    inviteDelivery: res.inviteDelivery,
+  };
 }
 
 export async function cancelInterviewSchedule(
   token: string,
   scheduleId: string,
   reason: string
-): Promise<InterviewScheduleRecord> {
+): Promise<ScheduleMutationResult> {
   requireToken(token);
-  const res = await postInterviewAutomationAction<{ schedule: InterviewScheduleRecord }>(
+  const res = await postInterviewAutomationAction<ScheduleMutationResult>(
     'tracker.schedule.cancel',
     { token, scheduleId, reason }
   );
-  return res.schedule;
+  return {
+    schedule: res.schedule,
+    inviteDelivery: res.inviteDelivery,
+  };
 }
 
 export async function completeInterviewSchedule(

@@ -6,6 +6,11 @@ import {
   Video,
 } from 'lucide-react';
 import type { InterviewScheduleRecord } from '../../types/interviewAutomation';
+import {
+  formatDateKeyInTimeZone,
+  formatLocalDateKey,
+  formatTimeInTimeZone,
+} from '../../utils/interviewTime';
 
 interface InterviewCalendarViewProps {
   schedules: InterviewScheduleRecord[];
@@ -93,7 +98,7 @@ export function InterviewCalendarView({
       const dNum = daysInPrevMonth - i;
       const prevDate = new Date(year, month - 1, dNum);
       days.push({
-        dateStr: prevDate.toISOString().split('T')[0],
+        dateStr: formatLocalDateKey(prevDate),
         dayNum: dNum,
         isCurrentMonth: false,
       });
@@ -103,7 +108,7 @@ export function InterviewCalendarView({
     for (let i = 1; i <= daysInMonth; i++) {
       const currDate = new Date(year, month, i);
       days.push({
-        dateStr: currDate.toISOString().split('T')[0],
+        dateStr: formatLocalDateKey(currDate),
         dayNum: i,
         isCurrentMonth: true,
       });
@@ -115,7 +120,7 @@ export function InterviewCalendarView({
     for (let i = 1; i <= remaining; i++) {
       const nextDate = new Date(year, month + 1, i);
       days.push({
-        dateStr: nextDate.toISOString().split('T')[0],
+        dateStr: formatLocalDateKey(nextDate),
         dayNum: i,
         isCurrentMonth: false,
       });
@@ -137,7 +142,7 @@ export function InterviewCalendarView({
       const d = new Date(start);
       d.setDate(start.getDate() + i);
       days.push({
-        dateStr: d.toISOString().split('T')[0],
+        dateStr: formatLocalDateKey(d),
         label: d.toLocaleDateString(undefined, { weekday: 'short', month: 'numeric', day: 'numeric' }),
         dateObj: d,
       });
@@ -145,11 +150,11 @@ export function InterviewCalendarView({
     return days;
   }, [currentDate, viewMode]);
 
-  // Helper to map schedules to date strings
+  // Helper to map schedules to date strings strictly inside each interview's own timezone
   const schedulesByDate = useMemo(() => {
     const map = new Map<string, InterviewScheduleRecord[]>();
     for (const s of schedules) {
-      const datePart = s.startTimeIso.split('T')[0];
+      const datePart = formatDateKeyInTimeZone(s.startTimeIso, s.timezone);
       if (!datePart) continue;
       const list = map.get(datePart) || [];
       list.push(s);
@@ -252,7 +257,7 @@ export function InterviewCalendarView({
           <div className="grid grid-cols-7 auto-rows-fr divide-x divide-y divide-slate-200 bg-slate-200">
             {monthDays.map((cell, idx) => {
               const daySchedules = schedulesByDate.get(cell.dateStr) || [];
-              const isToday = cell.dateStr === new Date().toISOString().split('T')[0];
+              const isToday = cell.dateStr === formatLocalDateKey(new Date());
 
               return (
                 <div
@@ -283,10 +288,7 @@ export function InterviewCalendarView({
                   <div className="flex-1 space-y-1 overflow-y-auto max-h-[88px]">
                     {daySchedules.map((s) => {
                       const isActive = s.scheduleStatus === 'Scheduled' || s.scheduleStatus === 'Rescheduled';
-                      const timeStr = new Date(s.startTimeIso).toLocaleTimeString(undefined, {
-                        hour: 'numeric',
-                        minute: '2-digit',
-                      });
+                      const timeStr = formatTimeInTimeZone(s.startTimeIso, s.timezone);
                       return (
                         <button
                           key={s.scheduleId}
@@ -322,7 +324,7 @@ export function InterviewCalendarView({
         <div className="grid grid-cols-1 sm:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-slate-200">
           {weekDays.map((wd) => {
             const daySchedules = schedulesByDate.get(wd.dateStr) || [];
-            const isToday = wd.dateStr === new Date().toISOString().split('T')[0];
+            const isToday = wd.dateStr === formatLocalDateKey(new Date());
 
             return (
               <div key={wd.dateStr} className="bg-white p-3 min-h-[360px] flex flex-col gap-2">
@@ -336,10 +338,7 @@ export function InterviewCalendarView({
                     <p className="text-[11px] text-slate-400 text-center py-6">No interviews</p>
                   ) : (
                     daySchedules.map((s) => {
-                      const timeStr = new Date(s.startTimeIso).toLocaleTimeString(undefined, {
-                        hour: 'numeric',
-                        minute: '2-digit',
-                      });
+                      const timeStr = formatTimeInTimeZone(s.startTimeIso, s.timezone);
                       return (
                         <button
                           key={s.scheduleId}
@@ -369,7 +368,7 @@ export function InterviewCalendarView({
       {viewMode === 'day' && (
         <div className="p-5 space-y-3">
           {(() => {
-            const dateStr = currentDate.toISOString().split('T')[0];
+            const dateStr = formatLocalDateKey(currentDate);
             const daySchedules = schedulesByDate.get(dateStr) || [];
 
             return (
@@ -398,8 +397,8 @@ export function InterviewCalendarView({
                 ) : (
                   <div className="space-y-3">
                     {daySchedules.map((s) => {
-                      const startTime = new Date(s.startTimeIso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-                      const endTime = new Date(s.endTimeIso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+                      const startTime = formatTimeInTimeZone(s.startTimeIso, s.timezone);
+                      const endTime = formatTimeInTimeZone(s.endTimeIso, s.timezone);
 
                       return (
                         <div
