@@ -597,8 +597,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
               {state.users
                 .filter(
                   (u) =>
-                    u.role === 'Recruiter' ||
-                    u.role === 'RECRUITER' ||
+                    String(u.role || '').trim().toUpperCase() === 'RECRUITER' ||
                     profiles.some((p) => p.recruiterId === u.userId)
                 )
                 .map((u) => (

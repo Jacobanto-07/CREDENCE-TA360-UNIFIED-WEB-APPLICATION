@@ -169,7 +169,7 @@ function dispatchOffersOnboardingAction_(action, body) {
     var ooAuth =
       typeof enforcePhase1UnmigratedModuleGate_ === 'function'
         ? authorizeTracker_(body)
-        : authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER', 'Recruiter', 'RECRUITER']);
+        : authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
     if (typeof enforcePhase1UnmigratedModuleGate_ === 'function') {
       enforcePhase1UnmigratedModuleGate_(ooAuth, 'Offers & Onboarding');
     }
@@ -179,9 +179,8 @@ function dispatchOffersOnboardingAction_(action, body) {
           isCompanyAdminRole_(ooAuth.role) ||
           isRecruiterRole_(ooAuth.role)
         : ooAuth.role === 'SUPER_ADMIN' ||
-          ooAuth.role === 'Admin' ||
-          ooAuth.role === 'Manager' ||
-          ooAuth.role === 'Recruiter';
+          ooAuth.role === 'ADMIN_MANAGER' ||
+          ooAuth.role === 'RECRUITER';
     if (!ooAllowed) {
       throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
     }
@@ -190,9 +189,7 @@ function dispatchOffersOnboardingAction_(action, body) {
       var isOoAdmin =
         typeof isPlatformAdminRole_ === 'function'
           ? isPlatformAdminRole_(ooAuth.role) || isCompanyAdminRole_(ooAuth.role)
-          : ooAuth.role === 'SUPER_ADMIN' ||
-            ooAuth.role === 'Admin' ||
-            ooAuth.role === 'Manager';
+          : ooAuth.role === 'SUPER_ADMIN' || ooAuth.role === 'ADMIN_MANAGER';
       if (!ooAuth || !isOoAdmin) {
         throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
       }
@@ -326,7 +323,7 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
   var isAdmin =
     typeof isPlatformAdminRole_ === 'function'
       ? isPlatformAdminRole_(auth.role) || isCompanyAdminRole_(auth.role)
-      : auth.role === 'SUPER_ADMIN' || auth.role === 'Admin' || auth.role === 'Manager';
+      : auth.role === 'SUPER_ADMIN' || auth.role === 'ADMIN_MANAGER';
   var companyScope =
     typeof resolveEffectiveCompanyScope_ === 'function'
       ? resolveEffectiveCompanyScope_(auth, requestedCompanyId)
@@ -568,7 +565,7 @@ function handleOoUpsertInterview_(input, auth) {
     var isRecruiter =
       typeof isRecruiterRole_ === 'function'
         ? isRecruiterRole_(auth.role)
-        : auth.role === 'Recruiter';
+        : auth.role === 'RECRUITER';
     if (isRecruiter && profile.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only record interviews for your own submitted candidates.');
     }
@@ -1130,7 +1127,7 @@ function handleOoUpsertDocument_(input, auth) {
   var isDocRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter';
+      : auth.role === 'RECRUITER';
   // Only Admin/Manager/SUPER_ADMIN can verify or reject documents; Recruiters can collect/submit documents on their own accepted candidates
   if (isDocRecruiter && (requestedStatus === 'Verified' || requestedStatus === 'Rejected')) {
     throw trackerError_('FORBIDDEN', 'Only Admins can mark documents as Verified or Rejected.');

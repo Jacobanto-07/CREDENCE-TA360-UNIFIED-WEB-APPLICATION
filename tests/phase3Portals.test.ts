@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  ADMIN_NAV_ITEMS,
+  ADMIN_MANAGER_NAV_ITEMS,
   MANAGER_NAV_ITEMS,
   RECRUITER_NAV_ITEMS,
   SUPER_ADMIN_NAV_ITEMS,
@@ -11,43 +11,65 @@ import {
   getWorkspaceBasePath,
 } from '../src/config/portalModules.ts';
 import { getPortalPathForRole } from '../src/context/AuthContext.tsx';
+import {
+  getRoleDisplayLabel,
+  isAdminManagerRole,
+  isRecruiterRole,
+  isSuperAdminRole,
+  normalizeAuthRole,
+} from '../src/utils/authAccess.ts';
 import { getActiveRecruiters } from '../src/utils/trackerCalculations.ts';
 
 function read(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
 }
 
-test('Portal routing maps SUPER_ADMIN, MANAGER/Manager, Admin, and Recruiter/RECRUITER cleanly', () => {
+test('Portal routing maps canonical SUPER_ADMIN, ADMIN_MANAGER, and RECRUITER cleanly (and normalizes legacy strings safely)', () => {
   assert.equal(getPortalPathForRole('SUPER_ADMIN'), '/super-admin');
-  assert.equal(getPortalPathForRole('MANAGER'), '/manager');
-  assert.equal(getPortalPathForRole('Manager'), '/manager');
-  assert.equal(getPortalPathForRole('Admin'), '/admin');
-  assert.equal(getPortalPathForRole('Recruiter'), '/recruiter');
+  assert.equal(getPortalPathForRole('ADMIN_MANAGER'), '/manager');
   assert.equal(getPortalPathForRole('RECRUITER'), '/recruiter');
+  // Legacy read-time strings never elevate to SUPER_ADMIN
+  assert.equal(getPortalPathForRole('Admin' as any), '/manager');
+  assert.equal(getPortalPathForRole('Manager' as any), '/manager');
+  assert.equal(getPortalPathForRole('MANAGER' as any), '/manager');
+  assert.equal(getPortalPathForRole('Recruiter' as any), '/recruiter');
+
+  assert.equal(normalizeAuthRole('Admin'), 'ADMIN_MANAGER');
+  assert.equal(normalizeAuthRole('Manager'), 'ADMIN_MANAGER');
+  assert.equal(normalizeAuthRole('MANAGER'), 'ADMIN_MANAGER');
+  assert.equal(normalizeAuthRole('ADMIN_MANAGER'), 'ADMIN_MANAGER');
+  assert.equal(normalizeAuthRole('Recruiter'), 'RECRUITER');
+  assert.equal(isSuperAdminRole('ADMIN_MANAGER'), false);
+  assert.equal(isAdminManagerRole('Admin'), true);
+  assert.equal(isRecruiterRole('RECRUITER'), true);
+
+  assert.equal(getRoleDisplayLabel('SUPER_ADMIN'), 'Super Admin');
+  assert.equal(getRoleDisplayLabel('ADMIN_MANAGER'), 'Admin / Manager');
+  assert.equal(getRoleDisplayLabel('RECRUITER'), 'Recruiter');
 
   assert.equal(getWorkspaceBasePath('/super-admin/requirements'), '/super-admin');
   assert.equal(getWorkspaceBasePath('/manager/profiles'), '/manager');
-  assert.equal(getWorkspaceBasePath('/admin/reports'), '/admin');
+  assert.equal(getWorkspaceBasePath('/admin/reports'), '/manager');
   assert.equal(getWorkspaceBasePath('/recruiter/offers-onboarding'), '/recruiter');
 
   assert.equal(getPortalLabelFromPath('/super-admin'), 'Super Admin Portal');
-  assert.equal(getPortalLabelFromPath('/manager'), 'Manager Portal');
-  assert.equal(getPortalLabelFromPath('/admin'), 'Admin Portal');
+  assert.equal(getPortalLabelFromPath('/manager'), 'Admin / Manager Portal');
   assert.equal(getPortalLabelFromPath('/recruiter'), 'Recruiter Portal');
 });
 
-test('Role navigation menus expose SUPER_ADMIN, MANAGER, Admin, and Recruiter Offers & Onboarding without targets or Job Distribution', () => {
+test('Role navigation menus expose SUPER_ADMIN, ADMIN_MANAGER, and RECRUITER without separate client Admin menu, targets, or Job Distribution', () => {
+  assert.equal(MANAGER_NAV_ITEMS, ADMIN_MANAGER_NAV_ITEMS);
   assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/companies'));
   assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/settings'));
   assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/offers-onboarding'));
-  assert.ok(MANAGER_NAV_ITEMS.some((i) => i.path === '/manager/offers-onboarding'));
-  assert.ok(ADMIN_NAV_ITEMS.some((i) => i.path === '/admin/offers-onboarding'));
+  assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/clients'));
+  assert.ok(ADMIN_MANAGER_NAV_ITEMS.some((i) => i.path === '/manager/offers-onboarding'));
+  assert.ok(!ADMIN_MANAGER_NAV_ITEMS.some((i) => i.id === 'clients'));
   assert.ok(RECRUITER_NAV_ITEMS.some((i) => i.path === '/recruiter/offers-onboarding'));
 
   for (const list of [
     SUPER_ADMIN_NAV_ITEMS,
-    MANAGER_NAV_ITEMS,
-    ADMIN_NAV_ITEMS,
+    ADMIN_MANAGER_NAV_ITEMS,
     RECRUITER_NAV_ITEMS,
   ]) {
     assert.ok(!list.some((i) => /target/i.test(i.id) || /target/i.test(i.label)));
@@ -55,17 +77,18 @@ test('Role navigation menus expose SUPER_ADMIN, MANAGER, Admin, and Recruiter Of
   }
 });
 
-test('App.tsx mounts /super-admin, /manager, /admin, and /recruiter portals with expected role guards', () => {
+test('App.tsx mounts /super-admin, /manager, and /recruiter portals with canonical 3-role guards and redirects legacy /admin', () => {
   const app = read('src/App.tsx');
   assert.match(app, /allowedRoles=\{\['SUPER_ADMIN'\]\}/);
   assert.match(app, /path="\/super-admin" element=\{<SuperAdminLayout \/>\}/);
+  assert.match(app, /allowedRoles=\{\['ADMIN_MANAGER'\]\}/);
   assert.match(app, /path="\/manager" element=\{<ManagerLayout \/>\}/);
-  assert.match(app, /path="\/admin" element=\{<AdminLayout \/>\}/);
-  assert.match(app, /allowedRoles=\{\['Recruiter', 'RECRUITER'\]\}/);
+  assert.match(app, /path="\/admin" element=\{<Navigate to="\/manager" replace \/>\}/);
+  assert.match(app, /allowedRoles=\{\['RECRUITER'\]\}/);
   assert.match(app, /path="offers-onboarding" element=\{<OffersOnboardingPage mode="recruiter" \/>\}/);
 });
 
-test('Shared pages and widgets avoid hardcoded /admin links so SUPER_ADMIN and MANAGER stay in their own portals', () => {
+test('Shared pages and widgets avoid hardcoded /admin links so SUPER_ADMIN and ADMIN_MANAGER stay in their own portals', () => {
   const files = [
     'src/pages/admin/AdminDashboardPage.tsx',
     'src/pages/admin/RequirementsPage.tsx',
@@ -95,16 +118,18 @@ test('Company selector scope flows to dashboard widgets, recruiter management, a
   assert.match(read('src/components/interviews/UpcomingInterviewsWidget.tsx'), /companyScopeFilter/);
   assert.match(read('src/components/profiles/ProfilePipelineSummaryCard.tsx'), /companyId: companyScopeFilter/);
   assert.match(read('src/pages/admin/RecruitersPage.tsx'), /id="user-company"/);
+  assert.match(read('src/pages/admin/RecruitersPage.tsx'), /value="ADMIN_MANAGER"/);
+  assert.ok(!read('src/pages/admin/RecruitersPage.tsx').includes('Admin (Legacy)'));
   assert.match(read('src/pages/admin/RequirementFormPage.tsx'), /id="req-company-id"/);
 });
 
-test('getActiveRecruiters includes both Recruiter and RECRUITER role aliases', () => {
+test('getActiveRecruiters includes canonical RECRUITER and safely handles legacy Recruiter strings', () => {
   const active = getActiveRecruiters([
     {
       userId: 'U1',
       name: 'Legacy Recruiter',
       email: 'u1@test.com',
-      role: 'Recruiter',
+      role: 'Recruiter' as any,
       status: 'Active',
       createdAt: '',
     },
@@ -126,9 +151,9 @@ test('getActiveRecruiters includes both Recruiter and RECRUITER role aliases', (
     },
     {
       userId: 'U4',
-      name: 'Company Manager',
+      name: 'Company Admin Manager',
       email: 'u4@test.com',
-      role: 'MANAGER',
+      role: 'ADMIN_MANAGER',
       status: 'Active',
       createdAt: '',
     },

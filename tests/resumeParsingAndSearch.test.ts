@@ -191,7 +191,7 @@ test('ProfileSubmissions.gs allows RBAC-scoped Recruiter resume search and handl
 
   assert.match(
     gs,
-    /authorizeTracker_\(body, \['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER', 'Recruiter', 'RECRUITER'\]\)/
+    /authorizeTracker_\(body, \['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER'\]\)/
   );
   assert.match(gs, /if \(isCorpusRecruiter && p\.recruiterId !== auth\.userId\) return false;/);
   assert.match(gs, /mimeType === 'application\/msword'/);

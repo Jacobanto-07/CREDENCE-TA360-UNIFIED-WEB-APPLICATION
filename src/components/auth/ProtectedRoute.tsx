@@ -1,19 +1,14 @@
 import { Loader2 } from 'lucide-react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import type { AuthUser, UserRole } from '../../types/auth';
+import type { UserRole } from '../../types/auth';
+import {
+  CLIENTS_SUPER_ADMIN_EMAIL,
+  isClientsSuperAdminUser,
+  normalizeAuthEmail,
+} from '../../utils/authAccess';
 
-export const CLIENTS_SUPER_ADMIN_EMAIL = 'jacoban335@gmail.com';
-
-export function isClientsSuperAdminUser(
-  user: Pick<AuthUser, 'role' | 'email'> | null | undefined
-): boolean {
-  if (!user) return false;
-  return (
-    user.role === 'SUPER_ADMIN' &&
-    String(user.email || '').trim().toLowerCase() === CLIENTS_SUPER_ADMIN_EMAIL
-  );
-}
+export { CLIENTS_SUPER_ADMIN_EMAIL, isClientsSuperAdminUser };
 
 interface ProtectedRouteProps {
   allowedRoles?: readonly UserRole[];
@@ -59,10 +54,10 @@ export function ProtectedRoute({ allowedRoles, allowedEmails }: ProtectedRoutePr
   }
 
   if (allowedEmails && allowedEmails.length > 0) {
-    const normalizedEmail = String(user?.email || '').trim().toLowerCase();
-    const emailAllowed = allowedEmails.some(
-      (email) => email.trim().toLowerCase() === normalizedEmail
-    );
+    const normalizedEmail = normalizeAuthEmail(user?.email);
+    const emailAllowed =
+      Boolean(normalizedEmail) &&
+      allowedEmails.some((email) => normalizeAuthEmail(email) === normalizedEmail);
     if (!emailAllowed) {
       return (
         <Navigate

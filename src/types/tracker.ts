@@ -1,4 +1,4 @@
-export type TrackerRole = 'SUPER_ADMIN' | 'Admin' | 'Manager' | 'MANAGER' | 'Recruiter' | 'RECRUITER';
+export type TrackerRole = 'SUPER_ADMIN' | 'ADMIN_MANAGER' | 'RECRUITER';
 export type UserStatus = 'Active' | 'Inactive';
 export type CompanyStatus = 'Active' | 'Inactive';
 export type RequirementPriority = 'High' | 'Medium' | 'Low';

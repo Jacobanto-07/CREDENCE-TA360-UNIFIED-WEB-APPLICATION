@@ -249,7 +249,7 @@ function dispatchInterviewAutomationAction_(action, body) {
     var iaAuth =
       typeof enforcePhase1UnmigratedModuleGate_ === 'function'
         ? authorizeTracker_(body)
-        : authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER', 'Recruiter', 'RECRUITER']);
+        : authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
     if (typeof enforcePhase1UnmigratedModuleGate_ === 'function') {
       enforcePhase1UnmigratedModuleGate_(iaAuth, 'Interview Automation');
     }
@@ -259,10 +259,7 @@ function dispatchInterviewAutomationAction_(action, body) {
           isCompanyAdminRole_(iaAuth.role) ||
           isRecruiterRole_(iaAuth.role)
         : iaAuth.role === 'SUPER_ADMIN' ||
-          iaAuth.role === 'Admin' ||
-          iaAuth.role === 'Manager' ||
-          iaAuth.role === 'MANAGER' ||
-          iaAuth.role === 'Recruiter' ||
+          iaAuth.role === 'ADMIN_MANAGER' ||
           iaAuth.role === 'RECRUITER';
     if (!iaAllowed) {
       throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
@@ -272,10 +269,7 @@ function dispatchInterviewAutomationAction_(action, body) {
       var isIaAdmin =
         typeof isPlatformAdminRole_ === 'function'
           ? isPlatformAdminRole_(iaAuth.role) || isCompanyAdminRole_(iaAuth.role)
-          : iaAuth.role === 'SUPER_ADMIN' ||
-            iaAuth.role === 'Admin' ||
-            iaAuth.role === 'Manager' ||
-            iaAuth.role === 'MANAGER';
+          : iaAuth.role === 'SUPER_ADMIN' || iaAuth.role === 'ADMIN_MANAGER';
       if (!iaAuth || !isIaAdmin) {
         throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
       }
@@ -1231,7 +1225,7 @@ function handleIaListSchedules_(body, auth) {
   var isRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
+      : auth.role === 'RECRUITER';
 
   schedules = schedules.filter(function (s) {
     if (companyScope && (s.companyId || iaLegacyCompanyFallback_()) !== companyScope) return false;
@@ -1369,7 +1363,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       var isReschedRecruiter =
         typeof isRecruiterRole_ === 'function'
           ? isRecruiterRole_(auth.role)
-          : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
+          : auth.role === 'RECRUITER';
       if (isReschedRecruiter && existing.recruiterId !== auth.userId) {
         throw trackerError_('FORBIDDEN', 'You can only reschedule interviews for your own candidates.');
       }
@@ -1414,7 +1408,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     var isSchedRecruiter =
       typeof isRecruiterRole_ === 'function'
         ? isRecruiterRole_(auth.role)
-        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
+        : auth.role === 'RECRUITER';
     if (isSchedRecruiter && profile.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only schedule interviews for your own submitted candidates.');
     }
@@ -1670,7 +1664,7 @@ function handleIaCancelSchedule_(body, auth) {
     var isCancelRecruiter =
       typeof isRecruiterRole_ === 'function'
         ? isRecruiterRole_(auth.role)
-        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
+        : auth.role === 'RECRUITER';
     if (isCancelRecruiter && target.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only cancel interviews for your own candidates.');
     }
@@ -1772,7 +1766,7 @@ function handleIaCompleteSchedule_(body, auth) {
     var isCompleteRecruiter =
       typeof isRecruiterRole_ === 'function'
         ? isRecruiterRole_(auth.role)
-        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
+        : auth.role === 'RECRUITER';
     if (isCompleteRecruiter && target.recruiterId !== auth.userId) {
       throw trackerError_('FORBIDDEN', 'You can only update interviews for your own candidates.');
     }
@@ -2284,7 +2278,7 @@ function handleIaFollowupOverview_(body, auth) {
   var isOverviewRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter';
+      : auth.role === 'RECRUITER';
 
   if (companyScope) {
     rules = rules.filter(function (r) {
@@ -3043,7 +3037,7 @@ function findAuthorizedProfile_(ss, submissionId, auth) {
   var isAuthRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
-      : auth.role === 'Recruiter';
+      : auth.role === 'RECRUITER';
   if (isAuthRecruiter && profile.recruiterId !== auth.userId) {
     throw trackerError_('FORBIDDEN', 'You can only manage records for your own submitted candidates.');
   }

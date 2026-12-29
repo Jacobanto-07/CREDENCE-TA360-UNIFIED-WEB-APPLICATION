@@ -109,7 +109,7 @@ export function computeDashboardSummary(
 ): DashboardSummary {
   const activeRequirements = state.requirements.filter((r) => r.status === 'Open');
   const activeRecruiters = state.users.filter(
-    (u) => (u.role === 'Recruiter' || u.role === 'RECRUITER') && u.status === 'Active'
+    (u) => String(u.role || '').trim().toUpperCase() === 'RECRUITER' && u.status === 'Active'
   );
 
   const uniqueTargets = dedupeTargets(state.targets).filter(
@@ -145,7 +145,7 @@ export function computeRecruiterPerformance(
 ): RecruiterPerformanceRow[] {
   const recruiters = state.users.filter(
     (u) =>
-      (u.role === 'Recruiter' || u.role === 'RECRUITER') &&
+      String(u.role || '').trim().toUpperCase() === 'RECRUITER' &&
       (!scopedRecruiterId || u.userId === scopedRecruiterId)
   );
 
@@ -284,7 +284,7 @@ export function computeDateBreakdown(
 
 export function getActiveRecruiters(users: TrackerUser[]): TrackerUser[] {
   return users.filter(
-    (u) => (u.role === 'Recruiter' || u.role === 'RECRUITER') && u.status === 'Active'
+    (u) => String(u.role || '').trim().toUpperCase() === 'RECRUITER' && u.status === 'Active'
   );
 }
 
@@ -359,7 +359,7 @@ export function computeMonthlyRecruiterTargets(
   const monthPrefix = toMonthPrefix(month, year);
   const recruiters = state.users.filter(
     (u) =>
-      (u.role === 'Recruiter' || u.role === 'RECRUITER') &&
+      String(u.role || '').trim().toUpperCase() === 'RECRUITER' &&
       (!scopedRecruiterId || u.userId === scopedRecruiterId)
   );
 

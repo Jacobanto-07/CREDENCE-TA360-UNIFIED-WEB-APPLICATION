@@ -6,11 +6,17 @@ import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/porta
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import type { TrackerRole, TrackerUser, UserStatus } from '../../types/tracker';
+import {
+  getRoleDisplayLabel,
+  isAdminManagerRole,
+  isRecruiterRole,
+  normalizeAuthRole,
+} from '../../utils/authAccess';
 
 export function RecruitersPage() {
   const { user, hasRole } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
-  const isAdmin = hasRole(['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER']);
+  const isAdmin = hasRole(['SUPER_ADMIN', 'ADMIN_MANAGER']);
   const { state, companies, selectedCompanyId, saveUser } = useTracker();
   const location = useLocation();
   const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
@@ -18,7 +24,7 @@ export function RecruitersPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<TrackerRole>('Recruiter');
+  const [role, setRole] = useState<TrackerRole>('RECRUITER');
   const [status, setStatus] = useState<UserStatus>('Active');
   const [companyId, setCompanyId] = useState<string>('');
   const [saving, setSaving] = useState(false);
@@ -60,7 +66,7 @@ export function RecruitersPage() {
     setEditingId(null);
     setName('');
     setEmail('');
-    setRole('Recruiter');
+    setRole('RECRUITER');
     setStatus('Active');
     if (isSuperAdmin) {
       setCompanyId(
@@ -75,7 +81,7 @@ export function RecruitersPage() {
     setEditingId(u.userId);
     setName(u.name);
     setEmail(u.email);
-    setRole(u.role);
+    setRole(normalizeAuthRole(u.role));
     setStatus(u.status);
     if (isSuperAdmin) {
       setCompanyId(u.companyId ?? companies[0]?.companyId ?? '');
@@ -154,7 +160,11 @@ export function RecruitersPage() {
       >
         <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200">
           <h2 className="font-display text-base font-semibold text-slate-900">
-            {editingId ? 'Edit Team Member' : 'Add Recruiter / Admin'}
+            {editingId
+              ? 'Edit Team Member'
+              : isSuperAdmin
+                ? 'Add Recruiter / Admin / Manager'
+                : 'Add Recruiter'}
           </h2>
           {editingId && (
             <button
@@ -232,10 +242,16 @@ export function RecruitersPage() {
               onChange={(e) => setRole(e.target.value as TrackerRole)}
               className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
             >
-              <option value="Recruiter">Recruiter</option>
-              <option value="MANAGER">Manager</option>
-              <option value="Admin">Admin (Legacy)</option>
+              <option value="RECRUITER">Recruiter</option>
+              {isSuperAdmin && companyId !== 'COMP-DEFAULT' && (
+                <option value="ADMIN_MANAGER">Admin / Manager</option>
+              )}
             </select>
+            {isSuperAdmin && companyId === 'COMP-DEFAULT' && (
+              <p className="text-[11px] text-slate-500 mt-1">
+                Credence Bright Labs uses Super Admin (platform) + separate Recruiter accounts.
+              </p>
+            )}
           </div>
 
           {isSuperAdmin && (
@@ -312,7 +328,7 @@ export function RecruitersPage() {
                     <p className="text-xs text-slate-500">{u.email}</p>
                   </td>
                   <td className="py-3.5 px-4 text-xs font-medium text-slate-700">
-                    {u.role}
+                    {getRoleDisplayLabel(u.role)}
                   </td>
                   {isSuperAdmin && (
                     <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
@@ -333,38 +349,45 @@ export function RecruitersPage() {
                     </span>
                   </td>
                   <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-900">
-                    {u.role === 'Recruiter' || u.role === 'RECRUITER'
-                      ? (assignedCounts.get(u.userId) ?? 0)
-                      : '—'}
+                    {isRecruiterRole(u.role) ? (assignedCounts.get(u.userId) ?? 0) : '—'}
                   </td>
                   <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                    <div className="inline-flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => startEdit(u)}
-                        className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleStatus(u)}
-                        className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
-                      >
-                        {u.status === 'Active' ? 'Deactivate' : 'Activate'}
-                      </button>
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => setDeletingUser(u)}
-                          className="min-h-[34px] px-2.5 py-1 rounded-md border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Delete</span>
-                        </button>
-                      )}
-                    </div>
+                    {(() => {
+                      const canManageRow =
+                        isSuperAdmin || (isAdminManagerRole(user?.role) && isRecruiterRole(u.role));
+                      if (!canManageRow) {
+                        return <span className="text-xs text-slate-400">Protected</span>;
+                      }
+                      return (
+                        <div className="inline-flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => startEdit(u)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleStatus(u)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+                          >
+                            {u.status === 'Active' ? 'Deactivate' : 'Activate'}
+                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setDeletingUser(u)}
+                              className="min-h-[34px] px-2.5 py-1 rounded-md border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </td>
                 </tr>
               ))}

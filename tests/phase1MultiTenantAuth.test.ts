@@ -570,71 +570,60 @@ test('Multi-Tenant Isolation, Manager Scoping, Company Status & RBAC Matrix', ()
   h.sandbox.migratePhase1MultiTenant_({ confirmBackupCompleted: true });
   const { token: superToken } = h.bootstrapSuperAdmin('jacoban335@gmail.com');
 
-  // Super Admin creates Company A admin, two managers, and recruiters in COMP-DEFAULT
-  const caDefault = h.callAction('tracker.upsertUser', {
-    token: superToken,
-    user: {
-      userId: 'USR-CA-DEF',
-      name: 'Default Company Admin',
-      email: 'admin@default.com',
-      role: 'Admin',
-      companyId: 'COMP-DEFAULT',
-    },
-  });
-  assert.equal(caDefault.success, true);
-
-  const mgrA1 = h.callAction('tracker.upsertUser', {
-    token: superToken,
-    user: {
-      userId: 'USR-MGR-A1',
-      name: 'Manager A1',
-      email: 'mgra1@default.com',
-      role: 'Manager',
-      companyId: 'COMP-DEFAULT',
-    },
-  });
-  assert.equal(mgrA1.success, true);
-
-  const mgrA2 = h.callAction('tracker.upsertUser', {
-    token: superToken,
-    user: {
-      userId: 'USR-MGR-A2',
-      name: 'Manager A2',
-      email: 'mgra2@default.com',
-      role: 'Manager',
-      companyId: 'COMP-DEFAULT',
-    },
-  });
-  assert.equal(mgrA2.success, true);
-
-  // Assign legacy recruiter USR-REC-01 to MGR-A1 and add another recruiter under MGR-A2
-  const recA1 = h.callAction('tracker.upsertUser', {
+  // Super Admin creates Credence Bright Labs recruiter (separate from PLATFORM SUPER_ADMIN)
+  const recCredence = h.callAction('tracker.upsertUser', {
     token: superToken,
     user: {
       userId: 'USR-REC-01',
       name: 'Legacy Recruiter',
       email: 'recruiter@default.com',
-      role: 'Recruiter',
+      role: 'RECRUITER',
       companyId: 'COMP-DEFAULT',
-      managerId: 'USR-MGR-A1',
     },
   });
-  assert.equal(recA1.success, true);
+  assert.equal(recCredence.success, true);
 
-  const recA2 = h.callAction('tracker.upsertUser', {
-    token: superToken,
-    user: {
-      userId: 'USR-REC-02',
-      name: 'Recruiter Under MGR A2',
-      email: 'rec2@default.com',
-      role: 'Recruiter',
-      companyId: 'COMP-DEFAULT',
-      managerId: 'USR-MGR-A2',
-    },
-  });
-  assert.equal(recA2.success, true);
+  // Separate legacy Admin/Manager role creation is rejected
+  assert.equal(
+    h.callAction('tracker.upsertUser', {
+      token: superToken,
+      user: {
+        name: 'Legacy Client Admin',
+        email: 'legacyadmin@default.com',
+        role: 'Admin',
+        companyId: 'COMP-DEFAULT',
+      },
+    }).code,
+    'VALIDATION_ERROR'
+  );
+  assert.equal(
+    h.callAction('tracker.upsertUser', {
+      token: superToken,
+      user: {
+        name: 'Legacy Manager',
+        email: 'legacymgr@default.com',
+        role: 'Manager',
+        companyId: 'COMP-DEFAULT',
+      },
+    }).code,
+    'VALIDATION_ERROR'
+  );
 
-  // Super Admin creates Client Company B and its Company Admin + Recruiter
+  // Tenant roles cannot be assigned to PLATFORM organization
+  assert.equal(
+    h.callAction('tracker.upsertUser', {
+      token: superToken,
+      user: {
+        name: 'Platform Recruiter Attempt',
+        email: 'platrec@default.com',
+        role: 'RECRUITER',
+        companyId: 'PLATFORM',
+      },
+    }).code,
+    'VALIDATION_ERROR'
+  );
+
+  // Super Admin creates Client Company B and its ADMIN_MANAGER + RECRUITER
   const compB = h.callAction('tracker.company.upsert', {
     token: superToken,
     company: {
@@ -650,9 +639,9 @@ test('Multi-Tenant Isolation, Manager Scoping, Company Status & RBAC Matrix', ()
     token: superToken,
     user: {
       userId: 'USR-CA-BETA',
-      name: 'Beta Company Admin',
+      name: 'Beta Admin Manager',
       email: 'admin@betastaffing.com',
-      role: 'Admin',
+      role: 'ADMIN_MANAGER',
       companyId: 'COMP-B',
     },
   });
@@ -664,7 +653,7 @@ test('Multi-Tenant Isolation, Manager Scoping, Company Status & RBAC Matrix', ()
       userId: 'USR-REC-BETA',
       name: 'Beta Recruiter',
       email: 'rec@betastaffing.com',
-      role: 'Recruiter',
+      role: 'RECRUITER',
       companyId: 'COMP-B',
     },
   });
@@ -721,14 +710,13 @@ test('Multi-Tenant Isolation, Manager Scoping, Company Status & RBAC Matrix', ()
     'FORBIDDEN'
   );
 
-  // Company Admin Default can manage own company Manager/Recruiter, cannot promote to SUPER_ADMIN or spoof COMP-B
-  const caDefaultToken = h.loginViaOtp('admin@default.com');
+  // Client ADMIN_MANAGER can manage own company RECRUITERs, cannot promote to ADMIN_MANAGER/SUPER_ADMIN or spoof COMP-DEFAULT
   assert.equal(
     h.callAction('tracker.upsertUser', {
-      token: caDefaultToken,
+      token: caBetaToken,
       user: {
         name: 'Fake SA',
-        email: 'fakesa@default.com',
+        email: 'fakesa@betastaffing.com',
         role: 'SUPER_ADMIN',
       },
     }).code,
@@ -736,124 +724,90 @@ test('Multi-Tenant Isolation, Manager Scoping, Company Status & RBAC Matrix', ()
   );
   assert.equal(
     h.callAction('tracker.upsertUser', {
-      token: caDefaultToken,
+      token: caBetaToken,
       user: {
-        name: 'Cross Tenant',
-        email: 'cross@betastaffing.com',
-        role: 'Recruiter',
+        name: 'Peer Admin Attempt',
+        email: 'peer@betastaffing.com',
+        role: 'ADMIN_MANAGER',
         companyId: 'COMP-B',
-      },
-    }).code,
-    'FORBIDDEN'
-  );
-
-  // Manager A1 strict scoping checks
-  const mgrA1Token = h.loginViaOtp('mgra1@default.com');
-  const mgrState = h.callAction('tracker.getState', { token: mgrA1Token });
-  assert.equal(mgrState.success, true);
-  assert.deepEqual(
-    mgrState.data.users.map((u: any) => u.userId).sort(),
-    ['USR-MGR-A1', 'USR-REC-01']
-  );
-  // Manager sees assigned recruiter's submissions & monthly performance
-  assert.equal(mgrState.data.submissions.length, 1);
-  assert.equal(mgrState.data.submissions[0].recruiterId, 'USR-REC-01');
-  const mgrPerf = h.callAction('tracker.getRecruiterMonthlyPerformance', {
-    token: mgrA1Token,
-    input: {
-      recruiterId: 'USR-REC-01',
-      targetMonth: 4,
-      targetYear: 2026,
-    },
-  });
-  assert.equal(mgrPerf.success, true);
-  assert.equal(mgrPerf.data.recruiterId, 'USR-REC-01');
-  assert.equal(mgrPerf.data.actualSubmitted, 3);
-  assert.equal(mgrPerf.data.monthlyTarget, 35);
-
-  // Manager CANNOT view unassigned recruiter's monthly performance
-  assert.equal(
-    h.callAction('tracker.getRecruiterMonthlyPerformance', {
-      token: mgrA1Token,
-      input: {
-        recruiterId: 'USR-REC-02',
-        targetMonth: 4,
-        targetYear: 2026,
-      },
-    }).code,
-    'FORBIDDEN'
-  );
-
-  // Manager can set daily/monthly targets for assigned recruiter USR-REC-01
-  const mgrDailyOk = h.callAction('tracker.setDailyTarget', {
-    token: mgrA1Token,
-    target: {
-      targetDate: '2026-04-02',
-      recruiterId: 'USR-REC-01',
-      requirementId: 'REQ-LEGACY-1',
-      dailyTarget: 6,
-    },
-  });
-  assert.equal(mgrDailyOk.success, true, `mgrDailyOk failed: ${mgrDailyOk.message}`);
-
-  const mgrMonthlyOk = h.callAction('tracker.setMonthlyTarget', {
-    token: mgrA1Token,
-    target: {
-      recruiterId: 'USR-REC-01',
-      targetMonth: 5,
-      targetYear: 2026,
-      monthlyTarget: 40,
-    },
-  });
-  assert.equal(mgrMonthlyOk.success, true, `mgrMonthlyOk failed: ${mgrMonthlyOk.message}`);
-
-  // Manager CANNOT set targets for unassigned recruiter USR-REC-02 or Beta recruiter
-  assert.equal(
-    h.callAction('tracker.setDailyTarget', {
-      token: mgrA1Token,
-      target: {
-        targetDate: '2026-04-02',
-        recruiterId: 'USR-REC-02',
-        requirementId: 'REQ-LEGACY-1',
-        dailyTarget: 6,
-      },
-    }).code,
-    'FORBIDDEN'
-  );
-  assert.equal(
-    h.callAction('tracker.setMonthlyTarget', {
-      token: mgrA1Token,
-      target: {
-        recruiterId: 'USR-REC-02',
-        targetMonth: 4,
-        targetYear: 2026,
-        monthlyTarget: 20,
-      },
-    }).code,
-    'FORBIDDEN'
-  );
-
-  // Manager CANNOT edit daily submissions (view-only) or create/modify Admin/Manager/User accounts
-  assert.equal(
-    h.callAction('tracker.upsertSubmission', {
-      token: mgrA1Token,
-      submission: {
-        submissionDate: '2026-04-02',
-        recruiterId: 'USR-REC-01',
-        requirementId: 'REQ-LEGACY-1',
-        profilesSubmitted: 2,
       },
     }).code,
     'FORBIDDEN'
   );
   assert.equal(
     h.callAction('tracker.upsertUser', {
-      token: mgrA1Token,
+      token: caBetaToken,
       user: {
-        name: 'New Rec',
-        email: 'newrec@default.com',
-        role: 'Recruiter',
+        name: 'Cross Tenant',
+        email: 'cross@default.com',
+        role: 'RECRUITER',
+        companyId: 'COMP-DEFAULT',
       },
+    }).code,
+    'FORBIDDEN'
+  );
+  const betaCreatedRec = h.callAction('tracker.upsertUser', {
+    token: caBetaToken,
+    user: {
+      name: 'Beta New Recruiter',
+      email: 'newrec@betastaffing.com',
+      role: 'RECRUITER',
+      companyId: 'COMP-B',
+    },
+  });
+  assert.equal(betaCreatedRec.success, true);
+
+  // ADMIN_MANAGER can set daily/monthly targets for own company recruiter USR-REC-BETA
+  const betaDailyOk = h.callAction('tracker.setDailyTarget', {
+    token: caBetaToken,
+    target: {
+      targetDate: '2026-04-02',
+      recruiterId: 'USR-REC-BETA',
+      requirementId: 'REQ-BETA-1',
+      dailyTarget: 6,
+    },
+  });
+  assert.equal(betaDailyOk.success, true, `betaDailyOk failed: ${betaDailyOk.message}`);
+
+  // ADMIN_MANAGER CANNOT set targets for COMP-DEFAULT recruiter or view COMP-DEFAULT performance
+  assert.equal(
+    h.callAction('tracker.setDailyTarget', {
+      token: caBetaToken,
+      target: {
+        targetDate: '2026-04-02',
+        recruiterId: 'USR-REC-01',
+        requirementId: 'REQ-BETA-1',
+        dailyTarget: 6,
+      },
+    }).code,
+    'FORBIDDEN'
+  );
+  assert.equal(
+    h.callAction('tracker.getRecruiterMonthlyPerformance', {
+      token: caBetaToken,
+      input: {
+        recruiterId: 'USR-REC-01',
+        targetMonth: 4,
+        targetYear: 2026,
+      },
+    }).code,
+    'FORBIDDEN'
+  );
+
+  // Credence RECRUITER is strictly scoped to assigned COMP-DEFAULT work
+  const defRecToken = h.loginViaOtp('recruiter@default.com');
+  const recState = h.callAction('tracker.getState', { token: defRecToken });
+  assert.equal(recState.success, true);
+  assert.equal(recState.data.activeCompanyId, 'COMP-DEFAULT');
+  assert.ok(recState.data.users.every((u: any) => u.userId === 'USR-REC-01'));
+  assert.equal(
+    h.callAction('tracker.getState', { token: defRecToken, companyId: 'COMP-B' }).code,
+    'FORBIDDEN'
+  );
+  assert.equal(
+    h.callAction('tracker.upsertUser', {
+      token: defRecToken,
+      user: { name: 'Nope', email: 'nope@default.com', role: 'RECRUITER' },
     }).code,
     'FORBIDDEN'
   );
@@ -904,19 +858,9 @@ test('Phase 1 Safety Gate: unmigrated Apps Script modules & Express fallback pro
     token: superToken,
     user: {
       userId: 'USR-CA-DEF',
-      name: 'Default Company Admin',
+      name: 'Default Admin Manager',
       email: 'admin@default.com',
-      role: 'Admin',
-      companyId: 'COMP-DEFAULT',
-    },
-  });
-  h.callAction('tracker.upsertUser', {
-    token: superToken,
-    user: {
-      userId: 'USR-MGR-A1',
-      name: 'Manager A1',
-      email: 'mgra1@default.com',
-      role: 'Manager',
+      role: 'ADMIN_MANAGER',
       companyId: 'COMP-DEFAULT',
     },
   });
@@ -928,19 +872,18 @@ test('Phase 1 Safety Gate: unmigrated Apps Script modules & Express fallback pro
     token: superToken,
     user: {
       userId: 'USR-CA-BETA',
-      name: 'Beta Admin',
+      name: 'Beta Admin Manager',
       email: 'admin@betacorp.com',
-      role: 'Admin',
+      role: 'ADMIN_MANAGER',
       companyId: 'COMP-B',
     },
   });
 
   const defAdminToken = h.loginViaOtp('admin@default.com');
   const defRecToken = h.loginViaOtp('recruiter@default.com');
-  const mgrToken = h.loginViaOtp('mgra1@default.com');
   const betaAdminToken = h.loginViaOtp('admin@betacorp.com');
 
-  // 1) ProfileSubmissions.gs: COMP-DEFAULT works; COMP-B, Manager, SUPER_ADMIN get PHASE2_MIGRATION_PENDING
+  // 1) ProfileSubmissions.gs: COMP-DEFAULT works; COMP-B, SUPER_ADMIN get PHASE2_MIGRATION_PENDING
   assert.equal(h.callAction('tracker.profile.list', { token: defAdminToken }).success, true);
   assert.equal(h.callAction('tracker.profile.list', { token: defRecToken }).success, true);
   assert.equal(
@@ -948,33 +891,29 @@ test('Phase 1 Safety Gate: unmigrated Apps Script modules & Express fallback pro
     'PHASE2_MIGRATION_PENDING'
   );
   assert.equal(
-    h.callAction('tracker.profile.list', { token: mgrToken }).code,
-    'PHASE2_MIGRATION_PENDING'
-  );
-  assert.equal(
     h.callAction('tracker.profile.list', { token: superToken }).code,
     'PHASE2_MIGRATION_PENDING'
   );
 
-  // 2) OffersOnboarding.gs: COMP-DEFAULT works; COMP-B, Manager, SUPER_ADMIN get PHASE2_MIGRATION_PENDING
+  // 2) OffersOnboarding.gs: COMP-DEFAULT works; COMP-B, SUPER_ADMIN get PHASE2_MIGRATION_PENDING
   assert.equal(h.callAction('tracker.offer.getWorkspace', { token: defAdminToken }).success, true);
   assert.equal(
     h.callAction('tracker.offer.getWorkspace', { token: betaAdminToken }).code,
     'PHASE2_MIGRATION_PENDING'
   );
   assert.equal(
-    h.callAction('tracker.offer.getWorkspace', { token: mgrToken }).code,
+    h.callAction('tracker.offer.getWorkspace', { token: superToken }).code,
     'PHASE2_MIGRATION_PENDING'
   );
 
-  // 3) InterviewAutomation.gs: COMP-DEFAULT works; COMP-B, Manager, SUPER_ADMIN get PHASE2_MIGRATION_PENDING
+  // 3) InterviewAutomation.gs: COMP-DEFAULT works; COMP-B, SUPER_ADMIN get PHASE2_MIGRATION_PENDING
   assert.equal(h.callAction('tracker.calendar.getStatus', { token: defAdminToken }).success, true);
   assert.equal(
     h.callAction('tracker.calendar.getStatus', { token: betaAdminToken }).code,
     'PHASE2_MIGRATION_PENDING'
   );
   assert.equal(
-    h.callAction('tracker.schedule.list', { token: mgrToken }).code,
+    h.callAction('tracker.schedule.list', { token: superToken }).code,
     'PHASE2_MIGRATION_PENDING'
   );
 });
@@ -1063,7 +1002,7 @@ test('Audit Remediation: per-JTI durable revocation, fail-closed store error, ro
       userId: 'USR-CA-DEF',
       name: 'Default Admin',
       email: 'admin@default.com',
-      role: 'Admin',
+      role: 'ADMIN_MANAGER',
       status: 'Active',
       companyId: 'COMP-DEFAULT',
     },
@@ -1093,7 +1032,7 @@ test('Audit Remediation: per-JTI durable revocation, fail-closed store error, ro
       userId: 'USR-MGR-MOVE',
       name: 'Movable Rec',
       email: 'move@default.com',
-      role: 'Recruiter',
+      role: 'RECRUITER',
       status: 'Active',
       companyId: 'COMP-DEFAULT',
     },
@@ -1106,7 +1045,7 @@ test('Audit Remediation: per-JTI durable revocation, fail-closed store error, ro
       userId: 'USR-MGR-MOVE',
       name: 'Movable Rec',
       email: 'move@default.com',
-      role: 'Recruiter',
+      role: 'RECRUITER',
       status: 'Active',
       companyId: 'COMP-B',
     },
@@ -1125,7 +1064,7 @@ test('Audit Remediation: per-JTI durable revocation, fail-closed store error, ro
       userId: 'USR-MGR-MOVE',
       name: 'Movable Rec',
       email: 'move@default.com',
-      role: 'Manager',
+      role: 'ADMIN_MANAGER',
       status: 'Active',
       companyId: 'COMP-B',
     },
@@ -1164,9 +1103,9 @@ test('Audit Remediation: duplicate email collision, sole-Admin move, Manager orp
     token: superToken,
     user: {
       userId: 'USR-CA-DEF',
-      name: 'Default Admin',
+      name: 'Default Admin Manager',
       email: 'admin@default.com',
-      role: 'Admin',
+      role: 'ADMIN_MANAGER',
       status: 'Active',
       companyId: 'COMP-DEFAULT',
     },
@@ -1175,20 +1114,9 @@ test('Audit Remediation: duplicate email collision, sole-Admin move, Manager orp
     token: superToken,
     user: {
       userId: 'USR-CA-BETA',
-      name: 'Beta Admin',
+      name: 'Beta Admin Manager',
       email: 'admin@betacorp.com',
-      role: 'Admin',
-      status: 'Active',
-      companyId: 'COMP-B',
-    },
-  });
-  h.callAction('tracker.upsertUser', {
-    token: superToken,
-    user: {
-      userId: 'USR-MGR-B',
-      name: 'Beta Manager',
-      email: 'mgr@betacorp.com',
-      role: 'Manager',
+      role: 'ADMIN_MANAGER',
       status: 'Active',
       companyId: 'COMP-B',
     },
@@ -1199,10 +1127,9 @@ test('Audit Remediation: duplicate email collision, sole-Admin move, Manager orp
       userId: 'USR-REC-B',
       name: 'Beta Recruiter',
       email: 'rec@betacorp.com',
-      role: 'Recruiter',
+      role: 'RECRUITER',
       status: 'Active',
       companyId: 'COMP-B',
-      managerId: 'USR-MGR-B',
     },
   });
 
@@ -1214,7 +1141,7 @@ test('Audit Remediation: duplicate email collision, sole-Admin move, Manager orp
         userId: 'USR-REC-B',
         name: 'Hijack Try',
         email: 'recruiter@default.com',
-        role: 'Recruiter',
+        role: 'RECRUITER',
         status: 'Active',
         companyId: 'COMP-B',
       },
@@ -1222,15 +1149,15 @@ test('Audit Remediation: duplicate email collision, sole-Admin move, Manager orp
     'DUPLICATE_EMAIL'
   );
 
-  // 2) Moving sole Active Admin of COMP-B to COMP-DEFAULT is blocked
+  // 2) Moving sole Active ADMIN_MANAGER of COMP-B to COMP-DEFAULT is blocked
   assert.equal(
     h.callAction('tracker.upsertUser', {
       token: superToken,
       user: {
         userId: 'USR-CA-BETA',
-        name: 'Beta Admin',
+        name: 'Beta Admin Manager',
         email: 'admin@betacorp.com',
-        role: 'Admin',
+        role: 'ADMIN_MANAGER',
         status: 'Active',
         companyId: 'COMP-DEFAULT',
       },
@@ -1238,15 +1165,15 @@ test('Audit Remediation: duplicate email collision, sole-Admin move, Manager orp
     'VALIDATION_ERROR'
   );
 
-  // 3) Demoting/deactivating Manager with assigned recruiters is blocked
+  // 3) Demoting sole Active ADMIN_MANAGER of COMP-B to RECRUITER is blocked
   assert.equal(
     h.callAction('tracker.upsertUser', {
       token: superToken,
       user: {
-        userId: 'USR-MGR-B',
-        name: 'Beta Manager',
-        email: 'mgr@betacorp.com',
-        role: 'Recruiter',
+        userId: 'USR-CA-BETA',
+        name: 'Beta Admin Manager',
+        email: 'admin@betacorp.com',
+        role: 'RECRUITER',
         status: 'Active',
         companyId: 'COMP-B',
       },

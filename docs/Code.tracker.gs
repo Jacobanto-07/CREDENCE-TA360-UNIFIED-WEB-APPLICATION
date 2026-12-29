@@ -144,12 +144,11 @@ var TRACKER_HEADERS = {
 
 var TRACKER_ROLES = {
   SUPER_ADMIN: 'SUPER_ADMIN',
-  ADMIN: 'Admin',
-  MANAGER: 'Manager',
-  RECRUITER: 'Recruiter',
+  ADMIN_MANAGER: 'ADMIN_MANAGER',
+  RECRUITER: 'RECRUITER',
 };
 
-var ALL_TRACKER_ROLES = ['SUPER_ADMIN', 'Admin', 'Manager', 'Recruiter'];
+var ALL_TRACKER_ROLES = ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER'];
 var PLATFORM_COMPANY_ID = 'PLATFORM';
 var DEFAULT_COMPANY_ID = 'COMP-DEFAULT';
 var DEFAULT_COMPANY_NAME = 'Default Organization';
@@ -168,11 +167,36 @@ var TRACKER_AUTH_CONFIG = {
   SESSION_TTL_MS: 8 * 60 * 60 * 1000, // 8 hours (durable revocation beyond CacheService 21600s cap)
 };
 
+/**
+ * Canonicalizes stored/incoming role strings to the active 3-role hierarchy:
+ *   - SUPER_ADMIN (platform-level only, never elevated from tenant roles)
+ *   - ADMIN_MANAGER (client company admin/manager; maps legacy Admin/Manager on read)
+ *   - RECRUITER (company-level recruiter; maps legacy Recruiter on read)
+ */
+function normalizeTrackerRole_(rawRole) {
+  var cleaned = String(rawRole || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s*\/\s*/g, '_')
+    .replace(/[\s-]+/g, '_');
+  if (cleaned === 'SUPER_ADMIN') return TRACKER_ROLES.SUPER_ADMIN;
+  if (
+    cleaned === 'ADMIN_MANAGER' ||
+    cleaned === 'COMPANY_ADMIN' ||
+    cleaned === 'ADMIN' ||
+    cleaned === 'MANAGER'
+  ) {
+    return TRACKER_ROLES.ADMIN_MANAGER;
+  }
+  if (cleaned === 'RECRUITER') return TRACKER_ROLES.RECRUITER;
+  return String(rawRole || '').trim();
+}
+
 function getDisplayRoleLabel_(role) {
-  if (role === TRACKER_ROLES.SUPER_ADMIN) return 'Super Admin';
-  if (role === TRACKER_ROLES.ADMIN) return 'Company Admin';
-  if (role === TRACKER_ROLES.MANAGER) return 'Manager';
-  if (role === TRACKER_ROLES.RECRUITER) return 'Recruiter';
+  var normalized = normalizeTrackerRole_(role);
+  if (normalized === TRACKER_ROLES.SUPER_ADMIN) return 'Super Admin';
+  if (normalized === TRACKER_ROLES.ADMIN_MANAGER) return 'Admin / Manager';
+  if (normalized === TRACKER_ROLES.RECRUITER) return 'Recruiter';
   return String(role || '');
 }
 
@@ -253,49 +277,49 @@ function dispatchTrackerAction_(body) {
       });
     }
     if (action === 'tracker.upsertUser') {
-      var upsertUserAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
+      var upsertUserAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerUpsertUser_(body.user || body, upsertUserAuth),
       });
     }
     if (action === 'tracker.upsertRequirement') {
-      var upsertReqAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
+      var upsertReqAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerUpsertRequirement_(body.requirement || body, upsertReqAuth),
       });
     }
     if (action === 'tracker.deleteRequirement') {
-      var delReqAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin']);
+      var delReqAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerDeleteRequirement_(body, delReqAuth),
       });
     }
     if (action === 'tracker.generateJd') {
-      authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
+      authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerGenerateJd_(body.input || body),
       });
     }
     if (action === 'tracker.setDailyTarget') {
-      var targetAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
+      var targetAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerSetDailyTarget_(body.target || body, targetAuth),
       });
     }
     if (action === 'tracker.setMonthlyTarget') {
-      var monthlyTargetAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
+      var monthlyTargetAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerSetMonthlyTarget_(body.target || body, monthlyTargetAuth),
       });
     }
     if (action === 'tracker.updateMonthlyTarget') {
-      var monthlyUpdateAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager']);
+      var monthlyUpdateAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerUpdateMonthlyTarget_(body.target || body, monthlyUpdateAuth),
@@ -316,7 +340,7 @@ function dispatchTrackerAction_(body) {
       });
     }
     if (action === 'tracker.upsertSubmission') {
-      var subAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Recruiter']);
+      var subAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerUpsertSubmission_(body.submission || body, subAuth),
@@ -1443,8 +1467,9 @@ function authorizeTracker_(body, allowedRoles) {
 
   var company = resolveCompanyForUser_(ss, matchedUser);
 
-  // Invalidate tokens minted prior to a role or company reassignment
-  if (payload.role && String(payload.role).trim() !== String(matchedUser.role).trim()) {
+  // Invalidate tokens minted prior to an effective role or company reassignment
+  var tokenCanonicalRole = payload.role ? normalizeTrackerRole_(payload.role) : '';
+  if (tokenCanonicalRole && tokenCanonicalRole !== matchedUser.role) {
     throw trackerError_(
       'SESSION_REVOKED',
       'Your role has changed. Please sign in again.'
@@ -1457,8 +1482,11 @@ function authorizeTracker_(body, allowedRoles) {
     );
   }
 
-  if (allowedRoles && allowedRoles.length > 0 && allowedRoles.indexOf(matchedUser.role) === -1) {
-    throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
+  if (allowedRoles && allowedRoles.length > 0) {
+    var normalizedAllowed = allowedRoles.map(normalizeTrackerRole_);
+    if (normalizedAllowed.indexOf(matchedUser.role) === -1) {
+      throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
+    }
   }
 
   return {
@@ -1476,17 +1504,15 @@ function authorizeTracker_(body, allowedRoles) {
 }
 
 function isPlatformAdminRole_(role) {
-  return String(role || '').trim() === TRACKER_ROLES.SUPER_ADMIN;
+  return normalizeTrackerRole_(role) === TRACKER_ROLES.SUPER_ADMIN;
 }
 
 function isCompanyAdminRole_(role) {
-  var r = String(role || '').trim();
-  return r === TRACKER_ROLES.ADMIN || r === TRACKER_ROLES.MANAGER || r === 'MANAGER';
+  return normalizeTrackerRole_(role) === TRACKER_ROLES.ADMIN_MANAGER;
 }
 
 function isRecruiterRole_(role) {
-  var r = String(role || '').trim();
-  return r === TRACKER_ROLES.RECRUITER || r === 'RECRUITER';
+  return normalizeTrackerRole_(role) === TRACKER_ROLES.RECRUITER;
 }
 
 function isPhase2MigrationComplete_() {
@@ -1572,7 +1598,9 @@ function enforcePhase1UnmigratedModuleGate_(auth, moduleLabel) {
     return;
   }
   var companyId = String(auth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
-  var isLegacyRole = auth.role === TRACKER_ROLES.ADMIN || auth.role === TRACKER_ROLES.RECRUITER;
+  var isLegacyRole =
+    normalizeTrackerRole_(auth.role) === TRACKER_ROLES.ADMIN_MANAGER ||
+    normalizeTrackerRole_(auth.role) === TRACKER_ROLES.RECRUITER;
   if (companyId !== DEFAULT_COMPANY_ID || !isLegacyRole) {
     throw trackerError_(
       'PHASE2_MIGRATION_PENDING',
@@ -1603,13 +1631,19 @@ function handleTrackerUpsertUser_(input, auth) {
     throw trackerError_('VALIDATION_ERROR', 'Enter a valid work email address.');
   }
 
-  var requestedRole = String(input.role || 'Recruiter').trim();
-  if (ALL_TRACKER_ROLES.indexOf(requestedRole) === -1) {
+  var rawRequestedRole = String(input.role || TRACKER_ROLES.RECRUITER).trim();
+  var requestedRoleUpper = rawRequestedRole.toUpperCase().replace(/[\s-]+/g, '_');
+  if (
+    requestedRoleUpper !== TRACKER_ROLES.SUPER_ADMIN &&
+    requestedRoleUpper !== TRACKER_ROLES.ADMIN_MANAGER &&
+    requestedRoleUpper !== TRACKER_ROLES.RECRUITER
+  ) {
     throw trackerError_(
       'VALIDATION_ERROR',
-      'Role must be SUPER_ADMIN, Admin, Manager, or Recruiter.'
+      'Role must be ADMIN_MANAGER or RECRUITER. Separate client Admin/Manager roles are no longer allowed.'
     );
   }
+  var requestedRole = requestedRoleUpper;
 
   var status = String(input.status || 'Active').trim();
   if (status !== 'Active' && status !== 'Inactive') {
@@ -1731,6 +1765,14 @@ function handleTrackerUpsertUser_(input, auth) {
       targetCompanyId = callerCompanyId;
     }
 
+    // Prevent tenant roles from being assigned to PLATFORM
+    if (requestedRole !== TRACKER_ROLES.SUPER_ADMIN && targetCompanyId === PLATFORM_COMPANY_ID) {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'ADMIN_MANAGER and RECRUITER accounts cannot be assigned to the PLATFORM organization.'
+      );
+    }
+
     // Verify target company exists and is not PLATFORM for tenant roles
     if (targetCompanyId !== PLATFORM_COMPANY_ID) {
       var matchedComp = null;
@@ -1746,60 +1788,27 @@ function handleTrackerUpsertUser_(input, auth) {
     }
 
     // Strict role permission enforcement
-    if (callerRole === TRACKER_ROLES.ADMIN) {
+    var callerCanonicalRole = normalizeTrackerRole_(callerRole);
+    if (callerCanonicalRole === TRACKER_ROLES.ADMIN_MANAGER) {
       if (
         existingUser &&
-        (existingUser.role === TRACKER_ROLES.ADMIN || existingUser.role === TRACKER_ROLES.SUPER_ADMIN)
+        (existingUser.role === TRACKER_ROLES.ADMIN_MANAGER ||
+          existingUser.role === TRACKER_ROLES.SUPER_ADMIN)
       ) {
         throw trackerError_(
           'FORBIDDEN',
-          'Company Admins can only manage Manager and Recruiter accounts in their organization.'
-        );
-      }
-      if (requestedRole !== TRACKER_ROLES.MANAGER && requestedRole !== TRACKER_ROLES.RECRUITER) {
-        throw trackerError_(
-          'FORBIDDEN',
-          'Company Admins can only create or assign Manager and Recruiter roles.'
-        );
-      }
-    } else if (callerRole === TRACKER_ROLES.MANAGER) {
-      if (!existingUser) {
-        throw trackerError_(
-          'FORBIDDEN',
-          'Managers cannot create new user accounts; contact your Company Admin.'
-        );
-      }
-      if (
-        existingUser.role !== TRACKER_ROLES.RECRUITER ||
-        existingUser.companyId !== callerCompanyId ||
-        existingUser.managerId !== auth.userId
-      ) {
-        throw trackerError_(
-          'FORBIDDEN',
-          'Managers can only manage Recruiters assigned to them.'
+          'Admin / Managers can only manage RECRUITER accounts in their organization.'
         );
       }
       if (requestedRole !== TRACKER_ROLES.RECRUITER) {
         throw trackerError_(
           'FORBIDDEN',
-          'Managers cannot promote or change roles to Admin or Manager.'
-        );
-      }
-      if (hasManagerField && requestedManagerId !== auth.userId) {
-        throw trackerError_(
-          'FORBIDDEN',
-          'Managers cannot reassign recruiters to another manager.'
-        );
-      }
-      if (normalizedEmail !== existingUser.email.toLowerCase()) {
-        throw trackerError_(
-          'FORBIDDEN',
-          'Managers cannot change recruiter login email addresses.'
+          'Admin / Managers can only create or assign RECRUITER accounts in their organization.'
         );
       }
     }
 
-    // Validate managerId when role is Recruiter
+    // Validate optional managerId when role is RECRUITER
     var finalManagerId = '';
     if (requestedRole === TRACKER_ROLES.RECRUITER) {
       finalManagerId = hasManagerField
@@ -1817,12 +1826,12 @@ function handleTrackerUpsertUser_(input, auth) {
         }
         if (
           !matchedManager ||
-          matchedManager.role !== TRACKER_ROLES.MANAGER ||
+          matchedManager.role !== TRACKER_ROLES.ADMIN_MANAGER ||
           matchedManager.companyId !== targetCompanyId
         ) {
           throw trackerError_(
             'VALIDATION_ERROR',
-            'Assigned managerId must reference a Manager in the same organization.'
+            'Assigned managerId must reference an ADMIN_MANAGER in the same organization.'
           );
         }
         if (matchedManager.status !== 'Active') {
@@ -1834,20 +1843,24 @@ function handleTrackerUpsertUser_(input, auth) {
       }
     }
 
-    // Preserve per-company Admin safeguard using the user's ORIGINAL companyId
-    // so moving/demoting/deactivating a sole Active Admin cannot orphan any company.
-    if (existingUser && existingUser.role === TRACKER_ROLES.ADMIN && existingUser.companyId !== PLATFORM_COMPANY_ID) {
+    // Preserve per-company ADMIN_MANAGER safeguard using the user's ORIGINAL companyId
+    // so moving/demoting/deactivating a sole Active ADMIN_MANAGER cannot orphan any client company.
+    if (
+      existingUser &&
+      existingUser.role === TRACKER_ROLES.ADMIN_MANAGER &&
+      existingUser.companyId !== PLATFORM_COMPANY_ID
+    ) {
       var origAdminCompanyId = existingUser.companyId || DEFAULT_COMPANY_ID;
       var leavingActiveAdminRole =
         targetCompanyId !== origAdminCompanyId ||
-        requestedRole !== TRACKER_ROLES.ADMIN ||
+        requestedRole !== TRACKER_ROLES.ADMIN_MANAGER ||
         status !== 'Active';
       if (leavingActiveAdminRole) {
         for (var k = 0; k < allUsers.length; k++) {
           if (
             allUsers[k].userId !== existingUser.userId &&
             allUsers[k].companyId === origAdminCompanyId &&
-            allUsers[k].role === TRACKER_ROLES.ADMIN &&
+            allUsers[k].role === TRACKER_ROLES.ADMIN_MANAGER &&
             allUsers[k].status === 'Active'
           ) {
             activeAdminsInExistingCompany += 1;
@@ -1856,30 +1869,7 @@ function handleTrackerUpsertUser_(input, auth) {
         if (activeAdminsInExistingCompany === 0) {
           throw trackerError_(
             'VALIDATION_ERROR',
-            'At least one Active Company Admin must remain in this organization.'
-          );
-        }
-      }
-    }
-
-    // Prevent orphaned recruiter managerId links when demoting, deactivating, or moving a Manager
-    if (existingUser && existingUser.role === TRACKER_ROLES.MANAGER) {
-      var leavingActiveManagerRole =
-        targetCompanyId !== existingUser.companyId ||
-        requestedRole !== TRACKER_ROLES.MANAGER ||
-        status !== 'Active';
-      if (leavingActiveManagerRole) {
-        var assignedRecruiters = getManagedRecruiterIds_(
-          allUsers,
-          existingUser.companyId,
-          existingUser.userId
-        );
-        if (assignedRecruiters.length > 0) {
-          throw trackerError_(
-            'VALIDATION_ERROR',
-            'Reassign this Manager\'s ' +
-              assignedRecruiters.length +
-              ' recruiter(s) before changing role, status, or organization.'
+            'At least one Active ADMIN_MANAGER must remain in this organization.'
           );
         }
       }
@@ -2062,37 +2052,21 @@ function handleTrackerUpsertRequirement_(input, auth) {
       );
     }
 
-    // Validate assignedRecruiterIds belong to targetCompanyId (and Manager's assigned recruiters)
+    // Validate assignedRecruiterIds belong to targetCompanyId (and optional ADMIN_MANAGER check)
     if (effectiveAuth) {
-      var managedIds =
-        effectiveAuth.role === TRACKER_ROLES.MANAGER
-          ? getManagedRecruiterIds_(users, targetCompanyId, effectiveAuth.userId)
-          : null;
-
-      if (effectiveAuth.role === TRACKER_ROLES.MANAGER) {
-        if (targetRowIndex > 0) {
-          if (existingAssignedRecruiters.length === 0) {
+      if (effectiveAuth.role === TRACKER_ROLES.ADMIN_MANAGER && targetRowIndex > 0 && existingAssignedRecruiters.length > 0) {
+        for (var er = 0; er < existingAssignedRecruiters.length; er++) {
+          var existingRecUser = findUserById_(users, existingAssignedRecruiters[er]);
+          if (existingRecUser && existingRecUser.companyId !== targetCompanyId) {
             throw trackerError_(
               'FORBIDDEN',
-              'Managers cannot modify requirements with no assigned recruiters.'
+              'Admin / Managers can only modify requirements inside their organization.'
             );
           }
-          for (var er = 0; er < existingAssignedRecruiters.length; er++) {
-            if (managedIds.indexOf(existingAssignedRecruiters[er]) === -1) {
-              throw trackerError_(
-                'FORBIDDEN',
-                'Managers can only modify requirements scoped to their assigned recruiters.'
-              );
-            }
-          }
-        }
-        if (recruiterIds.length === 0) {
-          throw trackerError_(
-            'VALIDATION_ERROR',
-            'Managers must assign at least one of their managed recruiters to the requirement.'
-          );
         }
       }
+
+      var managedIds = null;
 
       for (var ri = 0; ri < recruiterIds.length; ri++) {
         var recUser = findUserById_(users, recruiterIds[ri]);
@@ -2449,7 +2423,7 @@ function handleTrackerSetDailyTarget_(input, auth) {
     if (!matchedRecruiter) {
       throw trackerError_('VALIDATION_ERROR', 'Selected recruiter does not exist.');
     }
-    if (matchedRecruiter.role !== 'Recruiter') {
+    if (!isRecruiterRole_(matchedRecruiter.role)) {
       throw trackerError_(
         'VALIDATION_ERROR',
         'Daily targets can only be assigned to Recruiter accounts.'
@@ -2468,16 +2442,6 @@ function handleTrackerSetDailyTarget_(input, auth) {
       throw trackerError_(
         'FORBIDDEN',
         'Cannot assign a daily target to a recruiter from another organization.'
-      );
-    }
-    if (
-      auth &&
-      auth.role === TRACKER_ROLES.MANAGER &&
-      matchedRecruiter.managerId !== auth.userId
-    ) {
-      throw trackerError_(
-        'FORBIDDEN',
-        'Managers can only set daily targets for recruiters assigned to them.'
       );
     }
 
@@ -2643,7 +2607,7 @@ function handleTrackerSetMonthlyTarget_(input, auth) {
     if (!matchedRecruiter) {
       throw trackerError_('VALIDATION_ERROR', 'Selected recruiter does not exist.');
     }
-    if (matchedRecruiter.role !== 'Recruiter') {
+    if (!isRecruiterRole_(matchedRecruiter.role)) {
       throw trackerError_(
         'VALIDATION_ERROR',
         'Monthly targets can only be assigned to Recruiter accounts.'
@@ -2662,16 +2626,6 @@ function handleTrackerSetMonthlyTarget_(input, auth) {
       throw trackerError_(
         'FORBIDDEN',
         'Cannot assign a monthly target to a recruiter from another organization.'
-      );
-    }
-    if (
-      auth &&
-      auth.role === TRACKER_ROLES.MANAGER &&
-      matchedRecruiter.managerId !== auth.userId
-    ) {
-      throw trackerError_(
-        'FORBIDDEN',
-        'Managers can only set monthly targets for recruiters assigned to them.'
       );
     }
 
@@ -2830,14 +2784,13 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
     var existingRecruiter = findUserById_(users, existingRecruiterId);
     if (
       auth &&
-      auth.role === TRACKER_ROLES.MANAGER &&
-      (!existingRecruiter ||
-        existingRecruiter.companyId !== targetCompanyId ||
-        existingRecruiter.managerId !== auth.userId)
+      isCompanyAdminRole_(auth.role) &&
+      existingRecruiter &&
+      existingRecruiter.companyId !== targetCompanyId
     ) {
       throw trackerError_(
         'FORBIDDEN',
-        'Managers can only update monthly targets for recruiters assigned to them.'
+        'Cannot update a monthly target for a recruiter from another organization.'
       );
     }
 
@@ -2855,23 +2808,13 @@ function handleTrackerUpdateMonthlyTarget_(input, auth) {
       var matchedRecruiter = findUserById_(users, finalRecruiterId);
       if (
         !matchedRecruiter ||
-        matchedRecruiter.role !== 'Recruiter' ||
+        !isRecruiterRole_(matchedRecruiter.role) ||
         matchedRecruiter.status !== 'Active' ||
         matchedRecruiter.companyId !== targetCompanyId
       ) {
         throw trackerError_(
           'FORBIDDEN',
           'Selected recruiter must be an Active Recruiter in the same organization.'
-        );
-      }
-      if (
-        auth &&
-        auth.role === TRACKER_ROLES.MANAGER &&
-        matchedRecruiter.managerId !== auth.userId
-      ) {
-        throw trackerError_(
-          'FORBIDDEN',
-          'Managers can only update monthly targets for recruiters assigned to them.'
         );
       }
     }
@@ -2952,7 +2895,7 @@ function handleTrackerGetMonthlyTargets_(filters, auth) {
       effectiveCompanyId = auth.companyId;
     }
 
-    if (auth.role === TRACKER_ROLES.RECRUITER) {
+    if (isRecruiterRole_(auth.role)) {
       if (requestedRecruiterId && requestedRecruiterId !== auth.userId) {
         throw trackerError_(
           'FORBIDDEN',
@@ -2960,15 +2903,7 @@ function handleTrackerGetMonthlyTargets_(filters, auth) {
         );
       }
       requestedRecruiterId = auth.userId;
-    } else if (auth.role === TRACKER_ROLES.MANAGER) {
-      allowedRecruiterIds = getManagedRecruiterIds_(users, auth.companyId, auth.userId);
-      if (requestedRecruiterId && allowedRecruiterIds.indexOf(requestedRecruiterId) === -1) {
-        throw trackerError_(
-          'FORBIDDEN',
-          'Managers can only view monthly targets for recruiters assigned to them.'
-        );
-      }
-    } else if (auth.role === TRACKER_ROLES.ADMIN && requestedRecruiterId) {
+    } else if (isCompanyAdminRole_(auth.role) && requestedRecruiterId) {
       var targetRec = findUserById_(users, requestedRecruiterId);
       if (!targetRec || targetRec.companyId !== auth.companyId) {
         throw trackerError_(
@@ -3045,19 +2980,10 @@ function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
     throw trackerError_('NOT_FOUND', 'Recruiter not found.');
   }
   if (auth) {
-    if (auth.role !== TRACKER_ROLES.SUPER_ADMIN && targetUser.companyId !== auth.companyId) {
+    if (!isPlatformAdminRole_(auth.role) && targetUser.companyId !== auth.companyId) {
       throw trackerError_(
         'FORBIDDEN',
         'You do not have permission to view performance for this recruiter.'
-      );
-    }
-    if (
-      auth.role === TRACKER_ROLES.MANAGER &&
-      (targetUser.role !== TRACKER_ROLES.RECRUITER || targetUser.managerId !== auth.userId)
-    ) {
-      throw trackerError_(
-        'FORBIDDEN',
-        'Managers can only view performance for recruiters assigned to them.'
       );
     }
   }
@@ -3139,21 +3065,15 @@ function handleTrackerUpsertSubmission_(input, auth) {
       'submissionDate and requirementId are required.'
     );
   }
-  if (auth && auth.role === TRACKER_ROLES.MANAGER) {
-    throw trackerError_(
-      'FORBIDDEN',
-      'Managers have view-only access to recruiter submissions.'
-    );
-  }
-
   var submissionDate = normalizeIsoDate_(input.submissionDate);
   var requestedRecruiterId = input.recruiterId ? String(input.recruiterId).trim() : '';
-  var recruiterId = auth && auth.role === 'Recruiter' ? auth.userId : requestedRecruiterId;
+  var isSubRecruiter = auth && isRecruiterRole_(auth.role);
+  var recruiterId = isSubRecruiter ? auth.userId : requestedRecruiterId;
 
   if (!recruiterId) {
     throw trackerError_('VALIDATION_ERROR', 'recruiterId is required.');
   }
-  if (auth && auth.role === 'Recruiter' && requestedRecruiterId && requestedRecruiterId !== auth.userId) {
+  if (isSubRecruiter && requestedRecruiterId && requestedRecruiterId !== auth.userId) {
     throw trackerError_(
       'FORBIDDEN',
       'Recruiters can only update their own submission records.'
@@ -3223,7 +3143,7 @@ function handleTrackerUpsertSubmission_(input, auth) {
       );
     }
 
-    if (auth && auth.role === 'Recruiter') {
+    if (auth && isRecruiterRole_(auth.role)) {
       if (targetReq.assignedRecruiterIds.indexOf(auth.userId) === -1) {
         throw trackerError_(
           'FORBIDDEN',
@@ -4476,7 +4396,7 @@ function scopeTrackerStateForAuth_(fullState, auth, requestedCompanyId) {
     return c.companyId === companyId;
   });
 
-  if (effectiveAuth.role === TRACKER_ROLES.ADMIN) {
+  if (isCompanyAdminRole_(effectiveAuth.role)) {
     return {
       companies: ownCompanies,
       activeCompanyId: companyId,
@@ -4494,55 +4414,6 @@ function scopeTrackerStateForAuth_(fullState, auth, requestedCompanyId) {
       }),
       submissions: fullState.submissions.filter(function (s) {
         return s.companyId === companyId;
-      }),
-    };
-  }
-
-  if (effectiveAuth.role === TRACKER_ROLES.MANAGER) {
-    var managedIds = getManagedRecruiterIds_(fullState.users, companyId, effectiveAuth.userId);
-    var managedSet = {};
-    for (var m = 0; m < managedIds.length; m++) {
-      managedSet[managedIds[m]] = true;
-    }
-
-    var mgrReqIds = {};
-    var mgrReqs = fullState.requirements.filter(function (req) {
-      if (req.companyId !== companyId) return false;
-      for (var i = 0; i < req.assignedRecruiterIds.length; i++) {
-        if (managedSet[req.assignedRecruiterIds[i]]) {
-          mgrReqIds[req.requirementId] = true;
-          return true;
-        }
-      }
-      return false;
-    });
-
-    return {
-      companies: ownCompanies,
-      activeCompanyId: companyId,
-      users: fullState.users.filter(function (u) {
-        return (
-          u.companyId === companyId &&
-          (u.userId === effectiveAuth.userId || managedSet[u.userId])
-        );
-      }),
-      requirements: mgrReqs,
-      targets: fullState.targets.filter(function (t) {
-        return (
-          t.companyId === companyId &&
-          managedSet[t.recruiterId] &&
-          mgrReqIds[t.requirementId]
-        );
-      }),
-      monthlyTargets: (fullState.monthlyTargets || []).filter(function (mt) {
-        return mt.companyId === companyId && managedSet[mt.recruiterId];
-      }),
-      submissions: fullState.submissions.filter(function (s) {
-        return (
-          s.companyId === companyId &&
-          managedSet[s.recruiterId] &&
-          mgrReqIds[s.requirementId]
-        );
       }),
     };
   }
@@ -4643,7 +4514,7 @@ function readUsersRows_(sheet) {
   for (var r = 1; r < values.length; r++) {
     var userId = String(values[r][0] || '').trim();
     if (!userId) continue;
-    var role = String(values[r][3] || 'Recruiter').trim();
+    var role = normalizeTrackerRole_(values[r][3] || TRACKER_ROLES.RECRUITER);
     var rawCompanyId = String(values[r][6] || '').trim();
     var companyId =
       rawCompanyId ||
@@ -5004,9 +4875,9 @@ function ensureDefaultAdminSeed_(ss) {
 
     sheet.appendRow([
       'USR-ADMIN-01',
-      'Recruitment Manager',
+      'Admin / Manager',
       sanitizeCell_(adminEmail),
-      'Admin',
+      TRACKER_ROLES.ADMIN_MANAGER,
       'Active',
       now,
       DEFAULT_COMPANY_ID,
@@ -5235,19 +5106,28 @@ function dryRunPhase1Migration_() {
     for (var u = 1; u < userVals.length; u++) {
       var uId = String(userVals[u][0] || '').trim();
       var uEmail = unescapeCell_(userVals[u][2]).toLowerCase();
-      var uRole = String(userVals[u][3] || '').trim();
+      var uRole = normalizeTrackerRole_(String(userVals[u][3] || '').trim());
       var uStatus = String(userVals[u][4] || '').trim();
-      if (uId && uRole === 'Admin' && uStatus === 'Active' && uEmail !== report.superAdminTargetEmail) {
+      if (
+        uId &&
+        uRole === TRACKER_ROLES.ADMIN_MANAGER &&
+        uStatus === 'Active' &&
+        uEmail !== report.superAdminTargetEmail
+      ) {
         remainingActiveAdmins += 1;
       }
     }
   }
   report.activeCompDefaultAdminsAfterBootstrap = remainingActiveAdmins;
-  if (report.superAdminExistingRow && report.superAdminExistingRow.currentRole === 'Admin' && remainingActiveAdmins === 0) {
+  if (
+    report.superAdminExistingRow &&
+    normalizeTrackerRole_(report.superAdminExistingRow.currentRole) === TRACKER_ROLES.ADMIN_MANAGER &&
+    remainingActiveAdmins === 0
+  ) {
     report.warnings.push(
-      'Current sole Active Admin (' +
+      'Current sole Active Admin / Manager (' +
         report.superAdminTargetEmail +
-        ') will become platform SUPER_ADMIN after OTP bootstrap; create or designate a separate Company Admin for COMP-DEFAULT if needed.'
+        ') will become platform SUPER_ADMIN after OTP bootstrap; preserve separate RECRUITER accounts for COMP-DEFAULT.'
     );
   }
 

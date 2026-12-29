@@ -407,22 +407,22 @@ test('Phase 2 Tenant Isolation: SUPER_ADMIN unrestricted across all companies; M
     company: { companyId: 'COMP-B', companyName: 'Beta Staffing', status: 'Active' },
   });
 
-  // Create company-level Admins/Managers and Recruiters for Alpha & Beta
+  // Create company-level ADMIN_MANAGERs and RECRUITERs for Alpha & Beta
   h.callAction('tracker.upsertUser', {
     token: superToken,
-    user: { userId: 'USR-ADM-A', name: 'Alpha Manager', email: 'mgr@alpha.com', role: 'Admin', companyId: 'COMP-A' },
+    user: { userId: 'USR-ADM-A', name: 'Alpha Manager', email: 'mgr@alpha.com', role: 'ADMIN_MANAGER', companyId: 'COMP-A' },
   });
   h.callAction('tracker.upsertUser', {
     token: superToken,
-    user: { userId: 'USR-REC-A', name: 'Alpha Recruiter', email: 'rec@alpha.com', role: 'Recruiter', companyId: 'COMP-A' },
+    user: { userId: 'USR-REC-A', name: 'Alpha Recruiter', email: 'rec@alpha.com', role: 'RECRUITER', companyId: 'COMP-A' },
   });
   h.callAction('tracker.upsertUser', {
     token: superToken,
-    user: { userId: 'USR-ADM-B', name: 'Beta Manager', email: 'mgr@beta.com', role: 'Admin', companyId: 'COMP-B' },
+    user: { userId: 'USR-ADM-B', name: 'Beta Manager', email: 'mgr@beta.com', role: 'ADMIN_MANAGER', companyId: 'COMP-B' },
   });
   h.callAction('tracker.upsertUser', {
     token: superToken,
-    user: { userId: 'USR-REC-B', name: 'Beta Recruiter', email: 'rec@beta.com', role: 'Recruiter', companyId: 'COMP-B' },
+    user: { userId: 'USR-REC-B', name: 'Beta Recruiter', email: 'rec@beta.com', role: 'RECRUITER', companyId: 'COMP-B' },
   });
 
   const alphaMgrToken = h.loginViaOtp('mgr@alpha.com');

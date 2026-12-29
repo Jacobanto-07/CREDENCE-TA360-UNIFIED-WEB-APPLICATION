@@ -8,7 +8,7 @@ function createTrackerDeleteHarness() {
   const sheets = new Map<string, unknown[][]>();
   let idSeq = 0;
   let flushCount = 0;
-  let authRole: 'Admin' | 'Recruiter' | null = 'Admin';
+  let authRole: 'ADMIN_MANAGER' | 'RECRUITER' | null = 'ADMIN_MANAGER';
 
   function makeSheet(name: string) {
     if (!sheets.has(name)) sheets.set(name, []);
@@ -146,9 +146,9 @@ function createTrackerDeleteHarness() {
     }
     return {
       user: {
-        userId: authRole === 'Admin' ? 'USR-ADMIN' : 'USR-REC',
-        name: authRole === 'Admin' ? 'Admin User' : 'Recruiter User',
-        email: authRole === 'Admin' ? 'admin@example.com' : 'recruiter@example.com',
+        userId: authRole === 'ADMIN_MANAGER' ? 'USR-ADMIN' : 'USR-REC',
+        name: authRole === 'ADMIN_MANAGER' ? 'Admin / Manager User' : 'Recruiter User',
+        email: authRole === 'ADMIN_MANAGER' ? 'admin@example.com' : 'recruiter@example.com',
         role: authRole,
       },
     };
@@ -167,7 +167,7 @@ function createTrackerDeleteHarness() {
   return {
     post,
     sheets,
-    setRole: (role: 'Admin' | 'Recruiter' | null) => {
+    setRole: (role: 'ADMIN_MANAGER' | 'RECRUITER' | null) => {
       authRole = role;
     },
     getFlushCount: () => flushCount,
@@ -230,7 +230,7 @@ test('tracker.deleteRequirement enforces Admin RBAC, permanently removes only th
   assert.equal(unauthRes.code, 'UNAUTHORIZED');
 
   // 2. Recruiter -> FORBIDDEN
-  h.setRole('Recruiter');
+  h.setRole('RECRUITER');
   const recRes = h.post({
     action: 'tracker.deleteRequirement',
     token: 'tok-rec',
@@ -239,8 +239,8 @@ test('tracker.deleteRequirement enforces Admin RBAC, permanently removes only th
   assert.equal(recRes.success, false);
   assert.equal(recRes.code, 'FORBIDDEN');
 
-  // 3. Admin with missing requirementId -> VALIDATION_ERROR
-  h.setRole('Admin');
+  // 3. Admin / Manager with missing requirementId -> VALIDATION_ERROR
+  h.setRole('ADMIN_MANAGER');
   const blankRes = h.post({
     action: 'tracker.deleteRequirement',
     token: 'tok-admin',

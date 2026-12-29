@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { RECRUITER_NAV_ITEMS } from '../config/portalModules';
 import { useAuth } from '../context/AuthContext';
+import { getRoleDisplayLabel } from '../utils/authAccess';
 import { getCandidateRegistrationPath } from '../utils/url';
 
 const RECRUITER_ICONS: Record<string, typeof LayoutDashboard> = {
@@ -94,7 +95,7 @@ export function RecruiterLayout() {
               {user?.name ?? 'Recruiter'}
             </p>
             <p className="text-xs text-slate-500 truncate">
-              {user?.role ?? 'Recruiter'} · {user?.email}
+              {getRoleDisplayLabel(user?.role)} · {user?.email}
             </p>
           </div>
           <Link

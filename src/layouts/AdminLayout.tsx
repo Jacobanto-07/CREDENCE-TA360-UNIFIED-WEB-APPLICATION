@@ -17,8 +17,12 @@ import {
   X,
 } from 'lucide-react';
 import { isClientsSuperAdminUser } from '../components/auth/ProtectedRoute';
-import { ADMIN_NAV_ITEMS, MANAGER_NAV_ITEMS } from '../config/portalModules';
+import {
+  ADMIN_MANAGER_NAV_ITEMS,
+  SUPER_ADMIN_NAV_ITEMS,
+} from '../config/portalModules';
 import { useAuth } from '../context/AuthContext';
+import { getRoleDisplayLabel } from '../utils/authAccess';
 import {
   getCandidateRegistrationPath,
   getCandidateRegistrationUrl,
@@ -75,15 +79,15 @@ export function AdminLayout({ variant = 'admin' }: AdminLayoutProps) {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const isManagerPortal =
-    variant === 'manager' || user?.role === 'MANAGER' || user?.role === 'Manager';
-  const rawNavItems = variant === 'manager' ? MANAGER_NAV_ITEMS : ADMIN_NAV_ITEMS;
   const canManageClients = isClientsSuperAdminUser(user);
-  const navItems = rawNavItems.filter(
-    (item) => item.id !== 'clients' || canManageClients
-  );
-  const homePath = variant === 'manager' ? '/manager' : '/admin';
-  const portalLabel = isManagerPortal ? 'Manager Portal' : 'Admin Portal';
+  const isSuperAdminClientsView = variant !== 'manager' && canManageClients;
+  const navItems = isSuperAdminClientsView
+    ? SUPER_ADMIN_NAV_ITEMS.filter((item) => item.id !== 'clients' || canManageClients)
+    : ADMIN_MANAGER_NAV_ITEMS;
+  const homePath = isSuperAdminClientsView ? '/super-admin' : '/manager';
+  const portalLabel = isSuperAdminClientsView
+    ? 'Super Admin Portal'
+    : 'Admin / Manager Portal';
 
   const registrationPath = getCandidateRegistrationPath();
 
@@ -170,10 +174,10 @@ export function AdminLayout({ variant = 'admin' }: AdminLayoutProps) {
         <div className="p-4 border-t border-slate-200 space-y-3">
           <div className="min-w-0">
             <p className="text-sm font-medium text-slate-900 truncate">
-              {user?.name ?? (isManagerPortal ? 'Manager' : 'Admin')}
+              {user?.name ?? (isSuperAdminClientsView ? 'Super Admin' : 'Admin / Manager')}
             </p>
             <p className="text-xs text-slate-500 truncate">
-              {user?.role ?? 'Admin'} · {user?.email}
+              {getRoleDisplayLabel(user?.role)} · {user?.email}
             </p>
             {user?.companyName && (
               <p className="text-xs text-slate-400 truncate mt-0.5">{user.companyName}</p>

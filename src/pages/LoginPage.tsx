@@ -14,6 +14,13 @@ import {
 import { DEFAULT_COMPANY_ID } from '../config/registrationSchema';
 import { useAuth } from '../context/AuthContext';
 import type { UserRole } from '../types/auth';
+import {
+  getRoleDisplayLabel,
+  isAdminManagerRole,
+  isClientsSuperAdminUser,
+  isRecruiterRole,
+  isSuperAdminRole,
+} from '../utils/authAccess';
 
 interface LoginLocationState {
   from?: string;
@@ -71,25 +78,29 @@ export function LoginPage() {
     };
   }, [step, expiresIn, resendCooldown]);
 
-  function navigateToPortal(userRole: UserRole) {
+  function navigateToPortal(userRole: UserRole, userEmail?: string) {
     const fallback = getDefaultPortalPath(userRole);
     const from = locationState?.from;
     if (from && from !== '/login' && from !== '/unauthorized') {
-      if (from.startsWith('/super-admin') && userRole === 'SUPER_ADMIN') {
+      if (from.startsWith('/super-admin') && isSuperAdminRole(userRole)) {
+        navigate(from, { replace: true });
+        return;
+      }
+      if (
+        (from === '/admin/clients' || from.startsWith('/admin/clients?')) &&
+        isClientsSuperAdminUser({ role: userRole, email: userEmail ?? '' })
+      ) {
         navigate(from, { replace: true });
         return;
       }
       if (
         (from.startsWith('/admin') || from.startsWith('/manager')) &&
-        (userRole === 'Admin' || userRole === 'Manager' || userRole === 'MANAGER')
+        isAdminManagerRole(userRole)
       ) {
-        navigate(from, { replace: true });
+        navigate(from.startsWith('/admin') ? '/manager' : from, { replace: true });
         return;
       }
-      if (
-        from.startsWith('/recruiter') &&
-        (userRole === 'Recruiter' || userRole === 'RECRUITER')
-      ) {
+      if (from.startsWith('/recruiter') && isRecruiterRole(userRole)) {
         navigate(from, { replace: true });
         return;
       }
@@ -99,7 +110,7 @@ export function LoginPage() {
 
   useEffect(() => {
     if (isLoading || !isAuthenticated || !user) return;
-    navigateToPortal(user.role);
+    navigateToPortal(user.role, user.email);
   }, [isLoading, isAuthenticated, user]);
 
   async function handleRequestOtp(e: FormEvent<HTMLFormElement>) {
@@ -171,7 +182,7 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const verifiedUser = await verifyOtp(challengeEmail, cleanOtp, rememberMe);
-      navigateToPortal(verifiedUser.role);
+      navigateToPortal(verifiedUser.role, verifiedUser.email);
     } catch (err) {
       setError(
         err instanceof Error
@@ -241,7 +252,7 @@ export function LoginPage() {
             <div className="mt-5 rounded-xl border border-blue-200 bg-blue-50/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-xs text-slate-700 min-w-0">
                 <p className="font-semibold text-slate-900 truncate">
-                  Signed in as {user.name} · {user.role}
+                  Signed in as {user.name} · {getRoleDisplayLabel(user.role)}
                 </p>
                 <p className="mt-0.5 text-slate-600 truncate">{user.email}</p>
               </div>

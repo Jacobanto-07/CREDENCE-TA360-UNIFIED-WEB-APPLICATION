@@ -17,7 +17,7 @@ export const SUPER_ADMIN_NAV_ITEMS: PortalNavItem[] = [
   { id: 'settings', label: 'Platform Settings', path: '/super-admin/settings' },
 ];
 
-export const MANAGER_NAV_ITEMS: PortalNavItem[] = [
+export const ADMIN_MANAGER_NAV_ITEMS: PortalNavItem[] = [
   { id: 'dashboard', label: 'Dashboard', path: '/manager' },
   { id: 'requirements', label: 'Requirements', path: '/manager/requirements' },
   { id: 'profiles', label: 'Profile Submissions', path: '/manager/profiles' },
@@ -27,16 +27,8 @@ export const MANAGER_NAV_ITEMS: PortalNavItem[] = [
   { id: 'reports', label: 'Performance Reports', path: '/manager/reports' },
 ];
 
-export const ADMIN_NAV_ITEMS: PortalNavItem[] = [
-  { id: 'dashboard', label: 'Dashboard', path: '/admin' },
-  { id: 'requirements', label: 'Requirements', path: '/admin/requirements' },
-  { id: 'profiles', label: 'Profile Submissions', path: '/admin/profiles' },
-  { id: 'interviews', label: 'Interviews & Follow-ups', path: '/admin/interviews' },
-  { id: 'recruiters', label: 'Recruiters', path: '/admin/recruiters' },
-  { id: 'reports', label: 'Performance Reports', path: '/admin/reports' },
-  { id: 'offers-onboarding', label: 'Offers & Onboarding', path: '/admin/offers-onboarding' },
-  { id: 'clients', label: 'Clients', path: '/admin/clients' },
-];
+/** Alias kept for shared imports referencing manager navigation. */
+export const MANAGER_NAV_ITEMS: PortalNavItem[] = ADMIN_MANAGER_NAV_ITEMS;
 
 export const RECRUITER_NAV_ITEMS: PortalNavItem[] = [
   { id: 'dashboard', label: 'Dashboard', path: '/recruiter' },
@@ -49,16 +41,14 @@ export const RECRUITER_NAV_ITEMS: PortalNavItem[] = [
 
 export function getWorkspaceBasePath(
   pathname: string
-): '/super-admin' | '/manager' | '/admin' | '/recruiter' {
+): '/super-admin' | '/manager' | '/recruiter' {
   if (pathname.startsWith('/super-admin')) return '/super-admin';
-  if (pathname.startsWith('/manager')) return '/manager';
   if (pathname.startsWith('/recruiter')) return '/recruiter';
-  return '/admin';
+  return '/manager';
 }
 
 export function getPortalLabelFromPath(basePath: string): string {
   if (basePath === '/super-admin') return 'Super Admin Portal';
-  if (basePath === '/manager') return 'Manager Portal';
   if (basePath === '/recruiter') return 'Recruiter Portal';
-  return 'Admin Portal';
+  return 'Admin / Manager Portal';
 }

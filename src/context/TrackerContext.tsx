@@ -33,6 +33,7 @@ import type {
   TrackerUser,
 } from '../types/tracker';
 import { useAuth } from './AuthContext';
+import { isSuperAdminRole } from '../utils/authAccess';
 
 interface TrackerContextValue {
   state: TrackerState;
@@ -71,7 +72,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [backendSynced, setBackendSynced] = useState<boolean>(false);
 
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const isSuperAdmin = isSuperAdminRole(user?.role);
   const effectiveCompanyFilter = isSuperAdmin ? selectedCompanyId : undefined;
   const companies = useMemo<CompanyRecord[]>(
     () => (Array.isArray(state.companies) ? state.companies : []),

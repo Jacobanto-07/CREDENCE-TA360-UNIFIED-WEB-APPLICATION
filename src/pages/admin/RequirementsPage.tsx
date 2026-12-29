@@ -33,7 +33,7 @@ interface RequirementsLocationState {
 
 export function RequirementsPage() {
   const { token, hasRole } = useAuth();
-  const isAdmin = hasRole(['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER']);
+  const isAdmin = hasRole(['SUPER_ADMIN', 'ADMIN_MANAGER']);
   const { state, removeRequirement, refresh } = useTracker();
   const location = useLocation();
   const navigate = useNavigate();

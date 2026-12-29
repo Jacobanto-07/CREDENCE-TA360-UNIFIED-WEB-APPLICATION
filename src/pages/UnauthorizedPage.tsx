@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, LogOut, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { UserRole } from '../types/auth';
+import { getRoleDisplayLabel } from '../utils/authAccess';
 
 interface UnauthorizedState {
   attemptedPath?: string;
@@ -60,9 +61,17 @@ export function UnauthorizedPage() {
 
           {isAuthenticated && user && (
             <dl className="mt-5 border-t border-b border-slate-200 divide-y divide-slate-200 text-xs">
+              {user.email && (
+                <div className="py-3 flex justify-between gap-4">
+                  <dt className="text-slate-500">Current Account</dt>
+                  <dd className="font-mono font-medium text-slate-900 truncate">{user.email}</dd>
+                </div>
+              )}
               <div className="py-3 flex justify-between gap-4">
                 <dt className="text-slate-500">Current Role</dt>
-                <dd className="font-mono font-medium text-slate-900">{user.role}</dd>
+                <dd className="font-mono font-medium text-slate-900">
+                  {getRoleDisplayLabel(user.role)}
+                </dd>
               </div>
               {state?.requiredRoles && state.requiredRoles.length > 0 && (
                 <div className="py-3 flex justify-between gap-4">

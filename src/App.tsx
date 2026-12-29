@@ -93,8 +93,8 @@ export default function App() {
               </Route>
             </Route>
 
-            {/* Manager Portal — single company administrator */}
-            <Route element={<ProtectedRoute allowedRoles={['Admin', 'Manager', 'MANAGER']} />}>
+            {/* Admin / Manager Portal — single client company management */}
+            <Route element={<ProtectedRoute allowedRoles={['ADMIN_MANAGER']} />}>
               <Route path="/manager" element={<ManagerLayout />}>
                 <Route index element={<AdminDashboardPage />} />
                 <Route path="requirements" element={<RequirementsPage />} />
@@ -112,24 +112,8 @@ export default function App() {
               </Route>
             </Route>
 
-            {/* Admin / Manager Portal (legacy /admin routes preserved) */}
-            <Route element={<ProtectedRoute allowedRoles={['Admin', 'Manager', 'MANAGER']} />}>
-              <Route path="/admin" element={<AdminLayout />}>
-                <Route index element={<AdminDashboardPage />} />
-                <Route path="requirements" element={<RequirementsPage />} />
-                <Route path="requirements/new" element={<RequirementFormPage />} />
-                <Route path="requirements/:requirementId/edit" element={<RequirementFormPage />} />
-                <Route path="requirements/:requirementId" element={<RequirementDetailsPage />} />
-                <Route path="profiles" element={<ProfileSubmissionsPage mode="admin" />} />
-                <Route path="interviews" element={<InterviewsAutomationPage mode="admin" />} />
-                <Route path="recruiters" element={<RecruitersPage />} />
-                <Route path="targets" element={<Navigate to="/admin" replace />} />
-                <Route path="monthly-targets" element={<Navigate to="/admin" replace />} />
-                <Route path="reports" element={<ReportsPage />} />
-                <Route path="offers-onboarding" element={<OffersOnboardingPage mode="admin" />} />
-                <Route path="*" element={<Navigate to="/admin" replace />} />
-              </Route>
-            </Route>
+            {/* Separate client Admin portal removed — redirect legacy /admin bookmarks to /manager */}
+            <Route path="/admin" element={<Navigate to="/manager" replace />} />
 
             {/* Admin Portal Clients entry — strictly limited to Credence Super Admin jacoban335@gmail.com */}
             <Route
@@ -144,9 +128,10 @@ export default function App() {
                 <Route index element={<ClientsPage />} />
               </Route>
             </Route>
+            <Route path="/admin/*" element={<Navigate to="/manager" replace />} />
 
-            {/* Recruiter Portal */}
-            <Route element={<ProtectedRoute allowedRoles={['Recruiter', 'RECRUITER']} />}>
+            {/* Recruiter Portal — company-level assigned recruitment work */}
+            <Route element={<ProtectedRoute allowedRoles={['RECRUITER']} />}>
               <Route path="/recruiter" element={<RecruiterLayout />}>
                 <Route index element={<RecruiterDashboardPage />} />
                 <Route path="requirements" element={<RecruiterRequirementsPage />} />

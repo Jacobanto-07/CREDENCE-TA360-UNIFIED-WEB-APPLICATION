@@ -226,7 +226,7 @@ test('buildOffersOnboardingRows and computeOffersOnboardingSummary calculate all
         updatedAt: '2026-12-01T00:00:00.000Z',
       },
     ],
-    users: [{ userId: 'USR-REC-1', name: 'Priya Recruiter', role: 'Recruiter', status: 'Active' }],
+    users: [{ userId: 'USR-REC-1', name: 'Priya Recruiter', role: 'RECRUITER', status: 'Active' }],
     interviews: [],
     offers: [
       makeOffer({ offerId: 'OFR-1', submissionId: 'SUB-101', offerStatus: 'Pending Approval' }),
@@ -370,8 +370,8 @@ function createAppsScriptHarness() {
   ensureTrackerSheet_(ss, 'Profile_Stage_History', PROFILE_HEADERS.STAGE_HISTORY);
 
   const tokens: Record<string, { role: string; userId: string; name: string }> = {
-    'tok-admin': { role: 'Admin', userId: 'ADM-1', name: 'Lead Admin' },
-    'tok-rec-1': { role: 'Recruiter', userId: 'REC-1', name: 'Priya' },
+    'tok-admin': { role: 'ADMIN_MANAGER', userId: 'ADM-1', name: 'Lead Admin' },
+    'tok-rec-1': { role: 'RECRUITER', userId: 'REC-1', name: 'Priya' },
   };
 
   const sandbox: Record<string, any> = {

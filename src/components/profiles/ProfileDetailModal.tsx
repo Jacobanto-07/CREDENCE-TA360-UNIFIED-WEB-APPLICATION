@@ -57,7 +57,7 @@ export function ProfileDetailModal({
   const { token, user, hasRole } = useAuth();
   const location = useLocation();
   const basePath = getWorkspaceBasePath(location.pathname);
-  const canManageOffers = hasRole(['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER']);
+  const canManageOffers = hasRole(['SUPER_ADMIN', 'ADMIN_MANAGER']);
   const [shortlistStatus, setShortlistStatus] = useState<ShortlistStatus>('Pending');
   const [interviewStatus, setInterviewStatus] = useState<InterviewStatus>('Pending');
   const [selectionStatus, setSelectionStatus] = useState<SelectionStatus>('Pending');

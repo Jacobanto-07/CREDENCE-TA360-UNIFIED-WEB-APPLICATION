@@ -504,10 +504,10 @@ test('dispatchProfileSubmissionAction_ fallback role checks accept uppercase MAN
   assert.equal(crossTenantRes.success, false);
   assert.equal(crossTenantRes.code, 'FORBIDDEN');
 
-  // Uppercase MANAGER can list company profiles
+  // Canonical ADMIN_MANAGER can list company profiles
   const listRes = JSON.parse(
     h.sandbox.dispatchProfileSubmissionAction_('tracker.profile.list', {
-      __auth: mgrAuth,
+      __auth: { ...mgrAuth, role: 'ADMIN_MANAGER' },
     }).getContent()
   );
   assert.equal(listRes.success, true, listRes.message);

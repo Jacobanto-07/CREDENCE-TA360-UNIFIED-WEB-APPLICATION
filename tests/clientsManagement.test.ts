@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import {
-  ADMIN_NAV_ITEMS,
+  ADMIN_MANAGER_NAV_ITEMS,
   SUPER_ADMIN_NAV_ITEMS,
 } from '../src/config/portalModules.ts';
 import {
@@ -571,12 +571,8 @@ function createMultiTenantHarness() {
 }
 
 test('Clients sidebar entry sits directly below Offers & Onboarding and is guarded strictly to Credence Super Admin jacoban335@gmail.com', () => {
-  const adminOffersIdx = ADMIN_NAV_ITEMS.findIndex((i) => i.id === 'offers-onboarding');
-  const adminClientsIdx = ADMIN_NAV_ITEMS.findIndex((i) => i.id === 'clients');
-  assert.ok(adminOffersIdx >= 0);
-  assert.equal(adminClientsIdx, adminOffersIdx + 1);
-  assert.equal(ADMIN_NAV_ITEMS[adminClientsIdx].label, 'Clients');
-  assert.equal(ADMIN_NAV_ITEMS[adminClientsIdx].path, '/admin/clients');
+  // ADMIN_MANAGER portal never exposes Clients
+  assert.ok(!ADMIN_MANAGER_NAV_ITEMS.some((i) => i.id === 'clients'));
 
   const saOffersIdx = SUPER_ADMIN_NAV_ITEMS.findIndex((i) => i.id === 'offers-onboarding');
   const saClientsIdx = SUPER_ADMIN_NAV_ITEMS.findIndex((i) => i.id === 'clients');
@@ -585,19 +581,33 @@ test('Clients sidebar entry sits directly below Offers & Onboarding and is guard
   assert.equal(SUPER_ADMIN_NAV_ITEMS[saClientsIdx].label, 'Clients');
   assert.equal(SUPER_ADMIN_NAV_ITEMS[saClientsIdx].path, '/super-admin/clients');
 
-  // Strict email + role guard
+  // Strict email + role guard (including safe whitespace/casing/label normalization for SUPER_ADMIN only)
   assert.equal(CLIENTS_SUPER_ADMIN_EMAIL, 'jacoban335@gmail.com');
   assert.equal(isClientsSuperAdminUser({ role: 'SUPER_ADMIN', email: 'jacoban335@gmail.com' }), true);
   assert.equal(isClientsSuperAdminUser({ role: 'SUPER_ADMIN', email: 'JACOBAN335@GMAIL.COM' }), true);
+  assert.equal(isClientsSuperAdminUser({ role: 'SUPER_ADMIN', email: '  jacoban335@gmail.com  ' }), true);
+  assert.equal(isClientsSuperAdminUser({ role: ' SUPER_ADMIN ' as any, email: 'jacoban335@gmail.com' }), true);
+  assert.equal(isClientsSuperAdminUser({ role: 'Super Admin' as any, email: 'jacoban335@gmail.com' }), true);
+  assert.equal(isClientsSuperAdminUser({ role: 'super_admin' as any, email: 'jacoban335@gmail.com' }), true);
   assert.equal(isClientsSuperAdminUser({ role: 'SUPER_ADMIN', email: 'other.sa@example.com' }), false);
-  assert.equal(isClientsSuperAdminUser({ role: 'Admin', email: 'jacoban335@gmail.com' }), false);
-  assert.equal(isClientsSuperAdminUser({ role: 'Manager', email: 'jacoban335@gmail.com' }), false);
-  assert.equal(isClientsSuperAdminUser({ role: 'Recruiter', email: 'jacoban335@gmail.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'Super Admin' as any, email: 'other.sa@example.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'ADMIN_MANAGER', email: 'jacoban335@gmail.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'Admin' as any, email: 'jacoban335@gmail.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'Manager' as any, email: 'jacoban335@gmail.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'MANAGER' as any, email: 'jacoban335@gmail.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'Recruiter' as any, email: 'jacoban335@gmail.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'RECRUITER', email: 'jacoban335@gmail.com' }), false);
+  assert.equal(isClientsSuperAdminUser({ role: 'SUPER_ADMIN', email: '' }), false);
   assert.equal(isClientsSuperAdminUser(null), false);
 
-  // Layouts filter clients item and App.tsx guards both routes
+  // Layouts filter clients item, App.tsx guards both routes, ClientsPage exposes Add Client, and LoginPage preserves /admin/clients return
   assert.match(read('src/layouts/AdminLayout.tsx'), /isClientsSuperAdminUser/);
+  assert.match(read('src/layouts/AdminLayout.tsx'), /SUPER_ADMIN_NAV_ITEMS/);
+  assert.match(read('src/layouts/AdminLayout.tsx'), /\/super-admin/);
   assert.match(read('src/layouts/SuperAdminLayout.tsx'), /isClientsSuperAdminUser/);
+  assert.match(read('src/pages/superAdmin/ClientsPage.tsx'), /<span>Add Client<\/span>/);
+  assert.match(read('src/pages/LoginPage.tsx'), /navigateToPortal\(verifiedUser\.role, verifiedUser\.email\)/);
+  assert.match(read('src/pages/UnauthorizedPage.tsx'), /Current Account/);
   const appSrc = read('src/App.tsx');
   assert.match(appSrc, /path="\/admin\/clients"/);
   assert.match(appSrc, /path="clients" element=\{<ClientsPage \/>\}/);
@@ -820,7 +830,7 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
     user: {
       name: 'Alpha Recruiter',
       email: 'rec.a@alphatech.io',
-      role: 'Recruiter',
+      role: 'RECRUITER',
       status: 'Active',
       companyId: clientA.companyId,
     },
@@ -834,7 +844,7 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
     user: {
       name: 'Beta Recruiter',
       email: 'rec.b@betacloud.io',
-      role: 'Recruiter',
+      role: 'RECRUITER',
       status: 'Active',
       companyId: clientB.companyId,
     },

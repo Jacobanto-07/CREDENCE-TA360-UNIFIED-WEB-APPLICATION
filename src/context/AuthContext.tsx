@@ -21,6 +21,13 @@ import type {
   OtpChallengeInfo,
   UserRole,
 } from '../types/auth';
+import {
+  isAdminManagerRole,
+  isRecruiterRole,
+  isSuperAdminRole,
+  normalizeAuthRole,
+  normalizeAuthUser,
+} from '../utils/authAccess';
 
 interface ActiveSession {
   user: AuthUser;
@@ -126,10 +133,9 @@ function writePersistedSession(
 }
 
 export function getPortalPathForRole(role?: UserRole): string {
-  if (role === 'SUPER_ADMIN') return '/super-admin';
-  if (role === 'Manager' || role === 'MANAGER') return '/manager';
-  if (role === 'Admin') return '/admin';
-  if (role === 'Recruiter' || role === 'RECRUITER') return '/recruiter';
+  if (isSuperAdminRole(role)) return '/super-admin';
+  if (isAdminManagerRole(role)) return '/manager';
+  if (isRecruiterRole(role)) return '/recruiter';
   return '/login';
 }
 
@@ -179,7 +185,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           persisted.source === 'local'
         );
         setSession({
-          user: verified.user,
+          user: normalizeAuthUser(verified.user),
           token: persisted.record.token,
           expiresAt: verified.expiresAt,
           phase2Complete: Boolean(verified.phase2Complete),
@@ -260,14 +266,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         },
         rememberMe
       );
+      const normalizedUser = normalizeAuthUser(result.user);
       setSession({
-        user: result.user,
+        user: normalizedUser,
         token: result.token,
         expiresAt: result.expiresAt,
         phase2Complete: Boolean(result.phase2Complete),
       });
       setIsLoading(false);
-      return result.user;
+      return normalizedUser;
     },
     []
   );
@@ -297,19 +304,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (allowedRoles?: readonly UserRole[]) => {
       if (!session?.user) return false;
       if (!allowedRoles || allowedRoles.length === 0) return true;
-      const userRole = session.user.role;
-      if (allowedRoles.includes(userRole)) return true;
-      // Treat Manager/MANAGER as company-admin alias when Admin routes are allowed
-      if (
-        (userRole === 'Manager' || userRole === 'MANAGER') &&
-        allowedRoles.includes('Admin')
-      ) {
-        return true;
-      }
-      if (userRole === 'RECRUITER' && allowedRoles.includes('Recruiter')) {
-        return true;
-      }
-      return false;
+      const userRole = normalizeAuthRole(session.user.role);
+      return allowedRoles.some((allowed) => normalizeAuthRole(allowed) === userRole);
     },
     [session]
   );
