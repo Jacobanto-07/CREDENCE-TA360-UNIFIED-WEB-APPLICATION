@@ -135,6 +135,7 @@ export interface UpsertInterviewScheduleInput {
   notes?: string;
   ignoreConflicts?: boolean;
   sendInvites?: boolean;
+  idempotencyKey?: string;
 }
 
 export interface FollowupRule {

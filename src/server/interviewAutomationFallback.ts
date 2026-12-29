@@ -23,6 +23,7 @@ import type {
 import {
   formatDateTimeRangeInTimeZone,
   formatWallClockIsoNoOffset,
+  localDateTimeInTimeZoneToUtcIso,
 } from '../utils/interviewTime.ts';
 
 export interface VerifiedTrackerActor {
@@ -227,9 +228,12 @@ function dedupeEmails(list: string[]): string[] {
   return out;
 }
 
-function normalizeIso(raw: unknown): string {
+function normalizeIso(raw: unknown, timezone?: string): string {
   const s = String(raw ?? '').trim();
   if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(s)) {
+    return localDateTimeInTimeZoneToUtcIso(s, timezone || 'Asia/Kolkata') || '';
+  }
   const ms = Date.parse(s);
   return Number.isFinite(ms) ? new Date(ms).toISOString() : '';
 }
@@ -561,7 +565,11 @@ async function ensureValidCalendarToken(
   }
 
   if (tokens.provider === 'google') {
-    const clientId = (process.env.GOOGLE_CALENDAR_CLIENT_ID || '').trim();
+    const clientId = (
+      process.env.GOOGLE_CALENDAR_CLIENT_ID ||
+      process.env.GOOGLE_OAUTH_CLIENT_ID ||
+      ''
+    ).trim();
     const clientSecret = (process.env.GOOGLE_CALENDAR_CLIENT_SECRET || '').trim();
     if (!clientId || !clientSecret) return tokens;
     try {
@@ -969,12 +977,12 @@ export async function dispatchInterviewAutomationFallback(params: {
     }
 
     if (action === 'tracker.calendar.checkAvailability') {
-      const startTimeIso = normalizeIso(body.startTimeIso);
-      const endTimeIso = normalizeIso(body.endTimeIso);
+      const timezone = cleanSingleLine(body.timezone, 64) || 'Asia/Kolkata';
+      const startTimeIso = normalizeIso(body.startTimeIso, timezone);
+      const endTimeIso = normalizeIso(body.endTimeIso, timezone);
       const excludeScheduleId = cleanSingleLine(body.excludeScheduleId, 80);
       const submissionId = cleanSingleLine(body.submissionId, 80);
       const interviewerEmail = normalizeEmail(body.interviewerEmail);
-      const timezone = cleanSingleLine(body.timezone, 64) || 'UTC';
 
       if (!startTimeIso || !endTimeIso) {
         throw new FallbackDispatchError(
@@ -993,6 +1001,10 @@ export async function dispatchInterviewAutomationFallback(params: {
       for (const s of state.schedules) {
         if (s.scheduleStatus === 'Cancelled') continue;
         if (excludeScheduleId && s.scheduleId === excludeScheduleId) continue;
+        if (actor.role !== 'SUPER_ADMIN') {
+          const schedCompany = ((s as { companyId?: string }).companyId || 'COMP-DEFAULT').trim() || 'COMP-DEFAULT';
+          if (schedCompany !== actorCompanyId) continue;
+        }
         const sStart = Date.parse(s.startTimeIso);
         const sEnd = Date.parse(s.endTimeIso);
         if (!Number.isFinite(sStart) || !Number.isFinite(sEnd)) continue;
@@ -1148,9 +1160,9 @@ export async function dispatchInterviewAutomationFallback(params: {
       const submissionId = cleanSingleLine(body.submissionId, 80);
       const roundName = cleanSingleLine(body.roundName, 120) || 'Technical Round 1';
       const roundNumber = Math.max(1, parseInt(String(body.roundNumber ?? 1), 10) || 1);
-      const startTimeIso = normalizeIso(body.startTimeIso);
-      const endTimeIso = normalizeIso(body.endTimeIso);
       const timezone = cleanSingleLine(body.timezone, 64) || 'Asia/Kolkata';
+      const startTimeIso = normalizeIso(body.startTimeIso, timezone);
+      const endTimeIso = normalizeIso(body.endTimeIso, timezone);
       const interviewerName = cleanSingleLine(body.interviewerName, 120);
       const interviewerEmail = normalizeEmail(body.interviewerEmail);
       const extraAttendees = parseEmailList(body.attendeeEmails);
@@ -1207,6 +1219,10 @@ export async function dispatchInterviewAutomationFallback(params: {
         for (const s of state.schedules) {
           if (s.scheduleStatus === 'Cancelled') continue;
           if (existing && s.scheduleId === existing.scheduleId) continue;
+          if (actor.role !== 'SUPER_ADMIN') {
+            const schedCompany = ((s as { companyId?: string }).companyId || 'COMP-DEFAULT').trim() || 'COMP-DEFAULT';
+            if (schedCompany !== actorCompanyId) continue;
+          }
           const os = Date.parse(s.startTimeIso);
           const oe = Date.parse(s.endTimeIso);
           if (sMs < oe && eMs > os) {

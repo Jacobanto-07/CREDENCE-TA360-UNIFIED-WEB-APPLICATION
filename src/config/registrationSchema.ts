@@ -28,8 +28,8 @@ export const DEFAULT_COMPANY_ID =
   '6ceb9f13-e0a2-441c-928a-4adb21ad7b60';
 
 export const RESUME_RULES = {
-  maxSizeBytes: 1 * 1024 * 1024, // 1 MB
-  maxSizeLabel: '1 MB',
+  maxSizeBytes: 2 * 1024 * 1024, // 2 MB
+  maxSizeLabel: '2 MB',
   allowedExtensions: ['.pdf'] as const,
   allowedMimeTypes: [
     'application/pdf',

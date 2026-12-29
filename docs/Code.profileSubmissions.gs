@@ -88,7 +88,7 @@ var PROFILE_STAGE_ENUMS = {
   offerStatus: ['Pending', 'Offered', 'Not Offered'],
 };
 
-var PROFILE_RESUME_MAX_BYTES = 1 * 1024 * 1024; // 1 MB (matches public registration rule)
+var PROFILE_RESUME_MAX_BYTES = 2 * 1024 * 1024; // 2 MB (matches public registration rule)
 
 /**
  * Called by `dispatchTrackerAction_` in `Tracker.gs`.
@@ -1045,7 +1045,7 @@ function saveProfileResumeToDrive_(resumeObj, candidateName, requirementId) {
     throw trackerError_('VALIDATION_ERROR', 'Resume file appears to be empty or corrupted.');
   }
   if (decodedBytes.length > PROFILE_RESUME_MAX_BYTES) {
-    throw trackerError_('VALIDATION_ERROR', 'Resume file exceeds the 1 MB limit.');
+    throw trackerError_('VALIDATION_ERROR', 'Resume file exceeds the 2 MB limit.');
   }
 
   var targetMime = 'application/pdf';
@@ -1337,12 +1337,7 @@ function findRequirementById_(requirements, requirementId) {
   return null;
 }
 
-function findUserById_(users, userId) {
-  for (var i = 0; i < users.length; i++) {
-    if (users[i].userId === userId) return users[i];
-  }
-  return null;
-}
+// Note: findUserById_ is defined canonically in Code.tracker.gs to avoid global-scope conflicts.
 
 function findProfileIndexById_(profiles, submissionId) {
   for (var i = 0; i < profiles.length; i++) {
@@ -2085,7 +2080,7 @@ function handleProfileParseResume_(resumeObj, _auth) {
   }
 
   if (!decodedBytes || decodedBytes.length === 0 || decodedBytes.length > PROFILE_RESUME_MAX_BYTES) {
-    throw trackerError_('VALIDATION_ERROR', 'Resume must be a non-empty file up to 1 MB.');
+    throw trackerError_('VALIDATION_ERROR', 'Resume must be a non-empty file up to 2 MB.');
   }
 
   var props = PropertiesService.getScriptProperties();
@@ -2292,41 +2287,132 @@ function getProfilePhase2Specs_() {
   ];
 }
 
+function buildProfilePhase2Resolver_(spreadsheet) {
+  var maps = readRawPhase2CompanyMaps_(spreadsheet);
+  return function (sheetName, row) {
+    if (sheetName === PROFILE_SHEET_NAMES.SUBMISSIONS) {
+      var reqId = String(row[1] || '').trim();
+      var recId = String(row[2] || '').trim();
+      return resolvePhase2SubmissionSignal_('', reqId, recId, maps.reqById, maps.userById);
+    }
+    if (sheetName === PROFILE_SHEET_NAMES.STAGE_HISTORY) {
+      var hSubId = String(row[1] || '').trim();
+      var hReqId = String(row[2] || '').trim();
+      var hRecId = String(row[3] || '').trim();
+      var hSignals = [];
+      if (hSubId && maps.subById[hSubId]) {
+        var subEntry = maps.subById[hSubId];
+        if (subEntry.ambiguous) {
+          hSignals.push({
+            source: 'Profile_Submissions(' + hSubId + ')',
+            ambiguous: true,
+            reason: 'Linked submission ' + hSubId + ' has ambiguous company ownership',
+            candidates: subEntry.candidates,
+          });
+        } else if (subEntry.companyId) {
+          hSignals.push({
+            source: 'Profile_Submissions(' + hSubId + ')',
+            companyId: subEntry.companyId,
+          });
+        }
+      }
+      if (hReqId && maps.reqById[hReqId]) {
+        var reqEntry = maps.reqById[hReqId];
+        if (reqEntry.ambiguous) {
+          hSignals.push({
+            source: 'Requirements(' + hReqId + ')',
+            ambiguous: true,
+            reason: 'Linked requirement ' + hReqId + ' has ambiguous company ownership',
+            candidates: reqEntry.candidates,
+          });
+        } else if (reqEntry.companyId) {
+          hSignals.push({
+            source: 'Requirements(' + hReqId + ')',
+            companyId: reqEntry.companyId,
+          });
+        }
+      }
+      if (hSignals.length > 0 && hRecId && maps.userById[hRecId]) {
+        var recEntry = maps.userById[hRecId];
+        if (recEntry.ambiguous) {
+          hSignals.push({
+            source: 'Tracker_Users(' + hRecId + ')',
+            ambiguous: true,
+            reason: 'Linked recruiter ' + hRecId + ' has ambiguous company ownership',
+            candidates: recEntry.candidates,
+          });
+        } else if (recEntry.companyId) {
+          hSignals.push({
+            source: 'Tracker_Users(' + hRecId + ')',
+            companyId: recEntry.companyId,
+          });
+        }
+      }
+      return resolvePhase2CompanySignals_(
+        hSignals,
+        'Stage history row has no linked submission or requirement with a verified companyId'
+      );
+    }
+    if (sheetName === PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE) {
+      var fid = String(row[0] || '').trim();
+      var fm = fid ? maps.fileCompanyMap[fid] : null;
+      if (!fm) {
+        return {
+          companyId: '',
+          status: 'unresolvable',
+          reason: 'No Profile_Submissions record references resumeFileId ' + (fid || '(blank)'),
+          candidates: [],
+        };
+      }
+      if (fm.ambiguous || (fm.hasUnresolved && fm.companyId)) {
+        return {
+          companyId: '',
+          status: 'ambiguous',
+          reason:
+            fm.ambiguous
+              ? 'Multiple companies or conflicting submissions reference resumeFileId ' + fid
+              : 'resumeFileId ' + fid + ' is shared with an unresolved submission record',
+          candidates: fm.candidates || [],
+        };
+      }
+      if (fm.companyId) {
+        return {
+          companyId: fm.companyId,
+          status: 'resolved',
+          reason: 'Profile_Submissions.resumeFileId=' + fid,
+          candidates: [fm.companyId],
+        };
+      }
+      return {
+        companyId: '',
+        status: 'unresolvable',
+        reason: 'Submission(s) referencing resumeFileId ' + fid + ' have no verified companyId',
+        candidates: [],
+      };
+    }
+    return {
+      companyId: '',
+      status: 'unresolvable',
+      reason: 'Unsupported sheet in Profile Submissions Phase 2 migration: ' + sheetName,
+      candidates: [],
+    };
+  };
+}
+
 function dryRunPhase2ProfileSubmissions_(ss) {
-  return inspectModuleCompanyIdTabs_(ss || getTrackerSpreadsheet_(), getProfilePhase2Specs_());
+  var spreadsheet = ss || getTrackerSpreadsheet_();
+  return inspectModuleCompanyIdTabs_(
+    spreadsheet,
+    getProfilePhase2Specs_(),
+    buildProfilePhase2Resolver_(spreadsheet)
+  );
 }
 
 function migratePhase2ProfileSubmissions_(ss) {
   var spreadsheet = ss || getTrackerSpreadsheet_();
-  var reqSheet = spreadsheet.getSheetByName(TRACKER_SHEET_NAMES.REQUIREMENTS);
-  var reqCompanyMap = {};
-  if (reqSheet) {
-    var reqs = readRequirementsRows_(reqSheet);
-    for (var i = 0; i < reqs.length; i++) {
-      reqCompanyMap[reqs[i].requirementId] = reqs[i].companyId || DEFAULT_COMPANY_ID;
-    }
-  }
-  var fileCompanyMap = {};
-  var subSheet = spreadsheet.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
-  if (subSheet && subSheet.getLastRow() > 1) {
-    var subVals = subSheet.getRange(2, 1, subSheet.getLastRow() - 1, Math.min(26, subSheet.getLastColumn())).getValues();
-    for (var s = 0; s < subVals.length; s++) {
-      var reqId = String(subVals[s][1] || '').trim();
-      var fid = String(subVals[s][12] || '').trim();
-      var comp = (subVals[s].length > 25 ? String(subVals[s][25] || '').trim() : '') || reqCompanyMap[reqId] || DEFAULT_COMPANY_ID;
-      if (fid) fileCompanyMap[fid] = comp;
-    }
-  }
-  return backfillModuleCompanyIdTabs_(spreadsheet, getProfilePhase2Specs_(), function (sheetName, row) {
-    if (sheetName === PROFILE_SHEET_NAMES.SUBMISSIONS) {
-      return reqCompanyMap[String(row[1] || '').trim()] || DEFAULT_COMPANY_ID;
-    }
-    if (sheetName === PROFILE_SHEET_NAMES.STAGE_HISTORY) {
-      return reqCompanyMap[String(row[2] || '').trim()] || DEFAULT_COMPANY_ID;
-    }
-    if (sheetName === PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE) {
-      return fileCompanyMap[String(row[0] || '').trim()] || DEFAULT_COMPANY_ID;
-    }
-    return DEFAULT_COMPANY_ID;
-  });
+  return backfillModuleCompanyIdTabs_(
+    spreadsheet,
+    getProfilePhase2Specs_(),
+    buildProfilePhase2Resolver_(spreadsheet)
+  );
 }

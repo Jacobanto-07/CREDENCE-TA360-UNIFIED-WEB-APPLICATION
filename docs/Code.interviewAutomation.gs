@@ -298,6 +298,12 @@ function dispatchInterviewAutomationAction_(action, body) {
         data: handleIaGetAuthorizeUrl_(body, iaAuth),
       });
     }
+    if (action === 'tracker.calendar.exchangeCode') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaExchangeCalendarOAuthCode_(body, iaAuth),
+      });
+    }
     if (action === 'tracker.calendar.saveConnection') {
       return trackerJsonResponse_({
         success: true,
@@ -460,10 +466,18 @@ function clearStoredCalendarTokens_(userId) {
   PropertiesService.getScriptProperties().deleteProperty(getCalendarTokenPropKey_(userId));
 }
 
+function iaGetGoogleOAuthClientId_(props) {
+  return String(
+    props.getProperty('GOOGLE_CALENDAR_CLIENT_ID') ||
+    props.getProperty('GOOGLE_OAUTH_CLIENT_ID') ||
+    ''
+  ).trim();
+}
+
 function getCalendarOAuthCapabilities_() {
   var props = PropertiesService.getScriptProperties();
   return {
-    googleConfigured: Boolean(props.getProperty('GOOGLE_CALENDAR_CLIENT_ID') && props.getProperty('GOOGLE_CALENDAR_CLIENT_SECRET')),
+    googleConfigured: Boolean(iaGetGoogleOAuthClientId_(props) && props.getProperty('GOOGLE_CALENDAR_CLIENT_SECRET')),
     microsoftConfigured: Boolean(props.getProperty('MICROSOFT_OAUTH_CLIENT_ID') && props.getProperty('MICROSOFT_OAUTH_CLIENT_SECRET')),
     whatsappConfigured: Boolean(props.getProperty('WHATSAPP_ACCESS_TOKEN') && props.getProperty('WHATSAPP_PHONE_NUMBER_ID')),
     geminiConfigured: Boolean(props.getProperty('GEMINI_API_KEY')),
@@ -548,13 +562,102 @@ function handleIaGetCalendarStatus_(auth) {
   };
 }
 
+function iaConstantTimeEqual_(a, b) {
+  var sa = String(a || '');
+  var sb = String(b || '');
+  if (sa.length !== sb.length) return false;
+  var diff = 0;
+  for (var i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function iaGetOAuthStateSecret_() {
+  var props = PropertiesService.getScriptProperties();
+  var explicit = String(props.getProperty('OAUTH_STATE_SECRET') || '').trim();
+  if (explicit) return explicit;
+  if (typeof getAuthHmacSecret_ === 'function') {
+    return getAuthHmacSecret_();
+  }
+  return String(props.getProperty('AUTH_HMAC_SECRET') || '').trim();
+}
+
+function iaSignOAuthState_(payloadObj) {
+  var secret = iaGetOAuthStateSecret_();
+  if (!secret) {
+    throw trackerError_('OAUTH_NOT_CONFIGURED', 'OAuth state signing secret is unavailable.');
+  }
+  var json = JSON.stringify(payloadObj);
+  var bodyB64 = Utilities.base64EncodeWebSafe(json).replace(/=+$/, '');
+  var sigBytes = Utilities.computeHmacSha256Signature(bodyB64, secret);
+  var sigB64 = Utilities.base64EncodeWebSafe(sigBytes).replace(/=+$/, '');
+  if (typeof CacheService !== 'undefined' && CacheService.getScriptCache && payloadObj.nonce) {
+    try {
+      CacheService.getScriptCache().put('CAL_OAUTH_NONCE_' + payloadObj.nonce, payloadObj.userId, 600);
+    } catch (cacheErr) {
+      // Proceed; HMAC + expiry still protect state if cache is temporarily unavailable
+    }
+  }
+  return bodyB64 + '.' + sigB64;
+}
+
+function iaVerifyAndConsumeOAuthState_(stateToken, auth) {
+  var raw = String(stateToken || '').trim();
+  var parts = raw.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw trackerError_('OAUTH_INVALID_STATE', 'Invalid or unsigned calendar OAuth state.');
+  }
+  var secret = iaGetOAuthStateSecret_();
+  if (!secret) {
+    throw trackerError_('OAUTH_NOT_CONFIGURED', 'OAuth state signing secret is unavailable.');
+  }
+  var expectedBytes = Utilities.computeHmacSha256Signature(parts[0], secret);
+  var expectedB64 = Utilities.base64EncodeWebSafe(expectedBytes).replace(/=+$/, '');
+  if (!iaConstantTimeEqual_(parts[1], expectedB64)) {
+    throw trackerError_('OAUTH_INVALID_STATE', 'Calendar OAuth state signature verification failed.');
+  }
+  var padded = parts[0].replace(/-/g, '+').replace(/_/g, '/');
+  while (padded.length % 4 !== 0) padded += '=';
+  var decoded;
+  try {
+    var bytes = Utilities.base64Decode(padded);
+    decoded = JSON.parse(Utilities.newBlob(bytes).getDataAsString());
+  } catch (parseErr) {
+    throw trackerError_('OAUTH_INVALID_STATE', 'Unable to decode calendar OAuth state payload.');
+  }
+  if (!decoded || typeof decoded !== 'object') {
+    throw trackerError_('OAUTH_INVALID_STATE', 'Malformed calendar OAuth state payload.');
+  }
+  if (!decoded.exp || Date.now() > Number(decoded.exp)) {
+    throw trackerError_('OAUTH_STATE_EXPIRED', 'Calendar OAuth session expired. Please try connecting again.');
+  }
+  if (String(decoded.userId || '') !== String(auth.userId || '')) {
+    throw trackerError_('FORBIDDEN', 'Calendar OAuth state does not match the signed-in user.');
+  }
+  if (decoded.nonce && typeof CacheService !== 'undefined' && CacheService.getScriptCache) {
+    try {
+      var cache = CacheService.getScriptCache();
+      var key = 'CAL_OAUTH_NONCE_' + String(decoded.nonce);
+      var stored = cache.get(key);
+      if (stored !== String(auth.userId)) {
+        throw trackerError_('OAUTH_INVALID_STATE', 'Calendar OAuth state has already been used or expired.');
+      }
+      cache.remove(key);
+    } catch (nonceErr) {
+      if (nonceErr && nonceErr.trackerCode) throw nonceErr;
+    }
+  }
+  return decoded;
+}
+
 function handleIaGetAuthorizeUrl_(body, auth) {
   var provider = String((body && body.provider) || 'google').trim().toLowerCase();
   var props = PropertiesService.getScriptProperties();
-  var returnOrigin = String((body && body.returnOrigin) || '').trim();
+  var returnOrigin = String((body && body.returnOrigin) || '').trim().replace(/\/+$/, '');
 
   if (provider === 'google') {
-    var clientId = props.getProperty('GOOGLE_CALENDAR_CLIENT_ID') || props.getProperty('GOOGLE_OAUTH_CLIENT_ID');
+    var clientId = iaGetGoogleOAuthClientId_(props);
     if (!clientId) {
       throw trackerError_(
         'OAUTH_NOT_CONFIGURED',
@@ -567,8 +670,9 @@ function handleIaGetAuthorizeUrl_(body, auth) {
       email: auth.email,
       provider: 'google',
       nonce: Utilities.getUuid(),
+      exp: Date.now() + 600000,
     };
-    var state = Utilities.base64EncodeWebSafe(JSON.stringify(statePayload));
+    var state = iaSignOAuthState_(statePayload);
     var scope = encodeURIComponent('https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly email profile');
     var authorizeUrl =
       'https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=' +
@@ -594,17 +698,21 @@ function handleIaGetAuthorizeUrl_(body, auth) {
         'Microsoft OAuth is not configured. Set MICROSOFT_OAUTH_CLIENT_ID in Apps Script Properties.'
       );
     }
+    var msTenant = String(props.getProperty('MICROSOFT_OAUTH_TENANT_ID') || 'common').trim() || 'common';
     var msRedirectUri = returnOrigin ? (returnOrigin + '/oauth/calendar/callback') : 'https://login.microsoftonline.com/common/oauth2/nativeclient';
     var msStatePayload = {
       userId: auth.userId,
       email: auth.email,
       provider: 'microsoft',
       nonce: Utilities.getUuid(),
+      exp: Date.now() + 600000,
     };
-    var msState = Utilities.base64EncodeWebSafe(JSON.stringify(msStatePayload));
-    var msScope = encodeURIComponent('offline_access Calendars.ReadWrite Calendars.Read User.Read');
+    var msState = iaSignOAuthState_(msStatePayload);
+    var msScope = encodeURIComponent('offline_access User.Read Calendars.ReadWrite Calendars.Read OnlineMeetings.ReadWrite');
     var msAuthorizeUrl =
-      'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=' +
+      'https://login.microsoftonline.com/' +
+      encodeURIComponent(msTenant) +
+      '/oauth2/v2.0/authorize?client_id=' +
       encodeURIComponent(msClientId) +
       '&response_type=code&redirect_uri=' +
       encodeURIComponent(msRedirectUri) +
@@ -620,6 +728,104 @@ function handleIaGetAuthorizeUrl_(body, auth) {
   }
 
   throw trackerError_('VALIDATION_ERROR', 'Unsupported calendar provider: ' + provider);
+}
+
+function handleIaExchangeCalendarOAuthCode_(body, auth) {
+  var code = String((body && body.code) || '').trim();
+  var state = String((body && body.state) || '').trim();
+  var returnOrigin = String((body && body.returnOrigin) || '').trim().replace(/\/+$/, '');
+  if (!code || !state) {
+    throw trackerError_('VALIDATION_ERROR', 'Authorization code and state are required.');
+  }
+
+  var stateData = iaVerifyAndConsumeOAuthState_(state, auth);
+  var provider = String(stateData.provider || '').trim().toLowerCase();
+  var redirectUri = returnOrigin ? (returnOrigin + '/oauth/calendar/callback') : '';
+  var props = PropertiesService.getScriptProperties();
+
+  if (provider === 'google') {
+    var gClientId = iaGetGoogleOAuthClientId_(props);
+    var gSecret = String(props.getProperty('GOOGLE_CALENDAR_CLIENT_SECRET') || '').trim();
+    if (!gClientId || !gSecret) {
+      throw trackerError_('OAUTH_NOT_CONFIGURED', 'Google Calendar OAuth credentials are incomplete in Apps Script Properties.');
+    }
+    var gTokResp = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
+      method: 'post',
+      muteHttpExceptions: true,
+      payload: {
+        code: code,
+        client_id: gClientId,
+        client_secret: gSecret,
+        redirect_uri: redirectUri || 'https://developers.google.com/oauthplayground',
+        grant_type: 'authorization_code',
+      },
+    });
+    if (gTokResp.getResponseCode() < 200 || gTokResp.getResponseCode() >= 300) {
+      throw trackerError_('OAUTH_EXCHANGE_FAILED', 'Google token exchange failed (' + gTokResp.getResponseCode() + ').');
+    }
+    var gTok = JSON.parse(gTokResp.getContentText());
+    var gProfileResp = UrlFetchApp.fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+      method: 'get',
+      muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + gTok.access_token },
+    });
+    var gProfile = gProfileResp.getResponseCode() >= 200 && gProfileResp.getResponseCode() < 300
+      ? JSON.parse(gProfileResp.getContentText())
+      : {};
+    return handleIaSaveCalendarConnection_({
+      provider: 'google',
+      accountEmail: gProfile.email || auth.email,
+      displayName: gProfile.name || auth.name,
+      accessToken: gTok.access_token,
+      refreshToken: gTok.refresh_token || '',
+      scopes: gTok.scope || '',
+      expiresIn: Number(gTok.expires_in) || 3600,
+    }, auth);
+  }
+
+  if (provider === 'microsoft') {
+    var mClientId = String(props.getProperty('MICROSOFT_OAUTH_CLIENT_ID') || '').trim();
+    var mSecret = String(props.getProperty('MICROSOFT_OAUTH_CLIENT_SECRET') || '').trim();
+    var mTenant = String(props.getProperty('MICROSOFT_OAUTH_TENANT_ID') || 'common').trim() || 'common';
+    if (!mClientId || !mSecret) {
+      throw trackerError_('OAUTH_NOT_CONFIGURED', 'Microsoft OAuth credentials are incomplete in Apps Script Properties.');
+    }
+    var mTokResp = UrlFetchApp.fetch('https://login.microsoftonline.com/' + encodeURIComponent(mTenant) + '/oauth2/v2.0/token', {
+      method: 'post',
+      muteHttpExceptions: true,
+      payload: {
+        code: code,
+        client_id: mClientId,
+        client_secret: mSecret,
+        redirect_uri: redirectUri || 'https://login.microsoftonline.com/common/oauth2/nativeclient',
+        grant_type: 'authorization_code',
+        scope: 'offline_access User.Read Calendars.ReadWrite Calendars.Read OnlineMeetings.ReadWrite',
+      },
+    });
+    if (mTokResp.getResponseCode() < 200 || mTokResp.getResponseCode() >= 300) {
+      throw trackerError_('OAUTH_EXCHANGE_FAILED', 'Microsoft token exchange failed (' + mTokResp.getResponseCode() + ').');
+    }
+    var mTok = JSON.parse(mTokResp.getContentText());
+    var mProfileResp = UrlFetchApp.fetch('https://graph.microsoft.com/v1.0/me', {
+      method: 'get',
+      muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + mTok.access_token },
+    });
+    var mProfile = mProfileResp.getResponseCode() >= 200 && mProfileResp.getResponseCode() < 300
+      ? JSON.parse(mProfileResp.getContentText())
+      : {};
+    return handleIaSaveCalendarConnection_({
+      provider: 'microsoft',
+      accountEmail: mProfile.mail || mProfile.userPrincipalName || auth.email,
+      displayName: mProfile.displayName || auth.name,
+      accessToken: mTok.access_token,
+      refreshToken: mTok.refresh_token || '',
+      scopes: mTok.scope || '',
+      expiresIn: Number(mTok.expires_in) || 3600,
+    }, auth);
+  }
+
+  throw trackerError_('VALIDATION_ERROR', 'Unsupported calendar provider in OAuth state: ' + provider);
 }
 
 function handleIaSaveCalendarConnection_(body, auth) {
@@ -758,8 +964,8 @@ function ensureValidCalendarAccessToken_(userId) {
 
   var props = PropertiesService.getScriptProperties();
   if (tokens.provider === 'google') {
-    var gClientId = props.getProperty('GOOGLE_CALENDAR_CLIENT_ID');
-    var gSecret = props.getProperty('GOOGLE_CALENDAR_CLIENT_SECRET');
+    var gClientId = iaGetGoogleOAuthClientId_(props);
+    var gSecret = String(props.getProperty('GOOGLE_CALENDAR_CLIENT_SECRET') || '').trim();
     if (!gClientId || !gSecret) return tokens;
 
     var gResp = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
@@ -772,19 +978,24 @@ function ensureValidCalendarAccessToken_(userId) {
         grant_type: 'refresh_token',
       },
     });
-    if (gResp.getResponseCode() >= 200 && gResp.getResponseCode() < 300) {
+    var gCode = gResp.getResponseCode();
+    if (gCode >= 200 && gCode < 300) {
       var gJson = JSON.parse(gResp.getContentText());
       tokens.accessToken = gJson.access_token || tokens.accessToken;
       tokens.expiresAtMs = Date.now() + (Number(gJson.expires_in) || 3600) * 1000;
       saveStoredCalendarTokens_(userId, tokens);
+      return tokens;
     }
-    return tokens;
+    throw trackerError_(
+      'OAUTH_RECONNECT_REQUIRED',
+      'Google Calendar authorization expired or was revoked (HTTP ' + gCode + '). Reconnect your Google Calendar to continue.'
+    );
   }
 
   if (tokens.provider === 'microsoft') {
-    var mClientId = props.getProperty('MICROSOFT_OAUTH_CLIENT_ID');
-    var mSecret = props.getProperty('MICROSOFT_OAUTH_CLIENT_SECRET');
-    var tenant = props.getProperty('MICROSOFT_OAUTH_TENANT_ID') || 'common';
+    var mClientId = String(props.getProperty('MICROSOFT_OAUTH_CLIENT_ID') || '').trim();
+    var mSecret = String(props.getProperty('MICROSOFT_OAUTH_CLIENT_SECRET') || '').trim();
+    var tenant = String(props.getProperty('MICROSOFT_OAUTH_TENANT_ID') || 'common').trim() || 'common';
     if (!mClientId || !mSecret) return tokens;
 
     var mResp = UrlFetchApp.fetch('https://login.microsoftonline.com/' + encodeURIComponent(tenant) + '/oauth2/v2.0/token', {
@@ -795,17 +1006,22 @@ function ensureValidCalendarAccessToken_(userId) {
         client_secret: mSecret,
         refresh_token: tokens.refreshToken,
         grant_type: 'refresh_token',
-        scope: 'offline_access User.Read Calendars.ReadWrite OnlineMeetings.ReadWrite',
+        scope: 'offline_access User.Read Calendars.ReadWrite Calendars.Read OnlineMeetings.ReadWrite',
       },
     });
-    if (mResp.getResponseCode() >= 200 && mResp.getResponseCode() < 300) {
+    var mCode = mResp.getResponseCode();
+    if (mCode >= 200 && mCode < 300) {
       var mJson = JSON.parse(mResp.getContentText());
       tokens.accessToken = mJson.access_token || tokens.accessToken;
       if (mJson.refresh_token) tokens.refreshToken = mJson.refresh_token;
       tokens.expiresAtMs = Date.now() + (Number(mJson.expires_in) || 3600) * 1000;
       saveStoredCalendarTokens_(userId, tokens);
+      return tokens;
     }
-    return tokens;
+    throw trackerError_(
+      'OAUTH_RECONNECT_REQUIRED',
+      'Microsoft Outlook authorization expired or was revoked (HTTP ' + mCode + '). Reconnect your Microsoft account to continue.'
+    );
   }
 
   return tokens;
@@ -816,8 +1032,9 @@ function ensureValidCalendarAccessToken_(userId) {
 /* -------------------------------------------------------------------------- */
 
 function handleIaCheckAvailability_(body, auth) {
-  var startTimeIso = iaNormalizeIsoDatetime_(body && body.startTimeIso);
-  var endTimeIso = iaNormalizeIsoDatetime_(body && body.endTimeIso);
+  var timezone = iaResolveTimeZone_(iaCleanText_(body && body.timezone, 60) || 'Asia/Kolkata');
+  var startTimeIso = iaNormalizeScheduleDatetime_(body && body.startTimeIso, timezone);
+  var endTimeIso = iaNormalizeScheduleDatetime_(body && body.endTimeIso, timezone);
   var excludeScheduleId = String((body && body.excludeScheduleId) || '').trim();
   var submissionId = String((body && body.submissionId) || '').trim();
   var interviewerEmail = normalizeEmail_(body && body.interviewerEmail);
@@ -835,11 +1052,16 @@ function handleIaCheckAvailability_(body, auth) {
   setupInterviewAutomationSheets_(ss);
   var schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
   var schedules = readIaScheduleRows_(schedSheet);
+  var availCompanyScope =
+    typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(auth, body && body.companyId)
+      : '';
 
   var activeConn = getUserActiveCalendarConnection_(ss, auth.userId);
   var internalConflicts = [];
   for (var i = 0; i < schedules.length; i++) {
     var s = schedules[i];
+    if (availCompanyScope && (s.companyId || DEFAULT_COMPANY_ID) !== availCompanyScope) continue;
     if (s.scheduleStatus === 'Cancelled') continue;
     if (excludeScheduleId && s.scheduleId === excludeScheduleId) continue;
     var sStart = Date.parse(s.startTimeIso);
@@ -1050,6 +1272,8 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
   var notes = iaCleanMultiline_(body.notes, 1500);
   var ignoreConflicts = Boolean(body.ignoreConflicts);
   var sendInvites = body.sendInvites !== false;
+  var rawIdemKey = String(body.idempotencyKey || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
+  var idemCacheKey = !isReschedule && rawIdemKey ? 'IA_SCH_IDEM_' + auth.userId + '_' + rawIdemKey : '';
 
   if (isReschedule && !scheduleId) {
     throw trackerError_('VALIDATION_ERROR', 'scheduleId is required to reschedule an interview.');
@@ -1072,12 +1296,46 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
 
   var extraAttendees = parseEmailList_(body.attendeeEmails);
 
+  // Return already-created schedule on idempotent retry (prevents duplicate Calendar events)
+  if (idemCacheKey && typeof CacheService !== 'undefined' && CacheService.getScriptCache) {
+    try {
+      var cachedSchedId = CacheService.getScriptCache().get(idemCacheKey);
+      if (cachedSchedId) {
+        var dupSs = getTrackerSpreadsheet_();
+        setupInterviewAutomationSheets_(dupSs);
+        var dupRows = readIaScheduleRows_(dupSs.getSheetByName(IA_SHEET_NAMES.SCHEDULES));
+        for (var di = 0; di < dupRows.length; di++) {
+          if (dupRows[di].scheduleId === cachedSchedId) {
+            if (typeof enforceRecordCompanyAccess_ === 'function') {
+              enforceRecordCompanyAccess_(auth, dupRows[di].companyId, 'Interview schedule');
+            }
+            return { schedule: dupRows[di], inviteDelivery: null, idempotentReplay: true };
+          }
+        }
+      }
+    } catch (idemErr) {
+      if (idemErr && idemErr.trackerCode) throw idemErr;
+    }
+  }
+
+  var ss;
+  var schedSheet;
+  var existing = null;
+  var profile;
+  var profileCompanyId;
+  var jobTitle;
+  var companyName;
+  var activeConn;
+  var scheduleIdCandidate;
+  var nextSeq;
+  var sameExternalOwner;
+
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var ss = getTrackerSpreadsheet_();
+    ss = getTrackerSpreadsheet_();
     setupInterviewAutomationSheets_(ss);
-    var schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
+    schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
     var existingRows = readIaScheduleRows_(schedSheet);
 
     var existing = null;
@@ -1155,79 +1413,86 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       }
     }
 
-    var activeConn = getUserActiveCalendarConnection_(ss, auth.userId);
-    var tokens = activeConn ? ensureValidCalendarAccessToken_(auth.userId) : null;
-
-    var scheduleIdCandidate = existing ? existing.scheduleId : generateTrackerId_('SCH');
-    var nextSeq = existing ? Math.max(0, Number(existing.icsSequence || 0)) + 1 : 0;
-    var calendarProvider = 'ics_email';
-    var organizerEmail = auth.email;
-    var externalEventId = existing ? existing.externalEventId : '';
-    var calendarEventLink = existing ? existing.calendarEventLink : '';
-    var meetingProvider = customMeetUrl ? 'custom' : 'none';
-    var meetUrl = customMeetUrl || (existing ? existing.meetUrl : '');
-
-    var sameExternalOwner =
+    var activeConnLocal = getUserActiveCalendarConnection_(ss, auth.userId);
+    activeConn = activeConnLocal;
+    scheduleIdCandidate = existing ? existing.scheduleId : generateTrackerId_('SCH');
+    nextSeq = existing ? Math.max(0, Number(existing.icsSequence || 0)) + 1 : 0;
+    sameExternalOwner =
       Boolean(existing && existing.externalEventId && activeConn) &&
       existing.calendarProvider === activeConn.provider &&
       normalizeEmail_(existing.organizerEmail) === normalizeEmail_(activeConn.accountEmail || auth.email);
+  } finally {
+    // Release script lock BEFORE external Calendar, MailApp/GmailApp, and AI calls
+    lock.releaseLock();
+  }
 
-    var allAttendees = dedupeEmails_([normalizeEmail_(profile.email), interviewerEmail].concat(extraAttendees));
-    var summaryTitle = 'Interview: ' + profile.candidateName + ' — ' + roundName + ' (' + jobTitle + ')';
-    var eventDescription = [
-      'Candidate: ' + profile.candidateName + ' (' + normalizeEmail_(profile.email) + ')',
-      'Role: ' + jobTitle + ' · ' + companyName,
-      'Round: ' + roundName,
-      'Interviewer: ' + interviewerName + ' (' + interviewerEmail + ')',
-      notes ? 'Notes: ' + notes : '',
-    ].filter(Boolean).join('\n');
+  var tokens = activeConn ? ensureValidCalendarAccessToken_(auth.userId) : null;
+  var calendarProvider = 'ics_email';
+  var organizerEmail = auth.email;
+  var externalEventId = existing ? existing.externalEventId : '';
+  var calendarEventLink = existing ? existing.calendarEventLink : '';
+  var meetingProvider = customMeetUrl ? 'custom' : 'none';
+  var meetUrl = customMeetUrl || (existing ? existing.meetUrl : '');
+  var calendarRequestId = rawIdemKey
+    ? ('ta360-' + rawIdemKey + '-' + String(nextSeq)).slice(0, 64)
+    : (scheduleIdCandidate + '-' + String(nextSeq));
 
-    if (activeConn && tokens && tokens.accessToken) {
-      if (activeConn.provider === 'google') {
-        calendarProvider = 'google';
-        organizerEmail = activeConn.accountEmail || auth.email;
-        var gEvent = upsertGoogleCalendarEvent_(
-          tokens.accessToken,
-          sameExternalOwner ? existing.externalEventId : '',
-          {
-            summary: summaryTitle,
-            description: eventDescription,
-            startTimeIso: startTimeIso,
-            endTimeIso: endTimeIso,
-            timezone: timezone,
-            attendees: allAttendees,
-            requestId: scheduleIdCandidate + '-' + String(nextSeq),
-          }
-        );
-        externalEventId = gEvent.eventId || externalEventId;
-        calendarEventLink = gEvent.htmlLink || calendarEventLink;
-        if (gEvent.meetUrl) {
-          meetUrl = gEvent.meetUrl;
-          meetingProvider = 'google_meet';
+  var allAttendees = dedupeEmails_([normalizeEmail_(profile.email), interviewerEmail].concat(extraAttendees));
+  var summaryTitle = 'Interview: ' + profile.candidateName + ' — ' + roundName + ' (' + jobTitle + ')';
+  var eventDescription = [
+    'Candidate: ' + profile.candidateName + ' (' + normalizeEmail_(profile.email) + ')',
+    'Role: ' + jobTitle + ' · ' + companyName,
+    'Round: ' + roundName,
+    'Interviewer: ' + interviewerName + ' (' + interviewerEmail + ')',
+    notes ? 'Notes: ' + notes : '',
+  ].filter(Boolean).join('\n');
+
+  if (activeConn && tokens && tokens.accessToken) {
+    if (activeConn.provider === 'google') {
+      calendarProvider = 'google';
+      organizerEmail = activeConn.accountEmail || auth.email;
+      var gEvent = upsertGoogleCalendarEvent_(
+        tokens.accessToken,
+        sameExternalOwner ? existing.externalEventId : '',
+        {
+          summary: summaryTitle,
+          description: eventDescription,
+          startTimeIso: startTimeIso,
+          endTimeIso: endTimeIso,
+          timezone: timezone,
+          attendees: allAttendees,
+          requestId: calendarRequestId,
         }
-      } else if (activeConn.provider === 'microsoft') {
-        calendarProvider = 'microsoft';
-        organizerEmail = activeConn.accountEmail || auth.email;
-        var mEvent = upsertMicrosoftCalendarEvent_(
-          tokens.accessToken,
-          sameExternalOwner ? existing.externalEventId : '',
-          {
-            subject: summaryTitle,
-            bodyText: eventDescription,
-            startTimeIso: startTimeIso,
-            endTimeIso: endTimeIso,
-            timezone: timezone,
-            attendees: allAttendees,
-          }
-        );
-        externalEventId = mEvent.eventId || externalEventId;
-        calendarEventLink = mEvent.webLink || calendarEventLink;
-        if (mEvent.meetUrl) {
-          meetUrl = mEvent.meetUrl;
-          meetingProvider = 'microsoft_teams';
+      );
+      externalEventId = gEvent.eventId || externalEventId;
+      calendarEventLink = gEvent.htmlLink || calendarEventLink;
+      if (gEvent.meetUrl) {
+        meetUrl = gEvent.meetUrl;
+        meetingProvider = 'google_meet';
+      }
+    } else if (activeConn.provider === 'microsoft') {
+      calendarProvider = 'microsoft';
+      organizerEmail = activeConn.accountEmail || auth.email;
+      var mEvent = upsertMicrosoftCalendarEvent_(
+        tokens.accessToken,
+        sameExternalOwner ? existing.externalEventId : '',
+        {
+          subject: summaryTitle,
+          bodyText: eventDescription,
+          startTimeIso: startTimeIso,
+          endTimeIso: endTimeIso,
+          timezone: timezone,
+          attendees: allAttendees,
         }
+      );
+      externalEventId = mEvent.eventId || externalEventId;
+      calendarEventLink = mEvent.webLink || calendarEventLink;
+      if (mEvent.meetUrl) {
+        meetUrl = mEvent.meetUrl;
+        meetingProvider = 'microsoft_teams';
       }
     }
+  }
 
     var now = new Date().toISOString();
     var actor = formatActorLabel_(auth);
@@ -1270,12 +1535,20 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     // Sync summary row in Interviews sheet cleanly without altering OO_HEADERS
     record.linkedInterviewId = syncScheduleToOoInterviews_(ss, profile, record, auth);
 
-    var inviteDelivery = null;
-    if (sendInvites) {
-      inviteDelivery = sendUniversalIcsInvitationEmail_(record, jobTitle, companyName, allAttendees, 'REQUEST');
-      if (inviteDelivery.sent) {
-        record.inviteSentAt = now;
-      }
+  // Dispatch invite email outside the global ScriptLock
+  var inviteDelivery = null;
+  if (sendInvites) {
+    inviteDelivery = sendUniversalIcsInvitationEmail_(record, jobTitle, companyName, allAttendees, 'REQUEST');
+    if (inviteDelivery.sent) {
+      record.inviteSentAt = now;
+    }
+  }
+
+  // Acquire brief lock strictly for sheet persistence
+  var writeLock = LockService.getScriptLock();
+  writeLock.waitLock(15000);
+  try {
+    if (sendInvites && inviteDelivery) {
       logInterviewInviteDelivery_(ss, profile, record, inviteDelivery, 'REQUEST', actor);
     }
 
@@ -1290,6 +1563,14 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       schedSheet.appendRow(iaScheduleToRow_(record));
     }
 
+    if (idemCacheKey && typeof CacheService !== 'undefined' && CacheService.getScriptCache) {
+      try {
+        CacheService.getScriptCache().put(idemCacheKey, record.scheduleId, 3600);
+      } catch (idemSaveErr) {
+        // Non-blocking cache write
+      }
+    }
+
     // Update Profile_Submissions interviewStatus smoothly
     if (typeof syncProfileStageFromWorkflow_ === 'function') {
       syncProfileStageFromWorkflow_(ss, profile, {
@@ -1297,21 +1578,21 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
         notes: (isReschedule ? 'Interview rescheduled: ' : 'Interview scheduled: ') + roundName,
       }, auth);
     }
-
-    // Trigger deduplicated automated follow-up for Interview Scheduling
-    triggerInterviewAutomationStageHook_(
-      ss,
-      profile.submissionId,
-      'Interview Scheduling',
-      record.scheduleId + '-v' + String(record.icsSequence),
-      actor,
-      record
-    );
-
-    return { schedule: record, inviteDelivery: inviteDelivery };
   } finally {
-    lock.releaseLock();
+    writeLock.releaseLock();
   }
+
+  // Trigger deduplicated automated follow-up outside the ScriptLock
+  triggerInterviewAutomationStageHook_(
+    ss,
+    profile.submissionId,
+    'Interview Scheduling',
+    record.scheduleId + '-v' + String(record.icsSequence),
+    actor,
+    record
+  );
+
+  return { schedule: record, inviteDelivery: inviteDelivery };
 }
 
 function handleIaCancelSchedule_(body, auth) {
@@ -1901,6 +2182,7 @@ function logInterviewInviteDelivery_(ss, profile, schedule, deliveryResult, meth
       externalMessageId: schedule.externalEventId || '',
       errorMessage: deliveryResult.error || '',
       createdAt: new Date().toISOString(),
+      companyId: profile.companyId || DEFAULT_COMPANY_ID,
     });
   } catch (err) {
     // Non-blocking audit log write
@@ -1928,6 +2210,12 @@ function handleIaFollowupOverview_(body, auth) {
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
       : auth.role === 'Recruiter';
+
+  if (companyScope) {
+    rules = rules.filter(function (r) {
+      return (r.companyId || DEFAULT_COMPANY_ID) === companyScope;
+    });
+  }
 
   if (companyScope || isOverviewRecruiter) {
     var allowedSubIds = {};
@@ -1985,6 +2273,9 @@ function handleIaUpdateFollowupRule_(body, auth) {
       }
     }
     if (!target) throw trackerError_('NOT_FOUND', 'Follow-up rule not found: ' + ruleId);
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, target.companyId, 'Follow-up rule');
+    }
 
     var channel = String(body.channel || target.channel).trim().toLowerCase();
     if (channel !== 'email' && channel !== 'whatsapp' && channel !== 'both') {
@@ -2050,6 +2341,7 @@ function handleIaSetConsent_(body, auth) {
       optOutReason: iaCleanText_(body.optOutReason, 300),
       source: iaCleanText_(body.source, 100) || formatActorLabel_(auth),
       updatedAt: now,
+      companyId: profile.companyId || DEFAULT_COMPANY_ID,
     };
 
     if (existing) {
@@ -2208,6 +2500,7 @@ function handleIaRecordInboundCandidateMessage_(body, auth) {
     externalMessageId: iaCleanText_(body.externalMessageId, 120),
     errorMessage: '',
     createdAt: now,
+    companyId: profile.companyId || DEFAULT_COMPANY_ID,
   });
 
   conv.lastInboundAt = now;
@@ -2293,6 +2586,7 @@ function handleIaChatbotAsk_(body, auth) {
       externalMessageId: '',
       errorMessage: '',
       createdAt: new Date().toISOString(),
+      companyId: profile.companyId || DEFAULT_COMPANY_ID,
     });
     saveConversationRecord_(ss, conv);
     return { reply: optMsg, escalated: false, blockedByPause: false, conversation: conv };
@@ -2558,22 +2852,30 @@ function triggerInterviewAutomationStageHook_(optSpreadsheet, submissionId, stag
     var ss = optSpreadsheet || getTrackerSpreadsheet_();
     setupInterviewAutomationSheets_(ss);
 
-    var rules = readIaFollowupRulesRows_(ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES));
-    var rule = null;
-    for (var i = 0; i < rules.length; i++) {
-      if (rules[i].stage === stage) {
-        rule = rules[i];
-        break;
-      }
-    }
-    if (!rule || !rule.enabled || Number(rule.delayMinutes || 0) > 0) {
-      return;
-    }
-
     var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
     var profiles = readProfileSubmissionRows_(profileSheet);
     var pIdx = findProfileIndexById_(profiles, submissionId);
     if (pIdx === -1) return;
+    var targetCompanyId = String(profiles[pIdx].companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+
+    var rules = readIaFollowupRulesRows_(ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES));
+    var rule = null;
+    var fallbackDefaultRule = null;
+    for (var i = 0; i < rules.length; i++) {
+      if (rules[i].stage !== stage) continue;
+      var ruleCompanyId = String(rules[i].companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+      if (ruleCompanyId === targetCompanyId) {
+        rule = rules[i];
+        break;
+      }
+      if (ruleCompanyId === DEFAULT_COMPANY_ID && !fallbackDefaultRule) {
+        fallbackDefaultRule = rules[i];
+      }
+    }
+    if (!rule) rule = fallbackDefaultRule;
+    if (!rule || !rule.enabled || Number(rule.delayMinutes || 0) > 0) {
+      return;
+    }
 
     dispatchFollowupForRule_(ss, profiles[pIdx], rule, anchorId || 'STAGE', actorLabel || 'TA360 Automation', extraSchedule || null);
   } catch (err) {
@@ -2608,6 +2910,9 @@ function runScheduledFollowUpsInternal_(actorLabel) {
     var delayMs = Math.max(0, Number(rule.delayMinutes || 0)) * 60000;
 
     for (var j = 0; j < profiles.length; j++) {
+      if ((profiles[j].companyId || DEFAULT_COMPANY_ID) !== (rule.companyId || DEFAULT_COMPANY_ID)) {
+        continue;
+      }
       var p = profiles[j];
       var anchorId = '';
       var anchorMs = 0;
@@ -2713,6 +3018,7 @@ function dispatchFollowupForRule_(ss, profile, rule, anchorId, actorLabel, extra
         externalMessageId: '',
         errorMessage: ch === 'whatsapp' ? 'WhatsApp consent not enabled' : 'Email opted out',
         createdAt: new Date().toISOString(),
+        companyId: profile.companyId || DEFAULT_COMPANY_ID,
       });
       continue;
     }
@@ -2764,7 +3070,17 @@ function dispatchOutboundFollowupMessage_(ss, profile, conv, opts) {
           });
           status = 'sent';
         } catch (eErr) {
-          errorMsg = eErr && eErr.message ? eErr.message : 'MailApp send failed.';
+          errorMsg = eErr && eErr.message ? String(eErr.message) : 'MailApp send failed.';
+          var isQuotaErr = /quota|limit exceeded|too many times/i.test(errorMsg);
+          if (!isQuotaErr && typeof GmailApp !== 'undefined' && GmailApp && typeof GmailApp.sendEmail === 'function') {
+            try {
+              GmailApp.sendEmail(recipient, opts.subject || 'Recruitment Update — Credence TA360', opts.body);
+              status = 'sent';
+              errorMsg = '';
+            } catch (gErr) {
+              errorMsg = errorMsg + ' | GmailApp fallback failed: ' + (gErr && gErr.message ? String(gErr.message) : 'Unknown error');
+            }
+          }
         }
       }
     }
@@ -2794,6 +3110,7 @@ function dispatchOutboundFollowupMessage_(ss, profile, conv, opts) {
     externalMessageId: externalId,
     errorMessage: errorMsg,
     createdAt: now,
+    companyId: profile.companyId || DEFAULT_COMPANY_ID,
   });
 
   conv.lastChannel = opts.channel;
@@ -2931,6 +3248,7 @@ function ensureConversationForProfile_(ss, profile, stage) {
     lastInboundAt: '',
     lastOutboundAt: '',
     updatedAt: now,
+    companyId: profile.companyId || DEFAULT_COMPANY_ID,
   };
   sheet.appendRow(iaConversationToRow_(conv));
   return conv;
@@ -2965,6 +3283,7 @@ function appendCommLog_(ss, entry) {
     externalMessageId: entry.externalMessageId || '',
     errorMessage: entry.errorMessage || '',
     createdAt: entry.createdAt || new Date().toISOString(),
+    companyId: entry.companyId || DEFAULT_COMPANY_ID,
   };
   sheet.appendRow(iaCommLogToRow_(record));
   return record;
@@ -3473,42 +3792,150 @@ function getIaPhase2Specs_() {
   ];
 }
 
+function appendIaLookupSignal_(signals, label, map, key) {
+  if (!key || !map[key]) return;
+  var entry = map[key];
+  if (entry.ambiguous) {
+    signals.push({
+      source: label + '(' + key + ')',
+      ambiguous: true,
+      reason: label + ' ' + key + ' has conflicting or ambiguous companyId values',
+      candidates: entry.candidates,
+    });
+  } else if (entry.companyId) {
+    signals.push({ source: label + '(' + key + ')', companyId: entry.companyId });
+  }
+}
+
+function buildIaPhase2Resolver_(spreadsheet) {
+  var maps = readRawPhase2CompanyMaps_(spreadsheet);
+  var defaultRuleIdMap = {};
+  for (var d = 0; d < IA_DEFAULT_RULES.length; d++) {
+    defaultRuleIdMap[IA_DEFAULT_RULES[d].ruleId] = true;
+  }
+
+  var convById = {};
+  var convSheet = spreadsheet.getSheetByName(IA_SHEET_NAMES.CONVERSATIONS);
+  if (convSheet && convSheet.getLastRow() > 1) {
+    var convVals = convSheet.getDataRange().getValues();
+    for (var c = 1; c < convVals.length; c++) {
+      var cRow = convVals[c];
+      var convId = String(cRow[0] || '').trim();
+      if (!convId) continue;
+      var cSubId = String(cRow[1] || '').trim();
+      var cReqId = String(cRow[2] || '').trim();
+      var cRecId = String(cRow[3] || '').trim();
+      var cOwnComp = cRow.length > 16 ? String(cRow[16] || '').trim() : '';
+      var cSignals = [];
+      if (cOwnComp) {
+        cSignals.push({ source: 'Followup_Conversations.companyId', companyId: cOwnComp });
+      }
+      appendIaLookupSignal_(cSignals, 'Profile_Submissions', maps.subById, cSubId);
+      appendIaLookupSignal_(cSignals, 'Requirements', maps.reqById, cReqId);
+      if (cSignals.length > 0) {
+        appendIaLookupSignal_(cSignals, 'Tracker_Users', maps.userById, cRecId);
+      }
+      var cRes = resolvePhase2CompanySignals_(
+        cSignals,
+        'Conversation ' + convId + ' has no linked submission or requirement with a verified companyId'
+      );
+      recordRawPhase2Lookup_(
+        convById,
+        convId,
+        cRes.status === 'resolved' ? cRes.companyId : ''
+      );
+      if (cRes.status === 'ambiguous' && convById[convId]) {
+        convById[convId].ambiguous = true;
+        convById[convId].companyId = '';
+        convById[convId].candidates = cRes.candidates || [];
+      }
+    }
+  }
+
+  return function (sheetName, row) {
+    var signals = [];
+    if (sheetName === IA_SHEET_NAMES.CALENDAR_META) {
+      var uId = String(row[1] || '').trim();
+      var uEmail = String(row[2] || '').trim().toLowerCase();
+      appendIaLookupSignal_(signals, 'Tracker_Users(id)', maps.userById, uId);
+      appendIaLookupSignal_(signals, 'Tracker_Users(email)', maps.userByEmail, uEmail);
+      return resolvePhase2CompanySignals_(
+        signals,
+        'Calendar connection has no linked non-platform user with a verified companyId'
+      );
+    }
+    if (sheetName === IA_SHEET_NAMES.SCHEDULES || sheetName === IA_SHEET_NAMES.CONVERSATIONS) {
+      appendIaLookupSignal_(signals, 'Profile_Submissions', maps.subById, String(row[1] || '').trim());
+      appendIaLookupSignal_(signals, 'Requirements', maps.reqById, String(row[2] || '').trim());
+      if (signals.length > 0) {
+        appendIaLookupSignal_(signals, 'Tracker_Users', maps.userById, String(row[3] || '').trim());
+      }
+      return resolvePhase2CompanySignals_(
+        signals,
+        sheetName + ' row has no linked submission or requirement with a verified companyId'
+      );
+    }
+    if (sheetName === IA_SHEET_NAMES.FOLLOWUP_RULES) {
+      var ruleId = String(row[0] || '').trim();
+      var updatedBy = String(row[8] || '').trim();
+      if (defaultRuleIdMap[ruleId] && (updatedBy === 'System Default' || !updatedBy)) {
+        return {
+          companyId: DEFAULT_COMPANY_ID,
+          status: 'resolved',
+          reason: 'Known seeded system default rule ' + ruleId,
+          candidates: [DEFAULT_COMPANY_ID],
+        };
+      }
+      return {
+        companyId: '',
+        status: 'unresolvable',
+        reason:
+          'Follow-up rule ' +
+          (ruleId || '(blank)') +
+          ' is not a seeded system default and has no verified companyId',
+        candidates: [],
+      };
+    }
+    if (sheetName === IA_SHEET_NAMES.CONSENTS) {
+      appendIaLookupSignal_(signals, 'Profile_Submissions', maps.subById, String(row[0] || '').trim());
+      return resolvePhase2CompanySignals_(
+        signals,
+        'Consent row has no linked submission with a verified companyId'
+      );
+    }
+    if (sheetName === IA_SHEET_NAMES.COMM_LOGS) {
+      appendIaLookupSignal_(signals, 'Followup_Conversations', convById, String(row[1] || '').trim());
+      appendIaLookupSignal_(signals, 'Profile_Submissions', maps.subById, String(row[2] || '').trim());
+      return resolvePhase2CompanySignals_(
+        signals,
+        'Communication log row has no linked conversation or submission with a verified companyId'
+      );
+    }
+    return {
+      companyId: '',
+      status: 'unresolvable',
+      reason: 'Unsupported sheet in Interview Automation Phase 2 migration: ' + sheetName,
+      candidates: [],
+    };
+  };
+}
+
 function dryRunPhase2InterviewAutomation_(ss) {
-  return inspectModuleCompanyIdTabs_(ss || getTrackerSpreadsheet_(), getIaPhase2Specs_());
+  var spreadsheet = ss || getTrackerSpreadsheet_();
+  return inspectModuleCompanyIdTabs_(
+    spreadsheet,
+    getIaPhase2Specs_(),
+    buildIaPhase2Resolver_(spreadsheet)
+  );
 }
 
 function migratePhase2InterviewAutomation_(ss) {
   var spreadsheet = ss || getTrackerSpreadsheet_();
-  var subCompanyMap = {};
-  var subSheet = spreadsheet.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
-  if (subSheet) {
-    var subs = readProfileSubmissionRows_(subSheet);
-    for (var i = 0; i < subs.length; i++) {
-      subCompanyMap[subs[i].submissionId] = subs[i].companyId || DEFAULT_COMPANY_ID;
-    }
-  }
-  var userCompanyMap = {};
-  var userSheet = spreadsheet.getSheetByName(TRACKER_SHEET_NAMES.USERS);
-  if (userSheet) {
-    var users = readUsersRows_(userSheet);
-    for (var u = 0; u < users.length; u++) {
-      userCompanyMap[users[u].userId] = users[u].companyId || DEFAULT_COMPANY_ID;
-    }
-  }
-  return backfillModuleCompanyIdTabs_(spreadsheet, getIaPhase2Specs_(), function (sheetName, row) {
-    if (sheetName === IA_SHEET_NAMES.CALENDAR_META) {
-      return userCompanyMap[String(row[1] || '').trim()] || DEFAULT_COMPANY_ID;
-    }
-    if (sheetName === IA_SHEET_NAMES.SCHEDULES || sheetName === IA_SHEET_NAMES.CONVERSATIONS) {
-      return subCompanyMap[String(row[1] || '').trim()] || DEFAULT_COMPANY_ID;
-    }
-    if (sheetName === IA_SHEET_NAMES.CONSENTS) {
-      return subCompanyMap[String(row[0] || '').trim()] || DEFAULT_COMPANY_ID;
-    }
-    if (sheetName === IA_SHEET_NAMES.COMM_LOGS) {
-      return subCompanyMap[String(row[2] || '').trim()] || DEFAULT_COMPANY_ID;
-    }
-    return DEFAULT_COMPANY_ID;
-  });
+  return backfillModuleCompanyIdTabs_(
+    spreadsheet,
+    getIaPhase2Specs_(),
+    buildIaPhase2Resolver_(spreadsheet)
+  );
 }
+
 

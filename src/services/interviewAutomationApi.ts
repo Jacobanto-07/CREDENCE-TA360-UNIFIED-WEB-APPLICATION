@@ -277,14 +277,48 @@ export async function startCalendarOAuthFlow(
 
     function onMessage(event: MessageEvent) {
       if (event.origin !== window.location.origin) return;
+      if (event.source !== popup) return;
       const data = event.data as {
         type?: string;
         success?: boolean;
         provider?: CalendarProvider;
         accountEmail?: string;
         message?: string;
+        code?: string;
+        state?: string;
+        returnOrigin?: string;
       } | null;
-      if (!data || data.type !== 'TA360_CALENDAR_OAUTH_RESULT') return;
+      if (!data) return;
+
+      if (data.type === 'TA360_CALENDAR_OAUTH_CODE' && data.code && data.state) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        void exchangeCalendarOAuthCode(token, {
+          code: data.code,
+          state: data.state,
+          returnOrigin: data.returnOrigin || returnOrigin,
+        })
+          .then((conn) => {
+            resolve({
+              provider: conn.provider || provider,
+              accountEmail: conn.accountEmail || '',
+            });
+          })
+          .catch((err) => {
+            reject(
+              err instanceof TrackerApiError
+                ? err
+                : new TrackerApiError(
+                    'OAUTH_FAILED',
+                    err instanceof Error ? err.message : 'Calendar authorization exchange failed.'
+                  )
+            );
+          });
+        return;
+      }
+
+      if (data.type !== 'TA360_CALENDAR_OAUTH_RESULT') return;
       if (settled) return;
       settled = true;
       cleanup();
@@ -339,6 +373,22 @@ export async function saveCalendarConnection(
   requireToken(token);
   const res = await postInterviewAutomationAction<{ connection: CalendarConnectionMeta }>(
     'tracker.calendar.saveConnection',
+    { token, ...input }
+  );
+  return res.connection;
+}
+
+export async function exchangeCalendarOAuthCode(
+  token: string,
+  input: {
+    code: string;
+    state: string;
+    returnOrigin: string;
+  }
+): Promise<CalendarConnectionMeta> {
+  requireToken(token);
+  const res = await postInterviewAutomationAction<{ connection: CalendarConnectionMeta }>(
+    'tracker.calendar.exchangeCode',
     { token, ...input }
   );
   return res.connection;

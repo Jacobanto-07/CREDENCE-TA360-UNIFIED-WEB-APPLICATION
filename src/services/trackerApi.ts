@@ -150,8 +150,8 @@ const TRACKER_READ_RETRY_DELAY_MS = 350;
 const IDEMPOTENT_READ_ACTIONS = new Set([
   'tracker.authMe',
   'tracker.getState',
-  'tracker.listCompanies',
-  'tracker.listPlatformSettings',
+  'tracker.company.list',
+  'tracker.settings.get',
   'tracker.getMonthlyTargets',
   'tracker.getRecruiterMonthlyPerformance',
   'tracker.profile.list',
@@ -162,8 +162,8 @@ const IDEMPOTENT_READ_ACTIONS = new Set([
   'tracker.profile.getResumeCorpus',
   'tracker.offer.getWorkspace',
   'tracker.offer.getAuditHistory',
-  'tracker.interview.getCalendarStatus',
-  'tracker.interview.getFollowupOverview',
+  'tracker.calendar.getStatus',
+  'tracker.followup.overview',
 ]);
 
 function validateAppsScriptEndpoint(rawUrl: string): string {

@@ -4399,40 +4399,210 @@ function migratePhase1MultiTenant_(options) {
 }
 
 /**
+ * Verifies required Phase 2 module dry-run (and optionally migration) handlers
+ * exist on the global Apps Script scope before inspecting or migrating data.
+ */
+function assertPhase2ModuleHandlers_(includeMigrations) {
+  var missing = [];
+  if (typeof dryRunPhase2ProfileSubmissions_ !== 'function') missing.push('dryRunPhase2ProfileSubmissions_');
+  if (typeof dryRunPhase2OffersOnboarding_ !== 'function') missing.push('dryRunPhase2OffersOnboarding_');
+  if (typeof dryRunPhase2InterviewAutomation_ !== 'function') missing.push('dryRunPhase2InterviewAutomation_');
+  if (includeMigrations) {
+    if (typeof migratePhase2ProfileSubmissions_ !== 'function') missing.push('migratePhase2ProfileSubmissions_');
+    if (typeof migratePhase2OffersOnboarding_ !== 'function') missing.push('migratePhase2OffersOnboarding_');
+    if (typeof migratePhase2InterviewAutomation_ !== 'function') missing.push('migratePhase2InterviewAutomation_');
+  }
+  if (missing.length > 0) {
+    throw trackerError_(
+      'MISSING_MODULE_HANDLER',
+      'Phase 2 ' +
+        (includeMigrations ? 'migration' : 'dry-run') +
+        ' aborted: missing required module function(s): ' +
+        missing.join(', ') +
+        '.'
+    );
+  }
+}
+
+/**
+ * Validates that a Phase 2 dry-run/verification snapshot covers all 3 modules
+ * with zero header mismatches, zero remaining blank companyId values, and
+ * zero ambiguous or unresolvable records.
+ */
+function verifyPhase2MigrationResult_(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || !snapshot.modules) {
+    throw trackerError_(
+      'VERIFICATION_FAILED',
+      'Phase 2 verification aborted: invalid verification snapshot. PHASE2_MIGRATION_COMPLETE was not set.'
+    );
+  }
+  var requiredKeys = ['profileSubmissions', 'offersOnboarding', 'interviewAutomation'];
+  var missingModules = [];
+  var headerMismatchTabs = [];
+  var missingCompanyIdTabs = [];
+  var ambiguousTabs = [];
+  var unresolvableTabs = [];
+
+  for (var i = 0; i < requiredKeys.length; i++) {
+    var key = requiredKeys[i];
+    var mod = snapshot.modules[key];
+    if (!mod || typeof mod !== 'object' || !mod.tabs || typeof mod.tabs !== 'object') {
+      missingModules.push(key);
+      continue;
+    }
+    var tabNames = Object.keys(mod.tabs);
+    var modHeaderFlagged = false;
+    for (var t = 0; t < tabNames.length; t++) {
+      var tabName = tabNames[t];
+      var tab = mod.tabs[tabName];
+      if (!tab || typeof tab !== 'object') {
+        missingModules.push(key + '.' + tabName);
+        continue;
+      }
+      if (tab.headerOk === false) {
+        headerMismatchTabs.push(tabName);
+        modHeaderFlagged = true;
+      }
+      if (
+        typeof tab.missingCompanyId !== 'number' ||
+        isNaN(tab.missingCompanyId) ||
+        tab.missingCompanyId > 0
+      ) {
+        missingCompanyIdTabs.push(tabName + ' (' + String(tab.missingCompanyId) + ')');
+      }
+      if (typeof tab.ambiguousCount === 'number' && tab.ambiguousCount > 0) {
+        ambiguousTabs.push(tabName + ' (' + String(tab.ambiguousCount) + ')');
+      }
+      if (typeof tab.unresolvableCount === 'number' && tab.unresolvableCount > 0) {
+        unresolvableTabs.push(tabName + ' (' + String(tab.unresolvableCount) + ')');
+      }
+    }
+    if (mod.hasHeaderMismatch === true && !modHeaderFlagged) {
+      headerMismatchTabs.push(key);
+    }
+  }
+
+  if (missingModules.length > 0) {
+    throw trackerError_(
+      'VERIFICATION_FAILED',
+      'Phase 2 verification aborted: incomplete module report for ' +
+        missingModules.join(', ') +
+        '. PHASE2_MIGRATION_COMPLETE was not set.'
+    );
+  }
+  if (snapshot.hasHeaderMismatch === true || headerMismatchTabs.length > 0) {
+    throw trackerError_(
+      'SCHEMA_MISMATCH',
+      'Phase 2 verification aborted due to header mismatch in: ' +
+        (headerMismatchTabs.length > 0 ? headerMismatchTabs.join(', ') : 'unknown module') +
+        '. PHASE2_MIGRATION_COMPLETE was not set.'
+    );
+  }
+  if (missingCompanyIdTabs.length > 0 || ambiguousTabs.length > 0 || unresolvableTabs.length > 0) {
+    var details = [];
+    if (missingCompanyIdTabs.length > 0) {
+      details.push('missing companyId in ' + missingCompanyIdTabs.join(', '));
+    }
+    if (ambiguousTabs.length > 0) {
+      details.push('ambiguous ownership in ' + ambiguousTabs.join(', '));
+    }
+    if (unresolvableTabs.length > 0) {
+      details.push('unresolvable ownership in ' + unresolvableTabs.join(', '));
+    }
+    throw trackerError_(
+      'INCOMPLETE_MIGRATION',
+      'Phase 2 verification aborted: ' +
+        details.join('; ') +
+        '. PHASE2_MIGRATION_COMPLETE was not set.'
+    );
+  }
+  return true;
+}
+
+/**
  * Phase 2 read-only preflight across Profile Submissions, Offers & Onboarding,
- * and Interview Automation tabs. Verifies header compatibility and counts rows
- * missing a `companyId` value before any migration writes.
+ * and Interview Automation tabs. Aborts if any of the 3 module dry-run functions
+ * is missing, verifies header compatibility, counts rows missing a `companyId`,
+ * and reports any ambiguous or unresolvable records without modifying any sheet.
  */
 function dryRunPhase2Migration_() {
-  var ss = getTrackerSpreadsheet_();
-  var modules = {};
-  var hasHeaderMismatch = false;
+  assertPhase2ModuleHandlers_(false);
 
-  if (typeof dryRunPhase2ProfileSubmissions_ === 'function') {
-    modules.profileSubmissions = dryRunPhase2ProfileSubmissions_(ss);
-    if (modules.profileSubmissions.hasHeaderMismatch) hasHeaderMismatch = true;
-  }
-  if (typeof dryRunPhase2OffersOnboarding_ === 'function') {
-    modules.offersOnboarding = dryRunPhase2OffersOnboarding_(ss);
-    if (modules.offersOnboarding.hasHeaderMismatch) hasHeaderMismatch = true;
-  }
-  if (typeof dryRunPhase2InterviewAutomation_ === 'function') {
-    modules.interviewAutomation = dryRunPhase2InterviewAutomation_(ss);
-    if (modules.interviewAutomation.hasHeaderMismatch) hasHeaderMismatch = true;
+  var ss = getTrackerSpreadsheet_();
+  var modules = {
+    profileSubmissions: dryRunPhase2ProfileSubmissions_(ss),
+    offersOnboarding: dryRunPhase2OffersOnboarding_(ss),
+    interviewAutomation: dryRunPhase2InterviewAutomation_(ss),
+  };
+
+  var moduleKeys = ['profileSubmissions', 'offersOnboarding', 'interviewAutomation'];
+  var hasHeaderMismatch = false;
+  var totalMissingCompanyId = 0;
+  var totalAmbiguous = 0;
+  var totalUnresolvable = 0;
+  var totalRows = 0;
+  var unresolvedRows = [];
+
+  for (var i = 0; i < moduleKeys.length; i++) {
+    var key = moduleKeys[i];
+    var mod = modules[key];
+    if (!mod || typeof mod !== 'object' || !mod.tabs || typeof mod.tabs !== 'object') {
+      throw trackerError_(
+        'VERIFICATION_FAILED',
+        'Phase 2 dry-run aborted: module ' + key + ' returned an invalid inspection result.'
+      );
+    }
+    if (mod.hasHeaderMismatch) hasHeaderMismatch = true;
+    var tabNames = Object.keys(mod.tabs);
+    for (var t = 0; t < tabNames.length; t++) {
+      var tab = mod.tabs[tabNames[t]];
+      if (tab && tab.headerOk === false) {
+        hasHeaderMismatch = true;
+      }
+      if (tab && typeof tab.rows === 'number' && !isNaN(tab.rows)) {
+        totalRows += tab.rows;
+      }
+      if (tab && typeof tab.missingCompanyId === 'number' && !isNaN(tab.missingCompanyId)) {
+        totalMissingCompanyId += tab.missingCompanyId;
+      }
+      if (tab && typeof tab.ambiguousCount === 'number' && !isNaN(tab.ambiguousCount)) {
+        totalAmbiguous += tab.ambiguousCount;
+      }
+      if (tab && typeof tab.unresolvableCount === 'number' && !isNaN(tab.unresolvableCount)) {
+        totalUnresolvable += tab.unresolvableCount;
+      }
+    }
+    if (Array.isArray(mod.unresolvedRows)) {
+      for (var u = 0; u < mod.unresolvedRows.length; u++) {
+        unresolvedRows.push(mod.unresolvedRows[u]);
+      }
+    }
   }
 
   return {
     spreadsheetId: ss.getId(),
     phase2Complete: isPhase2MigrationComplete_(),
     hasHeaderMismatch: hasHeaderMismatch,
+    totalRows: totalRows,
+    totalMissingCompanyId: totalMissingCompanyId,
+    totalAmbiguous: totalAmbiguous,
+    totalUnresolvable: totalUnresolvable,
+    unresolvedRows: unresolvedRows,
+    allModulesVerified:
+      !hasHeaderMismatch &&
+      totalMissingCompanyId === 0 &&
+      totalAmbiguous === 0 &&
+      totalUnresolvable === 0,
     modules: modules,
   };
 }
 
 /**
  * Idempotent Phase 2 tenant-isolation migration across all 3 downstream modules.
- * Requires explicit backup confirmation (or prior backup evidence) and matching headers.
- * Sets `PHASE2_MIGRATION_COMPLETE = 'true'` ONLY after every module succeeds.
+ * Requires explicit backup confirmation (or prior backup evidence), presence of
+ * all 3 dry-run and migration functions, matching headers, successful execution
+ * of all 3 modules, and clean post-migration verification with zero missing
+ * `companyId` values before setting `PHASE2_MIGRATION_COMPLETE = 'true'`.
  */
 function migratePhase2MultiTenant_(options) {
   var lock = LockService.getScriptLock();
@@ -4452,6 +4622,9 @@ function migratePhase2MultiTenant_(options) {
       );
     }
 
+    // Mandatory safeguard 1: abort before any writes if any dry-run or migration function is missing.
+    assertPhase2ModuleHandlers_(true);
+
     var preflight = dryRunPhase2Migration_();
     if (preflight.hasHeaderMismatch) {
       throw trackerError_(
@@ -4462,16 +4635,45 @@ function migratePhase2MultiTenant_(options) {
 
     var ss = getTrackerSpreadsheet_();
     var results = {};
+    var moduleSteps = [
+      { key: 'profileSubmissions', fn: migratePhase2ProfileSubmissions_ },
+      { key: 'offersOnboarding', fn: migratePhase2OffersOnboarding_ },
+      { key: 'interviewAutomation', fn: migratePhase2InterviewAutomation_ },
+    ];
 
-    if (typeof migratePhase2ProfileSubmissions_ === 'function') {
-      results.profileSubmissions = migratePhase2ProfileSubmissions_(ss);
+    for (var i = 0; i < moduleSteps.length; i++) {
+      var step = moduleSteps[i];
+      var modResult;
+      try {
+        modResult = step.fn(ss);
+      } catch (err) {
+        throw trackerError_(
+          'MIGRATION_FAILED',
+          'Phase 2 migration aborted during ' +
+            step.key +
+            ': ' +
+            (err && err.message ? err.message : String(err)) +
+            '. PHASE2_MIGRATION_COMPLETE was not set.'
+        );
+      }
+      if (!modResult || typeof modResult !== 'object' || modResult.success === false) {
+        throw trackerError_(
+          'MIGRATION_FAILED',
+          'Phase 2 migration aborted: module ' +
+            step.key +
+            ' failed or returned an invalid result. PHASE2_MIGRATION_COMPLETE was not set.'
+        );
+      }
+      results[step.key] = modResult;
     }
-    if (typeof migratePhase2OffersOnboarding_ === 'function') {
-      results.offersOnboarding = migratePhase2OffersOnboarding_(ss);
+
+    if (typeof SpreadsheetApp !== 'undefined' && SpreadsheetApp.flush) {
+      SpreadsheetApp.flush();
     }
-    if (typeof migratePhase2InterviewAutomation_ === 'function') {
-      results.interviewAutomation = migratePhase2InterviewAutomation_(ss);
-    }
+
+    // Mandatory safeguards 2 & 3: verify all 3 modules strictly BEFORE setting completion flag.
+    var verification = dryRunPhase2Migration_();
+    verifyPhase2MigrationResult_(verification);
 
     var now = new Date().toISOString();
     if (options && options.backupFileId) {
@@ -4479,6 +4681,7 @@ function migratePhase2MultiTenant_(options) {
     }
     props.setProperty('PHASE2_MIGRATION_COMPLETE', 'true');
     props.setProperty('PHASE2_MIGRATED_AT', now);
+    verification.phase2Complete = isPhase2MigrationComplete_();
 
     return {
       migratedAt: now,
@@ -4489,8 +4692,9 @@ function migratePhase2MultiTenant_(options) {
         props.getProperty('LAST_PHASE2_BACKUP_FILE_ID') ||
         props.getProperty('LAST_PHASE1_BACKUP_FILE_ID') ||
         null,
+      preflight: preflight,
       results: results,
-      verification: dryRunPhase2Migration_(),
+      verification: verification,
     };
   } finally {
     lock.releaseLock();
@@ -4498,17 +4702,304 @@ function migratePhase2MultiTenant_(options) {
 }
 
 /**
- * Shared Phase 2 helper used by downstream modules to inspect trailing `companyId`
- * columns without modifying any sheet.
+ * Resolves a record's companyId strictly from verified ownership signals.
+ * Never guesses DEFAULT_COMPANY_ID when signals are missing or conflict.
  */
-function inspectModuleCompanyIdTabs_(ss, specs) {
+function resolvePhase2CompanySignals_(signals, fallbackReason) {
+  var unique = [];
+  var uniqueMap = {};
+  var sources = [];
+  var ambiguousReasons = [];
+  var candidateSet = {};
+  var allCandidates = [];
+
+  for (var i = 0; i < signals.length; i++) {
+    var sig = signals[i];
+    if (!sig) continue;
+    if (sig.ambiguous) {
+      ambiguousReasons.push(sig.reason || sig.source || 'ambiguous_reference');
+      if (Array.isArray(sig.candidates)) {
+        for (var c = 0; c < sig.candidates.length; c++) {
+          var cand = String(sig.candidates[c] || '').trim();
+          if (cand && !candidateSet[cand]) {
+            candidateSet[cand] = true;
+            allCandidates.push(cand);
+          }
+        }
+      }
+      continue;
+    }
+    var cid = String(sig.companyId || '').trim();
+    if (!cid) continue;
+    sources.push(sig.source + '=' + cid);
+    if (!uniqueMap[cid]) {
+      uniqueMap[cid] = true;
+      unique.push(cid);
+    }
+    if (!candidateSet[cid]) {
+      candidateSet[cid] = true;
+      allCandidates.push(cid);
+    }
+  }
+
+  if (ambiguousReasons.length > 0) {
+    return {
+      companyId: '',
+      status: 'ambiguous',
+      reason: ambiguousReasons.join('; '),
+      candidates: allCandidates,
+    };
+  }
+  if (unique.length === 1) {
+    return {
+      companyId: unique[0],
+      status: 'resolved',
+      reason: sources.join(', '),
+      candidates: unique,
+    };
+  }
+  if (unique.length > 1) {
+    return {
+      companyId: '',
+      status: 'ambiguous',
+      reason: 'Conflicting companyId values: ' + sources.join(' vs '),
+      candidates: unique,
+    };
+  }
+  return {
+    companyId: '',
+    status: 'unresolvable',
+    reason: fallbackReason || 'No linked record with a verified companyId',
+    candidates: [],
+  };
+}
+
+/**
+ * Helper to record a raw lookup entry and flag duplicate keys with conflicting
+ * companyId values as ambiguous instead of silently overwriting.
+ */
+function recordRawPhase2Lookup_(map, key, companyId, extra) {
+  if (!key) return;
+  var cid = String(companyId || '').trim();
+  if (!map[key]) {
+    var entry = {
+      companyId: cid,
+      ambiguous: false,
+      candidates: cid ? [cid] : [],
+      hasBlank: !cid,
+    };
+    if (extra) {
+      var eKeys = Object.keys(extra);
+      for (var k = 0; k < eKeys.length; k++) entry[eKeys[k]] = extra[eKeys[k]];
+    }
+    map[key] = entry;
+    return;
+  }
+  var existing = map[key];
+  if (!cid) {
+    existing.hasBlank = true;
+    return;
+  }
+  if (existing.candidates.indexOf(cid) === -1) {
+    existing.candidates.push(cid);
+  }
+  if (!existing.companyId) {
+    existing.companyId = cid;
+  } else if (existing.companyId !== cid) {
+    existing.companyId = '';
+    existing.ambiguous = true;
+  }
+}
+
+/**
+ * Reads RAW company ownership maps directly from sheet cells without using
+ * row readers that substitute DEFAULT_COMPANY_ID for blank companyId cells.
+ */
+function readRawPhase2CompanyMaps_(ss) {
+  var reqById = {};
+  var reqSheet = ss.getSheetByName(TRACKER_SHEET_NAMES.REQUIREMENTS);
+  if (reqSheet && reqSheet.getLastRow() > 1) {
+    var reqVals = reqSheet.getDataRange().getValues();
+    for (var r = 1; r < reqVals.length; r++) {
+      var reqId = String(reqVals[r][0] || '').trim();
+      if (!reqId) continue;
+      var reqComp = reqVals[r].length > 15 ? String(reqVals[r][15] || '').trim() : '';
+      recordRawPhase2Lookup_(reqById, reqId, reqComp);
+    }
+  }
+
+  var userById = {};
+  var userByEmail = {};
+  var userSheet = ss.getSheetByName(TRACKER_SHEET_NAMES.USERS);
+  if (userSheet && userSheet.getLastRow() > 1) {
+    var userVals = userSheet.getDataRange().getValues();
+    for (var u = 1; u < userVals.length; u++) {
+      var userId = String(userVals[u][0] || '').trim();
+      if (!userId) continue;
+      var uEmail = String(userVals[u][2] || '').trim().toLowerCase();
+      var uRole = String(userVals[u][3] || '').trim();
+      // Preserve blank companyId (e.g., SUPER_ADMIN or unmigrated rows) — never default!
+      var uComp = userVals[u].length > 6 ? String(userVals[u][6] || '').trim() : '';
+      recordRawPhase2Lookup_(userById, userId, uComp, { email: uEmail, role: uRole });
+      if (uEmail) {
+        recordRawPhase2Lookup_(userByEmail, uEmail, uComp, { role: uRole });
+      }
+    }
+  }
+
+  var subById = {};
+  var fileCompanyMap = {};
+  var subSheet =
+    typeof PROFILE_SHEET_NAMES !== 'undefined'
+      ? ss.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS)
+      : null;
+  if (subSheet && subSheet.getLastRow() > 1) {
+    var subVals = subSheet.getDataRange().getValues();
+    for (var s = 1; s < subVals.length; s++) {
+      var row = subVals[s];
+      var subId = String(row[0] || '').trim();
+      if (!subId) continue;
+      var sReqId = String(row[1] || '').trim();
+      var sRecId = String(row[2] || '').trim();
+      var sFileId = String(row[12] || '').trim();
+      var sOwnComp = row.length > 25 ? String(row[25] || '').trim() : '';
+
+      var resolved = resolvePhase2SubmissionSignal_(sOwnComp, sReqId, sRecId, reqById, userById);
+      recordRawPhase2Lookup_(
+        subById,
+        subId,
+        resolved.status === 'resolved' ? resolved.companyId : '',
+        {
+          requirementId: sReqId,
+          recruiterId: sRecId,
+          resumeFileId: sFileId,
+          ownCompanyId: sOwnComp,
+          resolution: resolved,
+        }
+      );
+      if (resolved.status === 'ambiguous' && subById[subId]) {
+        subById[subId].ambiguous = true;
+        subById[subId].companyId = '';
+        subById[subId].candidates = resolved.candidates || [];
+      }
+
+      if (sFileId) {
+        if (!fileCompanyMap[sFileId]) {
+          fileCompanyMap[sFileId] = {
+            companyId: resolved.status === 'resolved' ? resolved.companyId : '',
+            ambiguous: resolved.status === 'ambiguous',
+            hasUnresolved: resolved.status !== 'resolved',
+            candidates: resolved.candidates ? resolved.candidates.slice() : [],
+          };
+        } else {
+          var fm = fileCompanyMap[sFileId];
+          if (resolved.status !== 'resolved') {
+            fm.hasUnresolved = true;
+            if (resolved.status === 'ambiguous') fm.ambiguous = true;
+          } else {
+            if (fm.candidates.indexOf(resolved.companyId) === -1) {
+              fm.candidates.push(resolved.companyId);
+            }
+            if (!fm.companyId) {
+              fm.companyId = resolved.companyId;
+            } else if (fm.companyId !== resolved.companyId) {
+              fm.companyId = '';
+              fm.ambiguous = true;
+            }
+          }
+          if (Array.isArray(resolved.candidates)) {
+            for (var fc = 0; fc < resolved.candidates.length; fc++) {
+              if (fm.candidates.indexOf(resolved.candidates[fc]) === -1) {
+                fm.candidates.push(resolved.candidates[fc]);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    reqById: reqById,
+    userById: userById,
+    userByEmail: userByEmail,
+    subById: subById,
+    fileCompanyMap: fileCompanyMap,
+  };
+}
+
+/**
+ * Helper to resolve a Profile_Submissions row from its own raw companyId,
+ * its Requirement's raw companyId, and conflict-checking its Recruiter's raw companyId.
+ * Never assigns DEFAULT_COMPANY_ID by guesswork.
+ */
+function resolvePhase2SubmissionSignal_(ownCompanyId, reqId, recId, reqById, userById) {
+  var signals = [];
+  if (ownCompanyId) {
+    signals.push({ source: 'Profile_Submissions.companyId', companyId: ownCompanyId });
+  }
+  if (reqId && reqById[reqId]) {
+    var reqEntry = reqById[reqId];
+    if (reqEntry.ambiguous) {
+      signals.push({
+        source: 'Requirements(' + reqId + ')',
+        ambiguous: true,
+        reason: 'Duplicate Requirements rows for ' + reqId + ' have conflicting companyId values',
+        candidates: reqEntry.candidates,
+      });
+    } else if (reqEntry.companyId) {
+      signals.push({ source: 'Requirements(' + reqId + ')', companyId: reqEntry.companyId });
+    }
+  }
+  // Recruiter companyId is used strictly as a conflict check when a recruiter belongs
+  // to a specific company (never overrides or guesses when requirement/own companyId is absent).
+  if (signals.length > 0 && recId && userById[recId]) {
+    var recEntry = userById[recId];
+    if (recEntry.ambiguous) {
+      signals.push({
+        source: 'Tracker_Users(' + recId + ')',
+        ambiguous: true,
+        reason: 'Duplicate Tracker_Users rows for ' + recId + ' have conflicting companyId values',
+        candidates: recEntry.candidates,
+      });
+    } else if (recEntry.companyId) {
+      signals.push({ source: 'Tracker_Users(' + recId + ')', companyId: recEntry.companyId });
+    }
+  }
+  return resolvePhase2CompanySignals_(
+    signals,
+    reqId
+      ? 'Requirement ' + reqId + ' is missing or has no verified companyId'
+      : 'No requirementId or verified companyId on submission row'
+  );
+}
+
+/**
+ * Shared Phase 2 helper used by downstream modules to inspect trailing `companyId`
+ * columns, row counts, and (when resolveFn is supplied) ambiguous/unresolvable
+ * records without modifying any sheet.
+ */
+function inspectModuleCompanyIdTabs_(ss, specs, resolveFn) {
   var tabs = {};
   var hasHeaderMismatch = false;
+  var unresolvedRows = [];
+  var totalAmbiguous = 0;
+  var totalUnresolvable = 0;
+
   for (var i = 0; i < specs.length; i++) {
     var spec = specs[i];
     var sh = ss.getSheetByName(spec.sheetName);
     if (!sh) {
-      tabs[spec.sheetName] = { exists: false, rows: 0, missingCompanyId: 0, headerOk: true };
+      tabs[spec.sheetName] = {
+        exists: false,
+        rows: 0,
+        missingCompanyId: 0,
+        resolvableCount: 0,
+        ambiguousCount: 0,
+        unresolvableCount: 0,
+        headerOk: true,
+        hasTrailingCompanyIdHeader: false,
+      };
       continue;
     }
     var lastCol = Math.max(sh.getLastColumn(), spec.headers.length);
@@ -4529,6 +5020,9 @@ function inspectModuleCompanyIdTabs_(ss, specs) {
       hasHeaderMismatch = true;
     }
     var missing = 0;
+    var resolvableCount = 0;
+    var ambiguousCount = 0;
+    var unresolvableCount = 0;
     var lastRow = sh.getLastRow();
     var dataRows = Math.max(0, lastRow - 1);
     if (dataRows > 0) {
@@ -4538,6 +5032,34 @@ function inspectModuleCompanyIdTabs_(ss, specs) {
         var compCell = String(vals[r][spec.headers.length - 1] || '').trim();
         if (rowId && !compCell) {
           missing += 1;
+          if (typeof resolveFn === 'function') {
+            var res = normalizePhase2Resolution_(resolveFn(spec.sheetName, vals[r]));
+            if (res.status === 'resolved') {
+              resolvableCount += 1;
+            } else if (res.status === 'ambiguous') {
+              ambiguousCount += 1;
+              totalAmbiguous += 1;
+              unresolvedRows.push({
+                sheetName: spec.sheetName,
+                rowNumber: r + 2,
+                recordId: rowId,
+                status: 'ambiguous',
+                reason: res.reason,
+                candidates: res.candidates,
+              });
+            } else {
+              unresolvableCount += 1;
+              totalUnresolvable += 1;
+              unresolvedRows.push({
+                sheetName: spec.sheetName,
+                rowNumber: r + 2,
+                recordId: rowId,
+                status: 'unresolvable',
+                reason: res.reason,
+                candidates: [],
+              });
+            }
+          }
         }
       }
     }
@@ -4545,19 +5067,82 @@ function inspectModuleCompanyIdTabs_(ss, specs) {
       exists: true,
       rows: dataRows,
       missingCompanyId: missing,
+      resolvableCount: resolvableCount,
+      ambiguousCount: ambiguousCount,
+      unresolvableCount: unresolvableCount,
       headerOk: headerOk,
+      hasTrailingCompanyIdHeader: trailingFound === 'companyId',
     };
   }
-  return { hasHeaderMismatch: hasHeaderMismatch, tabs: tabs };
+  return {
+    hasHeaderMismatch: hasHeaderMismatch,
+    ambiguousCount: totalAmbiguous,
+    unresolvableCount: totalUnresolvable,
+    unresolvedRows: unresolvedRows,
+    tabs: tabs,
+  };
+}
+
+function normalizePhase2Resolution_(raw) {
+  if (raw && typeof raw === 'object') {
+    var cid = String(raw.companyId || '').trim();
+    if (raw.status === 'resolved' && cid) {
+      return {
+        companyId: cid,
+        status: 'resolved',
+        reason: raw.reason || '',
+        candidates: Array.isArray(raw.candidates) ? raw.candidates : [cid],
+      };
+    }
+    if (raw.status === 'ambiguous') {
+      return {
+        companyId: '',
+        status: 'ambiguous',
+        reason: raw.reason || 'Ambiguous company ownership',
+        candidates: Array.isArray(raw.candidates) ? raw.candidates : [],
+      };
+    }
+    return {
+      companyId: '',
+      status: 'unresolvable',
+      reason: raw.reason || 'Unresolvable company ownership',
+      candidates: [],
+    };
+  }
+  var str = String(raw || '').trim();
+  if (str) {
+    return { companyId: str, status: 'resolved', reason: '', candidates: [str] };
+  }
+  return {
+    companyId: '',
+    status: 'unresolvable',
+    reason: 'No verified companyId resolved',
+    candidates: [],
+  };
 }
 
 /**
- * Shared Phase 2 helper that appends the trailing `companyId` header if absent
- * and idempotently backfills blank `companyId` cells using an optional resolver
- * (e.g., inheriting `companyId` from a parent requirement/submission row) or COMP-DEFAULT.
+ * Shared Phase 2 helper that validates existing headers, appends the trailing
+ * `companyId` header if absent, and idempotently backfills blank `companyId`
+ * cells ONLY when `resolveFn` returns a verified unambiguous companyId.
+ * Ambiguous and unresolvable records are left untouched and reported.
  */
 function backfillModuleCompanyIdTabs_(ss, specs, resolveFn) {
+  var precheck = inspectModuleCompanyIdTabs_(ss, specs);
+  if (precheck.hasHeaderMismatch) {
+    throw trackerError_(
+      'SCHEMA_MISMATCH',
+      'Phase 2 module migration aborted before writing due to header mismatch.'
+    );
+  }
+
   var backfilled = {};
+  var beforeCounts = {};
+  var afterCounts = {};
+  var unresolvedRows = [];
+  var ambiguousCount = 0;
+  var unresolvableCount = 0;
+
   for (var i = 0; i < specs.length; i++) {
     var spec = specs[i];
     var sh = ensureTrackerSheet_(ss, spec.sheetName, spec.headers);
@@ -4565,12 +5150,26 @@ function backfillModuleCompanyIdTabs_(ss, specs, resolveFn) {
     var headerVal = String(sh.getRange(1, colNum).getValue() || '').trim();
     if (!headerVal) {
       sh.getRange(1, colNum).setValue('companyId');
+    } else if (headerVal !== 'companyId') {
+      throw trackerError_(
+        'SCHEMA_MISMATCH',
+        'Phase 2 migration aborted: unexpected trailing header "' +
+          headerVal +
+          '" in ' +
+          spec.sheetName +
+          '.'
+      );
     }
-    var lastRow = sh.getLastRow();
-    backfilled[spec.sheetName] = 0;
-    if (lastRow <= 1) continue;
 
-    var vals = sh.getRange(2, 1, lastRow - 1, colNum).getValues();
+    var beforeRows = Math.max(0, sh.getLastRow() - 1);
+    beforeCounts[spec.sheetName] = beforeRows;
+    backfilled[spec.sheetName] = 0;
+    if (beforeRows === 0) {
+      afterCounts[spec.sheetName] = 0;
+      continue;
+    }
+
+    var vals = sh.getRange(2, 1, beforeRows, colNum).getValues();
     var colValues = [];
     var dirty = false;
     for (var r = 0; r < vals.length; r++) {
@@ -4578,11 +5177,30 @@ function backfillModuleCompanyIdTabs_(ss, specs, resolveFn) {
       var rawComp = vals[r][colNum - 1];
       if (rowId && !String(rawComp || '').trim()) {
         var resolved =
-          typeof resolveFn === 'function' ? resolveFn(spec.sheetName, vals[r]) : '';
-        var compId = String(resolved || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
-        colValues.push([compId]);
-        dirty = true;
-        backfilled[spec.sheetName] += 1;
+          typeof resolveFn === 'function'
+            ? normalizePhase2Resolution_(resolveFn(spec.sheetName, vals[r]))
+            : { companyId: '', status: 'unresolvable', reason: 'No resolver supplied', candidates: [] };
+        if (resolved.status === 'resolved' && resolved.companyId) {
+          colValues.push([resolved.companyId]);
+          dirty = true;
+          backfilled[spec.sheetName] += 1;
+        } else {
+          // Never guess ownership — preserve blank cell and report record.
+          colValues.push([rawComp == null ? '' : rawComp]);
+          if (resolved.status === 'ambiguous') {
+            ambiguousCount += 1;
+          } else {
+            unresolvableCount += 1;
+          }
+          unresolvedRows.push({
+            sheetName: spec.sheetName,
+            rowNumber: r + 2,
+            recordId: rowId,
+            status: resolved.status,
+            reason: resolved.reason,
+            candidates: resolved.candidates,
+          });
+        }
       } else {
         colValues.push([rawComp == null ? '' : rawComp]);
       }
@@ -4590,8 +5208,1508 @@ function backfillModuleCompanyIdTabs_(ss, specs, resolveFn) {
     if (dirty) {
       sh.getRange(2, colNum, colValues.length, 1).setValues(colValues);
     }
+    var afterRows = Math.max(0, sh.getLastRow() - 1);
+    afterCounts[spec.sheetName] = afterRows;
+    if (afterRows !== beforeRows) {
+      throw trackerError_(
+        'MIGRATION_FAILED',
+        'Phase 2 migration detected row count change in ' +
+          spec.sheetName +
+          ' (before: ' +
+          beforeRows +
+          ', after: ' +
+          afterRows +
+          ').'
+      );
+    }
   }
+
+  backfilled.beforeCounts = beforeCounts;
+  backfilled.afterCounts = afterCounts;
+  backfilled.ambiguousCount = ambiguousCount;
+  backfilled.unresolvableCount = unresolvableCount;
+  backfilled.unresolvedCount = ambiguousCount + unresolvableCount;
+  backfilled.unresolvedRows = unresolvedRows;
   return backfilled;
+}
+
+/**
+ * Checks whether a non-empty companyId value is syntactically valid and not a
+ * reserved/placeholder string. Uses the raw cell value so leading/trailing or
+ * whitespace-only values are caught accurately.
+ */
+function isAuditPlaceholderOrMalformedCompanyId_(value) {
+  var raw = String(value == null ? '' : value);
+  var trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (raw !== trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return true;
+  var upper = trimmed.toUpperCase();
+  if (
+    upper === 'ALL' ||
+    upper === 'PLATFORM' ||
+    upper === 'NULL' ||
+    upper === 'UNDEFINED' ||
+    upper === 'N/A' ||
+    upper === 'NA' ||
+    upper === 'NONE' ||
+    upper === 'UNKNOWN'
+  ) {
+    return true;
+  }
+  return !/^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(trimmed);
+}
+
+function inspectAuditSheetSchema_(ss, sheetName, expectedHeaders, primaryIdHeader, companyIdHeader, extraFieldHeaders) {
+  var byId = {};
+  var rows = [];
+  var malformedRows = [];
+  var sh = ss.getSheetByName(sheetName);
+  var requestedFields = Array.isArray(extraFieldHeaders) ? extraFieldHeaders : [];
+  if (!sh) {
+    return {
+      exists: false,
+      sheetName: sheetName,
+      headerMissing: false,
+      missingColumns: expectedHeaders.slice(),
+      duplicateHeaders: [],
+      extraHeaders: [],
+      reorderedHeaders: [],
+      columnIndexByName: {},
+      canReadPrimaryId: false,
+      canReadCompanyId: false,
+      canReadField: function () {
+        return false;
+      },
+      byId: byId,
+      rows: rows,
+      malformedRows: malformedRows,
+    };
+  }
+
+  var lastRow = sh.getLastRow();
+  var lastCol = sh.getLastColumn();
+  if (lastRow === 0 || lastCol === 0) {
+    return {
+      exists: true,
+      sheetName: sheetName,
+      headerMissing: true,
+      missingColumns: expectedHeaders.slice(),
+      duplicateHeaders: [],
+      extraHeaders: [],
+      reorderedHeaders: [],
+      columnIndexByName: {},
+      canReadPrimaryId: false,
+      canReadCompanyId: false,
+      canReadField: function () {
+        return false;
+      },
+      byId: byId,
+      rows: rows,
+      malformedRows: malformedRows,
+    };
+  }
+
+  var headerRow = sh.getRange(1, 1, 1, lastCol).getValues()[0] || [];
+  var exactCols = {};
+  var lowerCols = {};
+  var hasNonEmptyHeader = false;
+
+  for (var c = 0; c < headerRow.length; c++) {
+    var hName = headerRow[c] != null ? String(headerRow[c]).trim() : '';
+    if (!hName) continue;
+    hasNonEmptyHeader = true;
+    if (!exactCols[hName]) exactCols[hName] = [];
+    exactCols[hName].push(c);
+    var hLower = hName.toLowerCase();
+    if (!lowerCols[hLower]) {
+      lowerCols[hLower] = { cols: [], names: {} };
+    }
+    lowerCols[hLower].cols.push(c);
+    lowerCols[hLower].names[hName] = true;
+  }
+
+  if (!hasNonEmptyHeader) {
+    return {
+      exists: true,
+      sheetName: sheetName,
+      headerMissing: true,
+      missingColumns: expectedHeaders.slice(),
+      duplicateHeaders: [],
+      extraHeaders: [],
+      reorderedHeaders: [],
+      columnIndexByName: {},
+      canReadPrimaryId: false,
+      canReadCompanyId: false,
+      canReadField: function () {
+        return false;
+      },
+      byId: byId,
+      rows: rows,
+      malformedRows: malformedRows,
+    };
+  }
+
+  var expectedSet = {};
+  for (var e = 0; e < expectedHeaders.length; e++) {
+    expectedSet[expectedHeaders[e]] = true;
+  }
+
+  var duplicateHeaders = [];
+  var duplicateLowerReported = {};
+  var ambiguousLower = {};
+
+  var lowerKeys = Object.keys(lowerCols);
+  for (var lk = 0; lk < lowerKeys.length; lk++) {
+    var lKey = lowerKeys[lk];
+    var entry = lowerCols[lKey];
+    if (entry.cols.length > 1) {
+      ambiguousLower[lKey] = true;
+      if (!duplicateLowerReported[lKey]) {
+        duplicateLowerReported[lKey] = true;
+        duplicateHeaders.push({
+          header: Object.keys(entry.names).join(' / '),
+          columns: entry.cols.map(function (idx0) {
+            return idx0 + 1;
+          }),
+          caseVariantCollision: Object.keys(entry.names).length > 1,
+        });
+      }
+    }
+  }
+
+  var columnIndexByName = {};
+  var missingColumns = [];
+  var reorderedHeaders = [];
+  var extraHeaders = [];
+
+  for (var h = 0; h < expectedHeaders.length; h++) {
+    var expectedName = expectedHeaders[h];
+    var exactMatchCols = exactCols[expectedName] || [];
+    var isAmbiguous = Boolean(ambiguousLower[expectedName.toLowerCase()]);
+    if (exactMatchCols.length === 0) {
+      missingColumns.push(expectedName + ' (expected col ' + (h + 1) + ')');
+    } else if (!isAmbiguous && exactMatchCols.length === 1) {
+      var actualIdx = exactMatchCols[0];
+      columnIndexByName[expectedName] = actualIdx;
+      if (actualIdx !== h) {
+        reorderedHeaders.push({
+          header: expectedName,
+          expectedColumn: h + 1,
+          actualColumn: actualIdx + 1,
+        });
+      }
+    }
+  }
+
+  for (var c2 = 0; c2 < headerRow.length; c2++) {
+    var colName = headerRow[c2] != null ? String(headerRow[c2]).trim() : '';
+    if (!colName) continue;
+    if (!expectedSet[colName]) {
+      extraHeaders.push({
+        header: colName,
+        column: c2 + 1,
+      });
+    }
+  }
+
+  function hasMappedColumn(headerName) {
+    return typeof headerName === 'string' && typeof columnIndexByName[headerName] === 'number' && columnIndexByName[headerName] >= 0;
+  }
+
+  var canReadPrimaryId = hasMappedColumn(primaryIdHeader);
+  var canReadCompanyId = hasMappedColumn(companyIdHeader);
+  var idCol = canReadPrimaryId ? columnIndexByName[primaryIdHeader] : -1;
+  var compCol = canReadCompanyId ? columnIndexByName[companyIdHeader] : -1;
+  var mappedFieldCols = {};
+  for (var f = 0; f < requestedFields.length; f++) {
+    var fName = requestedFields[f];
+    if (hasMappedColumn(fName)) {
+      mappedFieldCols[fName] = columnIndexByName[fName];
+    }
+  }
+
+  if (lastRow <= 1) {
+    return {
+      exists: true,
+      sheetName: sheetName,
+      headerMissing: false,
+      missingColumns: missingColumns,
+      duplicateHeaders: duplicateHeaders,
+      extraHeaders: extraHeaders,
+      reorderedHeaders: reorderedHeaders,
+      columnIndexByName: columnIndexByName,
+      canReadPrimaryId: canReadPrimaryId,
+      canReadCompanyId: canReadCompanyId,
+      canReadField: hasMappedColumn,
+      byId: byId,
+      rows: rows,
+      malformedRows: malformedRows,
+    };
+  }
+
+  var vals = sh.getDataRange().getValues();
+  for (var r = 1; r < vals.length; r++) {
+    var row = vals[r];
+    var hasAnyValue = false;
+    for (var rc = 0; rc < row.length; rc++) {
+      if (row[rc] !== null && row[rc] !== undefined && String(row[rc]).trim() !== '') {
+        hasAnyValue = true;
+        break;
+      }
+    }
+    if (!hasAnyValue) continue;
+
+    var rawCid = compCol >= 0 && row.length > compCol && row[compCol] != null ? String(row[compCol]) : '';
+    var cid = rawCid.trim();
+
+    var rawId = '';
+    var id = '';
+    if (canReadPrimaryId) {
+      rawId = row.length > idCol && row[idCol] != null ? String(row[idCol]) : '';
+      id = rawId.trim();
+
+      if (!id) {
+        malformedRows.push({
+          rowNumber: r + 1,
+          recordId: '(blank)',
+          rawCompanyId: rawCid,
+          companyId: cid,
+          reason:
+            'Row has data' +
+            (canReadCompanyId && rawCid ? ' (companyId="' + rawCid + '")' : '') +
+            ' but missing primary identifier in header "' +
+            primaryIdHeader +
+            '" (col ' +
+            (idCol + 1) +
+            ')',
+        });
+        continue;
+      }
+
+      if (rawId !== id || /[\u0000-\u001F\u007F]/.test(id)) {
+        malformedRows.push({
+          rowNumber: r + 1,
+          recordId: id,
+          rawCompanyId: rawCid,
+          companyId: cid,
+          reason:
+            'Primary identifier "' +
+            rawId +
+            '" in ' +
+            primaryIdHeader +
+            ' (col ' +
+            (idCol + 1) +
+            ') has leading/trailing whitespace or control characters',
+        });
+      }
+    } else {
+      id = '(unidentified-row-' + (r + 1) + ')';
+    }
+
+    var rec = {
+      rowNumber: r + 1,
+      id: id,
+      rawId: rawId,
+      hasMappedId: canReadPrimaryId,
+      companyId: cid,
+      rawCompanyId: rawCid,
+      rawRow: row,
+    };
+    if (canReadPrimaryId && primaryIdHeader && primaryIdHeader !== companyIdHeader) {
+      rec[primaryIdHeader] = id;
+    }
+    var mappedKeys = Object.keys(mappedFieldCols);
+    for (var k = 0; k < mappedKeys.length; k++) {
+      var keyName = mappedKeys[k];
+      var colIdx = mappedFieldCols[keyName];
+      rec[keyName] = row.length > colIdx && row[colIdx] != null ? String(row[colIdx]).trim() : '';
+    }
+    rows.push(rec);
+    if (canReadPrimaryId) {
+      if (!byId[id]) byId[id] = [];
+      byId[id].push(rec);
+    }
+  }
+
+  return {
+    exists: true,
+    sheetName: sheetName,
+    headerMissing: false,
+    missingColumns: missingColumns,
+    duplicateHeaders: duplicateHeaders,
+    extraHeaders: extraHeaders,
+    reorderedHeaders: reorderedHeaders,
+    columnIndexByName: columnIndexByName,
+    canReadPrimaryId: canReadPrimaryId,
+    canReadCompanyId: canReadCompanyId,
+    canReadField: hasMappedColumn,
+    byId: byId,
+    rows: rows,
+    malformedRows: malformedRows,
+  };
+}
+
+function auditRecordDuplicateKey_(tracker, sheetName, fieldName, keyVal, rowNumber, recordId, companyId) {
+  if (!keyVal || !companyId) return;
+  var bucketKey = sheetName + '::' + fieldName + '::' + keyVal;
+  if (!tracker[bucketKey]) {
+    tracker[bucketKey] = [];
+  }
+  tracker[bucketKey].push({
+    sheetName: sheetName,
+    fieldName: fieldName,
+    keyValue: keyVal,
+    rowNumber: rowNumber,
+    recordId: recordId,
+    companyId: companyId,
+  });
+}
+
+/**
+ * 100% read-only audit of ALL existing non-empty `companyId` values across
+ * Profile Submissions, Offers & Onboarding, and Interview Automation.
+ *
+ * Uses header-name-based column mapping so manually inserted or reordered columns
+ * are read accurately. If required headers are missing or duplicated, emits
+ * explicit warnings, skips affected relationship/validation checks without
+ * reading wrong columns, and never returns `passed: true`.
+ *
+ * NEVER modifies any spreadsheet cell, Drive file, or Script Property.
+ */
+function auditExistingCompanyIds_(optSpreadsheet) {
+  var ss = optSpreadsheet || getTrackerSpreadsheet_();
+  var findings = [];
+  var warnings = [];
+  var byCategory = {
+    INVALID_COMPANY_ID: [],
+    PARENT_CHILD_MISMATCH: [],
+    ORPHANED_RECORD: [],
+    DUPLICATE_ID_CROSS_COMPANY: [],
+    MALFORMED_RECORD: [],
+  };
+  var byModule = {
+    profileSubmissions: { checked: 0, nonEmptyCompanyId: 0, blankCompanyId: 0, malformedRows: 0, findingsCount: 0, warningsCount: 0 },
+    offersOnboarding: { checked: 0, nonEmptyCompanyId: 0, blankCompanyId: 0, malformedRows: 0, findingsCount: 0, warningsCount: 0 },
+    interviewAutomation: { checked: 0, nonEmptyCompanyId: 0, blankCompanyId: 0, malformedRows: 0, findingsCount: 0, warningsCount: 0 },
+    coreReferences: { checked: 0, nonEmptyCompanyId: 0, blankCompanyId: 0, malformedRows: 0, findingsCount: 0, warningsCount: 0 },
+  };
+  var missingSheets = [];
+  var missingColumns = [];
+  var duplicateHeaders = [];
+  var skippedChecks = [];
+  var skippedCheckKeys = {};
+  var blankCompanyIdRecords = [];
+  var sheetsWithInsertedColumns = [];
+  var sheetsWithReorderedColumns = [];
+  var dupBuckets = {};
+
+  function addFinding(moduleKey, sheetName, rowNumber, recordId, companyId, category, reason, relatedRecords) {
+    var f = {
+      module: moduleKey,
+      sheetName: sheetName,
+      rowNumber: rowNumber,
+      recordId: recordId,
+      companyId: companyId,
+      category: category,
+      reason: reason,
+      relatedRecords: Array.isArray(relatedRecords) ? relatedRecords : [],
+    };
+    findings.push(f);
+    if (byCategory[category]) byCategory[category].push(f);
+    if (byModule[moduleKey]) byModule[moduleKey].findingsCount += 1;
+  }
+
+  function addWarning(moduleKey, sheetName, rowNumber, recordId, warningCategory, message, details) {
+    var w = {
+      module: moduleKey,
+      sheetName: sheetName,
+      rowNumber: rowNumber,
+      recordId: recordId,
+      category: warningCategory,
+      message: message,
+      details: Array.isArray(details) ? details : [],
+    };
+    warnings.push(w);
+    if (byModule[moduleKey]) byModule[moduleKey].warningsCount += 1;
+  }
+
+  function recordSkippedCheck(moduleKey, sheetName, checkName, reason) {
+    var dedupKey = moduleKey + '::' + sheetName + '::' + checkName;
+    if (skippedCheckKeys[dedupKey]) return;
+    skippedCheckKeys[dedupKey] = true;
+    var item = {
+      module: moduleKey,
+      sheetName: sheetName,
+      check: checkName,
+      reason: reason,
+    };
+    skippedChecks.push(item);
+    addWarning(
+      moduleKey,
+      sheetName,
+      1,
+      '',
+      'SKIPPED_RELATIONSHIP_CHECK',
+      'Skipped ' + checkName + ' on "' + sheetName + '": ' + reason,
+      [checkName]
+    );
+  }
+
+  function recordSchemaInspection(moduleKey, idx, expectedHeaders) {
+    if (!idx.exists) {
+      missingSheets.push(idx.sheetName);
+      addWarning(
+        moduleKey,
+        idx.sheetName,
+        0,
+        '',
+        'MISSING_SHEET',
+        'Required sheet "' + idx.sheetName + '" does not exist in workbook.',
+        []
+      );
+      return;
+    }
+    if (idx.headerMissing) {
+      missingColumns.push({ sheetName: idx.sheetName, missingColumns: expectedHeaders.slice() });
+      addWarning(
+        moduleKey,
+        idx.sheetName,
+        1,
+        '',
+        'MISSING_HEADER',
+        'Sheet "' + idx.sheetName + '" has no header row (row 1 is empty).',
+        expectedHeaders
+      );
+      return;
+    }
+    if (idx.missingColumns.length > 0) {
+      missingColumns.push({ sheetName: idx.sheetName, missingColumns: idx.missingColumns });
+      addWarning(
+        moduleKey,
+        idx.sheetName,
+        1,
+        '',
+        'MISSING_COLUMN',
+        'Sheet "' + idx.sheetName + '" is missing expected column header(s): ' + idx.missingColumns.join(', '),
+        idx.missingColumns
+      );
+    }
+    if (idx.duplicateHeaders.length > 0) {
+      duplicateHeaders.push({ sheetName: idx.sheetName, duplicates: idx.duplicateHeaders });
+      addWarning(
+        moduleKey,
+        idx.sheetName,
+        1,
+        '',
+        'DUPLICATE_HEADER',
+        'Sheet "' +
+          idx.sheetName +
+          '" has duplicate header(s): ' +
+          idx.duplicateHeaders
+            .map(function (d) {
+              return '"' + d.header + '" (cols ' + d.columns.join(', ') + ')';
+            })
+            .join('; '),
+        idx.duplicateHeaders
+      );
+    }
+    if (idx.extraHeaders.length > 0) {
+      sheetsWithInsertedColumns.push({ sheetName: idx.sheetName, extraHeaders: idx.extraHeaders });
+    }
+    if (idx.reorderedHeaders.length > 0) {
+      sheetsWithReorderedColumns.push({ sheetName: idx.sheetName, reorderedHeaders: idx.reorderedHeaders });
+    }
+    for (var mf = 0; mf < idx.malformedRows.length; mf++) {
+      var mRow = idx.malformedRows[mf];
+      if (byModule[moduleKey]) byModule[moduleKey].malformedRows += 1;
+      addFinding(
+        moduleKey,
+        idx.sheetName,
+        mRow.rowNumber,
+        mRow.recordId,
+        mRow.rawCompanyId || '',
+        'MALFORMED_RECORD',
+        mRow.reason,
+        []
+      );
+    }
+  }
+
+  function makeAbsentIndex(sheetName) {
+    return {
+      exists: false,
+      sheetName: sheetName,
+      headerMissing: false,
+      missingColumns: [],
+      duplicateHeaders: [],
+      extraHeaders: [],
+      reorderedHeaders: [],
+      columnIndexByName: {},
+      canReadPrimaryId: false,
+      canReadCompanyId: false,
+      canReadField: function () {
+        return false;
+      },
+      byId: {},
+      rows: [],
+      malformedRows: [],
+    };
+  }
+
+  // Verify module constants are loaded in global Apps Script project
+  if (typeof PROFILE_SHEET_NAMES === 'undefined' || typeof PROFILE_HEADERS === 'undefined') {
+    addWarning('profileSubmissions', '', 0, '', 'MISSING_MODULE_SCHEMA', 'ProfileSubmissions.gs schema definitions are not loaded.', []);
+  }
+  if (typeof OO_SHEET_NAMES === 'undefined' || typeof OO_HEADERS === 'undefined') {
+    addWarning('offersOnboarding', '', 0, '', 'MISSING_MODULE_SCHEMA', 'OffersOnboarding.gs schema definitions are not loaded.', []);
+  }
+  if (typeof IA_SHEET_NAMES === 'undefined' || typeof IA_HEADERS === 'undefined') {
+    addWarning('interviewAutomation', '', 0, '', 'MISSING_MODULE_SCHEMA', 'InterviewAutomation.gs schema definitions are not loaded.', []);
+  }
+
+  // Load core reference registries via header-name mapping (zero DEFAULT_COMPANY_ID substitution)
+  var companiesIdx = inspectAuditSheetSchema_(ss, TRACKER_SHEET_NAMES.COMPANIES, TRACKER_HEADERS.COMPANIES, 'companyId', 'companyId', []);
+  recordSchemaInspection('coreReferences', companiesIdx, TRACKER_HEADERS.COMPANIES);
+  if (companiesIdx.exists && !companiesIdx.headerMissing && !companiesIdx.canReadPrimaryId) {
+    recordSkippedCheck(
+      'coreReferences',
+      TRACKER_SHEET_NAMES.COMPANIES,
+      'companyRegistryMembership',
+      'Header "companyId" is missing or duplicated in Tracker_Companies.'
+    );
+  }
+  var hasCompanyRegistry = companiesIdx.exists && !companiesIdx.headerMissing && companiesIdx.canReadPrimaryId && companiesIdx.rows.length > 0;
+  if (companiesIdx.exists && !companiesIdx.headerMissing && companiesIdx.canReadPrimaryId && companiesIdx.rows.length === 0) {
+    addWarning(
+      'coreReferences',
+      TRACKER_SHEET_NAMES.COMPANIES,
+      0,
+      '',
+      'MISSING_COMPANY_REGISTRY',
+      'Tracker_Companies contains no company rows; companyId membership cannot be verified against a registry.',
+      []
+    );
+  }
+
+  var validCompanyMap = {};
+  var companyCaseMap = {};
+  if (companiesIdx.canReadPrimaryId) {
+    for (var c = 0; c < companiesIdx.rows.length; c++) {
+      var cRec = companiesIdx.rows[c];
+      validCompanyMap[cRec.id] = true;
+      var cLower = cRec.id.toLowerCase();
+      if (!companyCaseMap[cLower]) companyCaseMap[cLower] = [];
+      companyCaseMap[cLower].push(cRec);
+      if (companyCaseMap[cLower].length > 1) {
+        addFinding(
+          'coreReferences',
+          TRACKER_SHEET_NAMES.COMPANIES,
+          cRec.rowNumber,
+          cRec.id,
+          cRec.id,
+          'DUPLICATE_ID_CROSS_COMPANY',
+          'Duplicate companyId in Tracker_Companies (case-insensitive collision)',
+          companyCaseMap[cLower].map(function (x) {
+            return TRACKER_SHEET_NAMES.COMPANIES + '!R' + x.rowNumber + ':' + x.id;
+          })
+        );
+      }
+    }
+  }
+
+  var reqIdx = inspectAuditSheetSchema_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS, 'requirementId', 'companyId', []);
+  recordSchemaInspection('coreReferences', reqIdx, TRACKER_HEADERS.REQUIREMENTS);
+
+  var userIdx = inspectAuditSheetSchema_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS, 'userId', 'companyId', ['email', 'role']);
+  recordSchemaInspection('coreReferences', userIdx, TRACKER_HEADERS.USERS);
+
+  if (userIdx.exists && !userIdx.headerMissing) {
+    if (!userIdx.canReadPrimaryId) {
+      recordSkippedCheck('coreReferences', TRACKER_SHEET_NAMES.USERS, 'userIdLookup', 'Header "userId" is missing or duplicated.');
+    }
+    if (!userIdx.canReadCompanyId) {
+      recordSkippedCheck('coreReferences', TRACKER_SHEET_NAMES.USERS, 'companyIdValidation', 'Header "companyId" is missing or duplicated.');
+    }
+    if (!userIdx.canReadField('role')) {
+      recordSkippedCheck('coreReferences', TRACKER_SHEET_NAMES.USERS, 'superAdminRoleCheck', 'Header "role" is missing or duplicated.');
+    }
+    if (!userIdx.canReadField('email')) {
+      recordSkippedCheck('coreReferences', TRACKER_SHEET_NAMES.USERS, 'emailLookupAndDuplicateCheck', 'Header "email" is missing or duplicated.');
+    }
+  }
+
+  var userByEmail = {};
+  var canReadUserEmail = userIdx.canReadField('email');
+  var canReadUserRole = userIdx.canReadField('role');
+  for (var u = 0; u < userIdx.rows.length; u++) {
+    var uRec = userIdx.rows[u];
+    byModule.coreReferences.checked += 1;
+    if (userIdx.canReadCompanyId) {
+      if (uRec.rawCompanyId !== '') {
+        byModule.coreReferences.nonEmptyCompanyId += 1;
+        if (isAuditPlaceholderOrMalformedCompanyId_(uRec.rawCompanyId)) {
+          addFinding(
+            'coreReferences',
+            TRACKER_SHEET_NAMES.USERS,
+            uRec.rowNumber,
+            uRec.id,
+            uRec.rawCompanyId,
+            'INVALID_COMPANY_ID',
+            'Tracker_Users companyId "' + uRec.rawCompanyId + '" is malformed, reserved, or contains whitespace',
+            []
+          );
+        } else if (hasCompanyRegistry && !validCompanyMap[uRec.companyId]) {
+          addFinding(
+            'coreReferences',
+            TRACKER_SHEET_NAMES.USERS,
+            uRec.rowNumber,
+            uRec.id,
+            uRec.companyId,
+            'INVALID_COMPANY_ID',
+            'Tracker_Users companyId "' + uRec.companyId + '" does not exist in Tracker_Companies',
+            []
+          );
+        }
+      } else if (canReadUserRole && uRec.role !== TRACKER_ROLES.SUPER_ADMIN) {
+        byModule.coreReferences.blankCompanyId += 1;
+        blankCompanyIdRecords.push({
+          module: 'coreReferences',
+          sheetName: TRACKER_SHEET_NAMES.USERS,
+          rowNumber: uRec.rowNumber,
+          recordId: uRec.id,
+        });
+        addWarning(
+          'coreReferences',
+          TRACKER_SHEET_NAMES.USERS,
+          uRec.rowNumber,
+          uRec.id,
+          'BLANK_COMPANY_ID',
+          'Non-SUPER_ADMIN user "' + uRec.id + '" has blank companyId.',
+          []
+        );
+      }
+    }
+
+    if (canReadUserEmail) {
+      var uEmailLower = uRec.email.toLowerCase();
+      if (uEmailLower) {
+        if (!userByEmail[uEmailLower]) userByEmail[uEmailLower] = [];
+        userByEmail[uEmailLower].push(uRec);
+      }
+      if (userIdx.canReadCompanyId && uEmailLower) {
+        auditRecordDuplicateKey_(
+          dupBuckets,
+          TRACKER_SHEET_NAMES.USERS,
+          'email',
+          uEmailLower,
+          uRec.rowNumber,
+          uRec.id,
+          uRec.companyId
+        );
+      }
+    }
+    if (userIdx.canReadPrimaryId && userIdx.canReadCompanyId) {
+      auditRecordDuplicateKey_(
+        dupBuckets,
+        TRACKER_SHEET_NAMES.USERS,
+        'userId',
+        uRec.id,
+        uRec.rowNumber,
+        uRec.id,
+        uRec.companyId
+      );
+    }
+  }
+
+  if (reqIdx.exists && !reqIdx.headerMissing) {
+    if (!reqIdx.canReadPrimaryId) {
+      recordSkippedCheck('coreReferences', TRACKER_SHEET_NAMES.REQUIREMENTS, 'requirementIdLookup', 'Header "requirementId" is missing or duplicated.');
+    }
+    if (!reqIdx.canReadCompanyId) {
+      recordSkippedCheck('coreReferences', TRACKER_SHEET_NAMES.REQUIREMENTS, 'companyIdValidation', 'Header "companyId" is missing or duplicated.');
+    }
+  }
+
+  for (var rq = 0; rq < reqIdx.rows.length; rq++) {
+    var rRec = reqIdx.rows[rq];
+    byModule.coreReferences.checked += 1;
+    if (reqIdx.canReadCompanyId) {
+      if (rRec.rawCompanyId !== '') {
+        byModule.coreReferences.nonEmptyCompanyId += 1;
+        if (isAuditPlaceholderOrMalformedCompanyId_(rRec.rawCompanyId)) {
+          addFinding(
+            'coreReferences',
+            TRACKER_SHEET_NAMES.REQUIREMENTS,
+            rRec.rowNumber,
+            rRec.id,
+            rRec.rawCompanyId,
+            'INVALID_COMPANY_ID',
+            'Requirements companyId "' + rRec.rawCompanyId + '" is malformed, reserved, or contains whitespace',
+            []
+          );
+        } else if (hasCompanyRegistry && !validCompanyMap[rRec.companyId]) {
+          addFinding(
+            'coreReferences',
+            TRACKER_SHEET_NAMES.REQUIREMENTS,
+            rRec.rowNumber,
+            rRec.id,
+            rRec.companyId,
+            'INVALID_COMPANY_ID',
+            'Requirements companyId "' + rRec.companyId + '" does not exist in Tracker_Companies',
+            []
+          );
+        }
+      } else {
+        byModule.coreReferences.blankCompanyId += 1;
+        blankCompanyIdRecords.push({
+          module: 'coreReferences',
+          sheetName: TRACKER_SHEET_NAMES.REQUIREMENTS,
+          rowNumber: rRec.rowNumber,
+          recordId: rRec.id,
+        });
+        addWarning(
+          'coreReferences',
+          TRACKER_SHEET_NAMES.REQUIREMENTS,
+          rRec.rowNumber,
+          rRec.id,
+          'BLANK_COMPANY_ID',
+          'Requirement "' + rRec.id + '" has blank companyId.',
+          []
+        );
+      }
+      if (reqIdx.canReadPrimaryId) {
+        auditRecordDuplicateKey_(
+          dupBuckets,
+          TRACKER_SHEET_NAMES.REQUIREMENTS,
+          'requirementId',
+          rRec.id,
+          rRec.rowNumber,
+          rRec.id,
+          rRec.companyId
+        );
+      }
+    }
+  }
+
+  // Load all 14 module sheets using header-name column mapping + validate schemas
+  var pSubName = typeof PROFILE_SHEET_NAMES !== 'undefined' ? PROFILE_SHEET_NAMES.SUBMISSIONS : 'Profile_Submissions';
+  var pHistName = typeof PROFILE_SHEET_NAMES !== 'undefined' ? PROFILE_SHEET_NAMES.STAGE_HISTORY : 'Profile_Stage_History';
+  var pCacheName = typeof PROFILE_SHEET_NAMES !== 'undefined' ? PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE : 'Resume_Text_Cache';
+
+  var subIdx =
+    typeof PROFILE_SHEET_NAMES !== 'undefined' && typeof PROFILE_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, pSubName, PROFILE_HEADERS.SUBMISSIONS, 'submissionId', 'companyId', ['requirementId', 'recruiterId', 'resumeFileId'])
+      : makeAbsentIndex(pSubName);
+  if (typeof PROFILE_HEADERS !== 'undefined') recordSchemaInspection('profileSubmissions', subIdx, PROFILE_HEADERS.SUBMISSIONS);
+
+  var histIdx =
+    typeof PROFILE_SHEET_NAMES !== 'undefined' && typeof PROFILE_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, pHistName, PROFILE_HEADERS.STAGE_HISTORY, 'historyId', 'companyId', ['submissionId', 'requirementId', 'recruiterId'])
+      : makeAbsentIndex(pHistName);
+  if (typeof PROFILE_HEADERS !== 'undefined') recordSchemaInspection('profileSubmissions', histIdx, PROFILE_HEADERS.STAGE_HISTORY);
+
+  var cacheIdx =
+    typeof PROFILE_SHEET_NAMES !== 'undefined' && typeof PROFILE_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, pCacheName, PROFILE_HEADERS.RESUME_TEXT_CACHE, 'resumeFileId', 'companyId', [])
+      : makeAbsentIndex(pCacheName);
+  if (typeof PROFILE_HEADERS !== 'undefined') recordSchemaInspection('profileSubmissions', cacheIdx, PROFILE_HEADERS.RESUME_TEXT_CACHE);
+
+  var oIntName = typeof OO_SHEET_NAMES !== 'undefined' ? OO_SHEET_NAMES.INTERVIEWS : 'Interviews';
+  var oOffName = typeof OO_SHEET_NAMES !== 'undefined' ? OO_SHEET_NAMES.OFFERS : 'Offers';
+  var oAudName = typeof OO_SHEET_NAMES !== 'undefined' ? OO_SHEET_NAMES.OFFER_AUDIT : 'Offer_Audit_History';
+  var oDocName = typeof OO_SHEET_NAMES !== 'undefined' ? OO_SHEET_NAMES.DOCUMENTS : 'Onboarding_Documents';
+  var oOnbName = typeof OO_SHEET_NAMES !== 'undefined' ? OO_SHEET_NAMES.ONBOARDING : 'Employee_Onboarding';
+
+  var intIdx =
+    typeof OO_SHEET_NAMES !== 'undefined' && typeof OO_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, oIntName, OO_HEADERS.INTERVIEWS, 'interviewId', 'companyId', ['submissionId', 'requirementId', 'recruiterId'])
+      : makeAbsentIndex(oIntName);
+  if (typeof OO_HEADERS !== 'undefined') recordSchemaInspection('offersOnboarding', intIdx, OO_HEADERS.INTERVIEWS);
+
+  var offIdx =
+    typeof OO_SHEET_NAMES !== 'undefined' && typeof OO_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, oOffName, OO_HEADERS.OFFERS, 'offerId', 'companyId', ['offerNumber', 'submissionId', 'requirementId', 'recruiterId', 'pdfFileId'])
+      : makeAbsentIndex(oOffName);
+  if (typeof OO_HEADERS !== 'undefined') recordSchemaInspection('offersOnboarding', offIdx, OO_HEADERS.OFFERS);
+
+  var audIdx =
+    typeof OO_SHEET_NAMES !== 'undefined' && typeof OO_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, oAudName, OO_HEADERS.OFFER_AUDIT, 'historyId', 'companyId', ['offerId', 'submissionId'])
+      : makeAbsentIndex(oAudName);
+  if (typeof OO_HEADERS !== 'undefined') recordSchemaInspection('offersOnboarding', audIdx, OO_HEADERS.OFFER_AUDIT);
+
+  var docIdx =
+    typeof OO_SHEET_NAMES !== 'undefined' && typeof OO_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, oDocName, OO_HEADERS.DOCUMENTS, 'documentId', 'companyId', ['offerId', 'submissionId', 'recruiterId', 'fileId'])
+      : makeAbsentIndex(oDocName);
+  if (typeof OO_HEADERS !== 'undefined') recordSchemaInspection('offersOnboarding', docIdx, OO_HEADERS.DOCUMENTS);
+
+  var onbIdx =
+    typeof OO_SHEET_NAMES !== 'undefined' && typeof OO_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, oOnbName, OO_HEADERS.ONBOARDING, 'onboardingId', 'companyId', ['offerId', 'submissionId', 'recruiterId'])
+      : makeAbsentIndex(oOnbName);
+  if (typeof OO_HEADERS !== 'undefined') recordSchemaInspection('offersOnboarding', onbIdx, OO_HEADERS.ONBOARDING);
+
+  var iCalName = typeof IA_SHEET_NAMES !== 'undefined' ? IA_SHEET_NAMES.CALENDAR_META : 'Calendar_Connections_Meta';
+  var iSchName = typeof IA_SHEET_NAMES !== 'undefined' ? IA_SHEET_NAMES.SCHEDULES : 'Interview_Schedules';
+  var iRuleName = typeof IA_SHEET_NAMES !== 'undefined' ? IA_SHEET_NAMES.FOLLOWUP_RULES : 'Followup_Schedules';
+  var iConName = typeof IA_SHEET_NAMES !== 'undefined' ? IA_SHEET_NAMES.CONSENTS : 'Candidate_Consents';
+  var iConvName = typeof IA_SHEET_NAMES !== 'undefined' ? IA_SHEET_NAMES.CONVERSATIONS : 'Followup_Conversations';
+  var iLogName = typeof IA_SHEET_NAMES !== 'undefined' ? IA_SHEET_NAMES.COMM_LOGS : 'Communication_Logs';
+
+  var calIdx =
+    typeof IA_SHEET_NAMES !== 'undefined' && typeof IA_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, iCalName, IA_HEADERS.CALENDAR_META, 'connectionId', 'companyId', ['userId', 'userEmail', 'accountEmail'])
+      : makeAbsentIndex(iCalName);
+  if (typeof IA_HEADERS !== 'undefined') recordSchemaInspection('interviewAutomation', calIdx, IA_HEADERS.CALENDAR_META);
+
+  var schIdx =
+    typeof IA_SHEET_NAMES !== 'undefined' && typeof IA_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, iSchName, IA_HEADERS.SCHEDULES, 'scheduleId', 'companyId', ['submissionId', 'requirementId', 'recruiterId', 'externalEventId', 'icsUid', 'linkedInterviewId'])
+      : makeAbsentIndex(iSchName);
+  if (typeof IA_HEADERS !== 'undefined') recordSchemaInspection('interviewAutomation', schIdx, IA_HEADERS.SCHEDULES);
+
+  var ruleIdx =
+    typeof IA_SHEET_NAMES !== 'undefined' && typeof IA_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, iRuleName, IA_HEADERS.FOLLOWUP_RULES, 'ruleId', 'companyId', [])
+      : makeAbsentIndex(iRuleName);
+  if (typeof IA_HEADERS !== 'undefined') recordSchemaInspection('interviewAutomation', ruleIdx, IA_HEADERS.FOLLOWUP_RULES);
+
+  var consentIdx =
+    typeof IA_SHEET_NAMES !== 'undefined' && typeof IA_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, iConName, IA_HEADERS.CONSENTS, 'submissionId', 'companyId', [])
+      : makeAbsentIndex(iConName);
+  if (typeof IA_HEADERS !== 'undefined') recordSchemaInspection('interviewAutomation', consentIdx, IA_HEADERS.CONSENTS);
+
+  var convIdx =
+    typeof IA_SHEET_NAMES !== 'undefined' && typeof IA_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, iConvName, IA_HEADERS.CONVERSATIONS, 'conversationId', 'companyId', ['submissionId', 'requirementId', 'recruiterId'])
+      : makeAbsentIndex(iConvName);
+  if (typeof IA_HEADERS !== 'undefined') recordSchemaInspection('interviewAutomation', convIdx, IA_HEADERS.CONVERSATIONS);
+
+  var logIdx =
+    typeof IA_SHEET_NAMES !== 'undefined' && typeof IA_HEADERS !== 'undefined'
+      ? inspectAuditSheetSchema_(ss, iLogName, IA_HEADERS.COMM_LOGS, 'messageId', 'companyId', ['conversationId', 'submissionId', 'triggerKey'])
+      : makeAbsentIndex(iLogName);
+  if (typeof IA_HEADERS !== 'undefined') recordSchemaInspection('interviewAutomation', logIdx, IA_HEADERS.COMM_LOGS);
+
+  // Index Profile_Submissions by resumeFileId for Resume_Text_Cache cross-check ONLY when header is uniquely mapped
+  var subsByFileId = {};
+  var canReadSubFileId = subIdx.canReadField('resumeFileId');
+  if (canReadSubFileId) {
+    for (var sf = 0; sf < subIdx.rows.length; sf++) {
+      var sRec = subIdx.rows[sf];
+      if (sRec.resumeFileId) {
+        if (!subsByFileId[sRec.resumeFileId]) subsByFileId[sRec.resumeFileId] = [];
+        subsByFileId[sRec.resumeFileId].push(sRec);
+      }
+    }
+  }
+  var subByFileParentIdx = {
+    exists: subIdx.exists,
+    headerMissing: subIdx.headerMissing,
+    canReadPrimaryId: canReadSubFileId,
+    canReadCompanyId: subIdx.canReadCompanyId,
+  };
+
+  function validateCompanyIdCell(moduleKey, sheetName, rec) {
+    if (isAuditPlaceholderOrMalformedCompanyId_(rec.rawCompanyId)) {
+      addFinding(
+        moduleKey,
+        sheetName,
+        rec.rowNumber,
+        rec.id,
+        rec.rawCompanyId,
+        'INVALID_COMPANY_ID',
+        'companyId "' + rec.rawCompanyId + '" is malformed, reserved, placeholder, or has invalid whitespace',
+        []
+      );
+      return;
+    }
+    if (hasCompanyRegistry && !validCompanyMap[rec.companyId]) {
+      addFinding(
+        moduleKey,
+        sheetName,
+        rec.rowNumber,
+        rec.id,
+        rec.companyId,
+        'INVALID_COMPANY_ID',
+        'companyId "' + rec.companyId + '" does not exist in Tracker_Companies',
+        []
+      );
+    }
+  }
+
+  function recordBlankCompanyId(moduleKey, sheetName, rec) {
+    if (byModule[moduleKey]) byModule[moduleKey].blankCompanyId += 1;
+    blankCompanyIdRecords.push({
+      module: moduleKey,
+      sheetName: sheetName,
+      rowNumber: rec.rowNumber,
+      recordId: rec.id,
+    });
+    addWarning(
+      moduleKey,
+      sheetName,
+      rec.rowNumber,
+      rec.id,
+      'BLANK_COMPANY_ID',
+      sheetName + ' row ' + rec.rowNumber + ' (' + rec.id + ') has blank companyId.',
+      []
+    );
+  }
+
+  function checkParentLink(moduleKey, childIdx, rec, fkHeader, parentSheet, parentIdx, parentLookupKey, requiredOrphan) {
+    if (!childIdx.canReadField(fkHeader)) {
+      recordSkippedCheck(
+        moduleKey,
+        childIdx.sheetName,
+        'parentLink(' + fkHeader + '->' + parentSheet + ')',
+        'Header "' + fkHeader + '" on "' + childIdx.sheetName + '" is missing or duplicated.'
+      );
+      return;
+    }
+    if (parentIdx.exists && (parentIdx.headerMissing || !parentIdx.canReadPrimaryId)) {
+      recordSkippedCheck(
+        moduleKey,
+        childIdx.sheetName,
+        'parentLink(' + fkHeader + '->' + parentSheet + ')',
+        'Parent sheet "' + parentSheet + '" is missing/duplicated its lookup key header.'
+      );
+      return;
+    }
+
+    var parentId = fkHeader === '__self_primary__' ? rec.id : rec[fkHeader];
+    if (!parentId) {
+      if (requiredOrphan) {
+        addFinding(
+          moduleKey,
+          childIdx.sheetName,
+          rec.rowNumber,
+          rec.id,
+          rec.companyId,
+          'ORPHANED_RECORD',
+          'Missing required parent identifier for ' + parentSheet,
+          []
+        );
+      }
+      return;
+    }
+
+    var parentList = parentLookupKey ? parentLookupKey[parentId] : null;
+    if (!parentList || parentList.length === 0) {
+      if (requiredOrphan) {
+        addFinding(
+          moduleKey,
+          childIdx.sheetName,
+          rec.rowNumber,
+          rec.id,
+          rec.companyId,
+          'ORPHANED_RECORD',
+          'Parent ' + parentSheet + ' record "' + parentId + '" does not exist',
+          [parentSheet + ':' + parentId]
+        );
+      } else {
+        addWarning(
+          moduleKey,
+          childIdx.sheetName,
+          rec.rowNumber,
+          rec.id,
+          'MISSING_OPTIONAL_PARENT',
+          'Optional parent reference ' + parentSheet + ' "' + parentId + '" does not exist.',
+          [parentSheet + ':' + parentId]
+        );
+      }
+      return;
+    }
+
+    if (!parentIdx.canReadCompanyId) {
+      recordSkippedCheck(
+        moduleKey,
+        childIdx.sheetName,
+        'parentCompanyMatch(' + fkHeader + '->' + parentSheet + ')',
+        'Parent sheet "' + parentSheet + '" is missing or has duplicated "companyId" header.'
+      );
+      return;
+    }
+
+    var mismatchParents = [];
+    var blankParents = [];
+    for (var p = 0; p < parentList.length; p++) {
+      var pRec = parentList[p];
+      if (!pRec.companyId) {
+        blankParents.push(parentSheet + '!R' + pRec.rowNumber + ':' + pRec.id);
+        continue;
+      }
+      if (pRec.companyId !== rec.companyId) {
+        mismatchParents.push(
+          parentSheet + '!R' + pRec.rowNumber + ':' + pRec.id + ' (companyId=' + pRec.companyId + ')'
+        );
+      }
+    }
+    if (mismatchParents.length > 0) {
+      addFinding(
+        moduleKey,
+        childIdx.sheetName,
+        rec.rowNumber,
+        rec.id,
+        rec.companyId,
+        'PARENT_CHILD_MISMATCH',
+        'Record companyId "' + rec.companyId + '" disagrees with ' + parentSheet + ' "' + parentId + '"',
+        mismatchParents
+      );
+    } else if (blankParents.length === parentList.length) {
+      addWarning(
+        moduleKey,
+        childIdx.sheetName,
+        rec.rowNumber,
+        rec.id,
+        'UNVERIFIED_PARENT_COMPANY_ID',
+        'Parent ' + parentSheet + ' "' + parentId + '" exists but has blank companyId; ownership cross-check is incomplete.',
+        blankParents
+      );
+    }
+  }
+
+  function checkRecruiterLink(moduleKey, childIdx, rec, fkHeader) {
+    if (!childIdx.canReadField(fkHeader)) {
+      recordSkippedCheck(
+        moduleKey,
+        childIdx.sheetName,
+        'recruiterLink(' + fkHeader + ')',
+        'Header "' + fkHeader + '" on "' + childIdx.sheetName + '" is missing or duplicated.'
+      );
+      return;
+    }
+    if (userIdx.exists && (userIdx.headerMissing || !userIdx.canReadPrimaryId)) {
+      recordSkippedCheck(
+        moduleKey,
+        childIdx.sheetName,
+        'recruiterLink(' + fkHeader + ')',
+        'Header "userId" on "' + TRACKER_SHEET_NAMES.USERS + '" is missing or duplicated.'
+      );
+      return;
+    }
+    var recId = rec[fkHeader];
+    if (!recId) return;
+    var uList = userIdx.byId[recId];
+    if (!uList || uList.length === 0) {
+      addWarning(
+        moduleKey,
+        childIdx.sheetName,
+        rec.rowNumber,
+        rec.id,
+        'UNRESOLVED_RECRUITER',
+        'Referenced recruiter "' + recId + '" does not exist in Tracker_Users.',
+        [TRACKER_SHEET_NAMES.USERS + ':' + recId]
+      );
+      return;
+    }
+    if (!userIdx.canReadCompanyId) {
+      recordSkippedCheck(
+        moduleKey,
+        childIdx.sheetName,
+        'recruiterCompanyMatch(' + fkHeader + ')',
+        'Header "companyId" on "' + TRACKER_SHEET_NAMES.USERS + '" is missing or duplicated.'
+      );
+      return;
+    }
+    if (!canReadUserRole) {
+      recordSkippedCheck(
+        moduleKey,
+        childIdx.sheetName,
+        'recruiterRoleCheck(' + fkHeader + ')',
+        'Header "role" on "' + TRACKER_SHEET_NAMES.USERS + '" is missing or duplicated.'
+      );
+      return;
+    }
+    var conflicts = [];
+    var blankNonSuper = [];
+    for (var ui = 0; ui < uList.length; ui++) {
+      var uRow = uList[ui];
+      if (uRow.role === TRACKER_ROLES.SUPER_ADMIN && !uRow.companyId) continue;
+      if (!uRow.companyId) {
+        blankNonSuper.push(TRACKER_SHEET_NAMES.USERS + '!R' + uRow.rowNumber + ':' + uRow.id);
+        continue;
+      }
+      if (uRow.companyId !== rec.companyId) {
+        conflicts.push(
+          TRACKER_SHEET_NAMES.USERS + '!R' + uRow.rowNumber + ':' + uRow.id + ' (companyId=' + uRow.companyId + ')'
+        );
+      }
+    }
+    if (conflicts.length > 0) {
+      addFinding(
+        moduleKey,
+        childIdx.sheetName,
+        rec.rowNumber,
+        rec.id,
+        rec.companyId,
+        'PARENT_CHILD_MISMATCH',
+        'Record companyId "' + rec.companyId + '" disagrees with recruiter "' + recId + '"',
+        conflicts
+      );
+    }
+    if (blankNonSuper.length > 0) {
+      addWarning(
+        moduleKey,
+        childIdx.sheetName,
+        rec.rowNumber,
+        rec.id,
+        'UNVERIFIED_RECRUITER_COMPANY_ID',
+        'Referenced non-SUPER_ADMIN recruiter "' + recId + '" has blank companyId.',
+        blankNonSuper
+      );
+    }
+  }
+
+  function recordDuplicateIfMapped(idx, fieldHeader, keyVal, rec) {
+    if (!idx.canReadField(fieldHeader)) {
+      recordSkippedCheck(
+        sheetToModule[idx.sheetName] || 'coreReferences',
+        idx.sheetName,
+        'duplicateCheck(' + fieldHeader + ')',
+        'Header "' + fieldHeader + '" on "' + idx.sheetName + '" is missing or duplicated.'
+      );
+      return;
+    }
+    if (keyVal) {
+      auditRecordDuplicateKey_(dupBuckets, idx.sheetName, fieldHeader, keyVal, rec.rowNumber, rec.id, rec.companyId);
+    }
+  }
+
+  var sheetToModule = {};
+  sheetToModule[TRACKER_SHEET_NAMES.USERS] = 'coreReferences';
+  sheetToModule[TRACKER_SHEET_NAMES.REQUIREMENTS] = 'coreReferences';
+  sheetToModule[pSubName] = 'profileSubmissions';
+  sheetToModule[pHistName] = 'profileSubmissions';
+  sheetToModule[pCacheName] = 'profileSubmissions';
+  sheetToModule[oIntName] = 'offersOnboarding';
+  sheetToModule[oOffName] = 'offersOnboarding';
+  sheetToModule[oAudName] = 'offersOnboarding';
+  sheetToModule[oDocName] = 'offersOnboarding';
+  sheetToModule[oOnbName] = 'offersOnboarding';
+  sheetToModule[iCalName] = 'interviewAutomation';
+  sheetToModule[iSchName] = 'interviewAutomation';
+  sheetToModule[iRuleName] = 'interviewAutomation';
+  sheetToModule[iConName] = 'interviewAutomation';
+  sheetToModule[iConvName] = 'interviewAutomation';
+  sheetToModule[iLogName] = 'interviewAutomation';
+
+  // Pre-register skipped primary-key / companyId schema checks for all module sheets
+  var moduleSheetChecks = [
+    ['profileSubmissions', subIdx, 'submissionId'],
+    ['profileSubmissions', histIdx, 'historyId'],
+    ['profileSubmissions', cacheIdx, 'resumeFileId'],
+    ['offersOnboarding', intIdx, 'interviewId'],
+    ['offersOnboarding', offIdx, 'offerId'],
+    ['offersOnboarding', audIdx, 'historyId'],
+    ['offersOnboarding', docIdx, 'documentId'],
+    ['offersOnboarding', onbIdx, 'onboardingId'],
+    ['interviewAutomation', calIdx, 'connectionId'],
+    ['interviewAutomation', schIdx, 'scheduleId'],
+    ['interviewAutomation', ruleIdx, 'ruleId'],
+    ['interviewAutomation', consentIdx, 'submissionId'],
+    ['interviewAutomation', convIdx, 'conversationId'],
+    ['interviewAutomation', logIdx, 'messageId'],
+  ];
+  for (var msc = 0; msc < moduleSheetChecks.length; msc++) {
+    var mKey = moduleSheetChecks[msc][0];
+    var mIdx = moduleSheetChecks[msc][1];
+    var mPrimary = moduleSheetChecks[msc][2];
+    if (mIdx.exists && !mIdx.headerMissing) {
+      if (!mIdx.canReadPrimaryId) {
+        recordSkippedCheck(mKey, mIdx.sheetName, 'primaryIdCheck(' + mPrimary + ')', 'Header "' + mPrimary + '" is missing or duplicated.');
+      }
+      if (!mIdx.canReadCompanyId) {
+        recordSkippedCheck(mKey, mIdx.sheetName, 'companyIdAndOwnershipAudit', 'Header "companyId" is missing or duplicated.');
+      }
+    }
+  }
+
+  // Track totals
+  var totalRowsChecked = 0;
+  var nonEmptyCompanyIdRows = 0;
+  var blankCompanyIdRows = 0;
+
+  function processModuleRow(moduleKey, idx, rec) {
+    totalRowsChecked += 1;
+    byModule[moduleKey].checked += 1;
+    if (!idx.canReadCompanyId) {
+      return false;
+    }
+    // Empty string (strictly empty before trim) is a blank companyId; whitespace-only is invalid!
+    if (rec.rawCompanyId === '') {
+      blankCompanyIdRows += 1;
+      recordBlankCompanyId(moduleKey, idx.sheetName, rec);
+      return false;
+    }
+    nonEmptyCompanyIdRows += 1;
+    byModule[moduleKey].nonEmptyCompanyId += 1;
+    validateCompanyIdCell(moduleKey, idx.sheetName, rec);
+    return true;
+  }
+
+  // --- Module 1: Profile Submissions ---
+  for (var i = 0; i < subIdx.rows.length; i++) {
+    var ps = subIdx.rows[i];
+    if (!processModuleRow('profileSubmissions', subIdx, ps)) continue;
+    checkParentLink('profileSubmissions', subIdx, ps, 'requirementId', TRACKER_SHEET_NAMES.REQUIREMENTS, reqIdx, reqIdx.byId, true);
+    checkRecruiterLink('profileSubmissions', subIdx, ps, 'recruiterId');
+    recordDuplicateIfMapped(subIdx, 'submissionId', ps.hasMappedId ? ps.id : '', ps);
+    recordDuplicateIfMapped(subIdx, 'resumeFileId', ps.resumeFileId || '', ps);
+  }
+
+  for (var ih = 0; ih < histIdx.rows.length; ih++) {
+    var ph = histIdx.rows[ih];
+    if (!processModuleRow('profileSubmissions', histIdx, ph)) continue;
+    checkParentLink('profileSubmissions', histIdx, ph, 'submissionId', pSubName, subIdx, subIdx.byId, true);
+    checkParentLink('profileSubmissions', histIdx, ph, 'requirementId', TRACKER_SHEET_NAMES.REQUIREMENTS, reqIdx, reqIdx.byId, Boolean(ph.requirementId));
+    checkRecruiterLink('profileSubmissions', histIdx, ph, 'recruiterId');
+    recordDuplicateIfMapped(histIdx, 'historyId', ph.hasMappedId ? ph.id : '', ph);
+  }
+
+  for (var ic = 0; ic < cacheIdx.rows.length; ic++) {
+    var pc = cacheIdx.rows[ic];
+    if (!processModuleRow('profileSubmissions', cacheIdx, pc)) continue;
+    checkParentLink('profileSubmissions', cacheIdx, pc, 'resumeFileId', pSubName + '.resumeFileId', subByFileParentIdx, subsByFileId, true);
+    recordDuplicateIfMapped(cacheIdx, 'resumeFileId', pc.hasMappedId ? pc.id : '', pc);
+  }
+
+  // --- Module 2: Offers & Onboarding ---
+  for (var ii = 0; ii < intIdx.rows.length; ii++) {
+    var iv = intIdx.rows[ii];
+    if (!processModuleRow('offersOnboarding', intIdx, iv)) continue;
+    checkParentLink('offersOnboarding', intIdx, iv, 'submissionId', pSubName, subIdx, subIdx.byId, true);
+    checkParentLink('offersOnboarding', intIdx, iv, 'requirementId', TRACKER_SHEET_NAMES.REQUIREMENTS, reqIdx, reqIdx.byId, Boolean(iv.requirementId));
+    checkRecruiterLink('offersOnboarding', intIdx, iv, 'recruiterId');
+    recordDuplicateIfMapped(intIdx, 'interviewId', iv.hasMappedId ? iv.id : '', iv);
+  }
+
+  for (var io = 0; io < offIdx.rows.length; io++) {
+    var ov = offIdx.rows[io];
+    if (!processModuleRow('offersOnboarding', offIdx, ov)) continue;
+    checkParentLink('offersOnboarding', offIdx, ov, 'submissionId', pSubName, subIdx, subIdx.byId, true);
+    checkParentLink('offersOnboarding', offIdx, ov, 'requirementId', TRACKER_SHEET_NAMES.REQUIREMENTS, reqIdx, reqIdx.byId, Boolean(ov.requirementId));
+    checkRecruiterLink('offersOnboarding', offIdx, ov, 'recruiterId');
+    recordDuplicateIfMapped(offIdx, 'offerId', ov.hasMappedId ? ov.id : '', ov);
+    recordDuplicateIfMapped(offIdx, 'offerNumber', ov.offerNumber || '', ov);
+    recordDuplicateIfMapped(offIdx, 'pdfFileId', ov.pdfFileId || '', ov);
+  }
+
+  for (var ia = 0; ia < audIdx.rows.length; ia++) {
+    var av = audIdx.rows[ia];
+    if (!processModuleRow('offersOnboarding', audIdx, av)) continue;
+    checkParentLink('offersOnboarding', audIdx, av, 'offerId', oOffName, offIdx, offIdx.byId, true);
+    checkParentLink('offersOnboarding', audIdx, av, 'submissionId', pSubName, subIdx, subIdx.byId, Boolean(av.submissionId));
+    recordDuplicateIfMapped(audIdx, 'historyId', av.hasMappedId ? av.id : '', av);
+  }
+
+  for (var id = 0; id < docIdx.rows.length; id++) {
+    var dv = docIdx.rows[id];
+    if (!processModuleRow('offersOnboarding', docIdx, dv)) continue;
+    checkParentLink('offersOnboarding', docIdx, dv, 'offerId', oOffName, offIdx, offIdx.byId, true);
+    checkParentLink('offersOnboarding', docIdx, dv, 'submissionId', pSubName, subIdx, subIdx.byId, Boolean(dv.submissionId));
+    checkRecruiterLink('offersOnboarding', docIdx, dv, 'recruiterId');
+    recordDuplicateIfMapped(docIdx, 'documentId', dv.hasMappedId ? dv.id : '', dv);
+    recordDuplicateIfMapped(docIdx, 'fileId', dv.fileId || '', dv);
+  }
+
+  for (var ib = 0; ib < onbIdx.rows.length; ib++) {
+    var bv = onbIdx.rows[ib];
+    if (!processModuleRow('offersOnboarding', onbIdx, bv)) continue;
+    checkParentLink('offersOnboarding', onbIdx, bv, 'offerId', oOffName, offIdx, offIdx.byId, true);
+    checkParentLink('offersOnboarding', onbIdx, bv, 'submissionId', pSubName, subIdx, subIdx.byId, Boolean(bv.submissionId));
+    checkRecruiterLink('offersOnboarding', onbIdx, bv, 'recruiterId');
+    recordDuplicateIfMapped(onbIdx, 'onboardingId', bv.hasMappedId ? bv.id : '', bv);
+  }
+
+  // --- Module 3: Interview Automation ---
+  var calCanReadUserId = calIdx.canReadField('userId');
+  var calCanReadUserEmail = calIdx.canReadField('userEmail');
+  for (var icm = 0; icm < calIdx.rows.length; icm++) {
+    var cv = calIdx.rows[icm];
+    if (!processModuleRow('interviewAutomation', calIdx, cv)) continue;
+    if (!calCanReadUserId) {
+      recordSkippedCheck('interviewAutomation', iCalName, 'userLink(userId)', 'Header "userId" on "' + iCalName + '" is missing or duplicated.');
+    }
+    if (!calCanReadUserEmail) {
+      recordSkippedCheck('interviewAutomation', iCalName, 'userLink(userEmail)', 'Header "userEmail" on "' + iCalName + '" is missing or duplicated.');
+    }
+    if (userIdx.exists && (userIdx.headerMissing || (!userIdx.canReadPrimaryId && !canReadUserEmail))) {
+      recordSkippedCheck('interviewAutomation', iCalName, 'userLink(Tracker_Users)', 'Parent sheet "' + TRACKER_SHEET_NAMES.USERS + '" cannot resolve userId or email.');
+    } else if (!calCanReadUserId && !calCanReadUserEmail) {
+      // already recorded skipped checks above
+    } else {
+      var calEmailLower = calCanReadUserEmail && cv.userEmail ? cv.userEmail.toLowerCase() : '';
+      var hasUserById = Boolean(calCanReadUserId && userIdx.canReadPrimaryId && cv.userId && userIdx.byId[cv.userId] && userIdx.byId[cv.userId].length > 0);
+      var hasUserByEmail = Boolean(calCanReadUserEmail && canReadUserEmail && calEmailLower && userByEmail[calEmailLower] && userByEmail[calEmailLower].length > 0);
+
+      if (!hasUserById && !hasUserByEmail) {
+        if (calCanReadUserId && calCanReadUserEmail && (!userIdx.exists || (userIdx.canReadPrimaryId && canReadUserEmail))) {
+          addFinding(
+            'interviewAutomation',
+            iCalName,
+            cv.rowNumber,
+            cv.id,
+            cv.companyId,
+            'ORPHANED_RECORD',
+            'Linked user "' + (cv.userId || cv.userEmail || '(blank)') + '" does not exist in Tracker_Users',
+            [TRACKER_SHEET_NAMES.USERS + ':' + (cv.userId || cv.userEmail)]
+          );
+        } else {
+          recordSkippedCheck('interviewAutomation', iCalName, 'userLinkFallback', 'Cannot verify user existence safely because userId or userEmail lookup header is missing or duplicated.');
+        }
+      } else {
+        if (calCanReadUserId && cv.userId && userIdx.canReadPrimaryId) {
+          if (!hasUserById) {
+            addWarning(
+              'interviewAutomation',
+              iCalName,
+              cv.rowNumber,
+              cv.id,
+              'ORPHANED_USER_ID',
+              'Calendar connection userId "' + cv.userId + '" was not found in Tracker_Users (matched only by email).',
+              [TRACKER_SHEET_NAMES.USERS + ':' + cv.userId]
+            );
+          } else {
+            checkParentLink('interviewAutomation', calIdx, cv, 'userId', TRACKER_SHEET_NAMES.USERS, userIdx, userIdx.byId, false);
+          }
+        }
+        if (calEmailLower && hasUserByEmail) {
+          var userEmailParentIdx = {
+            exists: userIdx.exists,
+            headerMissing: userIdx.headerMissing,
+            canReadPrimaryId: canReadUserEmail,
+            canReadCompanyId: userIdx.canReadCompanyId,
+          };
+          var normalizedEmailMap = {};
+          normalizedEmailMap[cv.userEmail] = userByEmail[calEmailLower];
+          checkParentLink('interviewAutomation', calIdx, cv, 'userEmail', TRACKER_SHEET_NAMES.USERS + '.email', userEmailParentIdx, normalizedEmailMap, false);
+        }
+      }
+    }
+    recordDuplicateIfMapped(calIdx, 'connectionId', cv.hasMappedId ? cv.id : '', cv);
+    recordDuplicateIfMapped(calIdx, 'userId', cv.userId || '', cv);
+    recordDuplicateIfMapped(calIdx, 'accountEmail', cv.accountEmail ? cv.accountEmail.toLowerCase() : '', cv);
+  }
+
+  for (var isc = 0; isc < schIdx.rows.length; isc++) {
+    var sv = schIdx.rows[isc];
+    if (!processModuleRow('interviewAutomation', schIdx, sv)) continue;
+    checkParentLink('interviewAutomation', schIdx, sv, 'submissionId', pSubName, subIdx, subIdx.byId, true);
+    checkParentLink('interviewAutomation', schIdx, sv, 'requirementId', TRACKER_SHEET_NAMES.REQUIREMENTS, reqIdx, reqIdx.byId, Boolean(sv.requirementId));
+    checkRecruiterLink('interviewAutomation', schIdx, sv, 'recruiterId');
+    if (schIdx.canReadField('linkedInterviewId')) {
+      if (sv.linkedInterviewId) {
+        checkParentLink('interviewAutomation', schIdx, sv, 'linkedInterviewId', oIntName, intIdx, intIdx.byId, true);
+      }
+    } else {
+      recordSkippedCheck('interviewAutomation', iSchName, 'parentLink(linkedInterviewId->' + oIntName + ')', 'Header "linkedInterviewId" on "' + iSchName + '" is missing or duplicated.');
+    }
+    recordDuplicateIfMapped(schIdx, 'scheduleId', sv.hasMappedId ? sv.id : '', sv);
+    recordDuplicateIfMapped(schIdx, 'icsUid', sv.icsUid || '', sv);
+    recordDuplicateIfMapped(schIdx, 'externalEventId', sv.externalEventId || '', sv);
+  }
+
+  for (var irl = 0; irl < ruleIdx.rows.length; irl++) {
+    var rv = ruleIdx.rows[irl];
+    if (!processModuleRow('interviewAutomation', ruleIdx, rv)) continue;
+    recordDuplicateIfMapped(ruleIdx, 'ruleId', rv.hasMappedId ? rv.id : '', rv);
+  }
+
+  for (var icons = 0; icons < consentIdx.rows.length; icons++) {
+    var cnv = consentIdx.rows[icons];
+    if (!processModuleRow('interviewAutomation', consentIdx, cnv)) continue;
+    checkParentLink('interviewAutomation', consentIdx, cnv, 'submissionId', pSubName, subIdx, subIdx.byId, true);
+    recordDuplicateIfMapped(consentIdx, 'submissionId', cnv.hasMappedId ? cnv.id : '', cnv);
+  }
+
+  for (var icv = 0; icv < convIdx.rows.length; icv++) {
+    var vv = convIdx.rows[icv];
+    if (!processModuleRow('interviewAutomation', convIdx, vv)) continue;
+    checkParentLink('interviewAutomation', convIdx, vv, 'submissionId', pSubName, subIdx, subIdx.byId, true);
+    checkParentLink('interviewAutomation', convIdx, vv, 'requirementId', TRACKER_SHEET_NAMES.REQUIREMENTS, reqIdx, reqIdx.byId, Boolean(vv.requirementId));
+    checkRecruiterLink('interviewAutomation', convIdx, vv, 'recruiterId');
+    recordDuplicateIfMapped(convIdx, 'conversationId', vv.hasMappedId ? vv.id : '', vv);
+    recordDuplicateIfMapped(convIdx, 'submissionId', vv.submissionId || '', vv);
+  }
+
+  for (var il = 0; il < logIdx.rows.length; il++) {
+    var lv = logIdx.rows[il];
+    if (!processModuleRow('interviewAutomation', logIdx, lv)) continue;
+    checkParentLink('interviewAutomation', logIdx, lv, 'conversationId', iConvName, convIdx, convIdx.byId, true);
+    checkParentLink('interviewAutomation', logIdx, lv, 'submissionId', pSubName, subIdx, subIdx.byId, Boolean(lv.submissionId));
+    recordDuplicateIfMapped(logIdx, 'messageId', lv.hasMappedId ? lv.id : '', lv);
+    recordDuplicateIfMapped(logIdx, 'triggerKey', lv.triggerKey || '', lv);
+  }
+
+  var bucketKeys = Object.keys(dupBuckets);
+  for (var bk = 0; bk < bucketKeys.length; bk++) {
+    var entries = dupBuckets[bucketKeys[bk]];
+    if (entries.length < 2) continue;
+    var seenComps = {};
+    var uniqueComps = [];
+    for (var e = 0; e < entries.length; e++) {
+      var ec = entries[e].companyId;
+      if (!seenComps[ec]) {
+        seenComps[ec] = true;
+        uniqueComps.push(ec);
+      }
+    }
+    if (uniqueComps.length > 1) {
+      var refs = entries.map(function (x) {
+        return x.sheetName + '!R' + x.rowNumber + ':' + x.recordId + ' (companyId=' + x.companyId + ')';
+      });
+      var first = entries[0];
+      addFinding(
+        sheetToModule[first.sheetName] || 'coreReferences',
+        first.sheetName,
+        first.rowNumber,
+        first.recordId,
+        uniqueComps.join(', '),
+        'DUPLICATE_ID_CROSS_COMPANY',
+        'Identifier ' + first.fieldName + '="' + first.keyValue + '" is used across multiple companies: ' + uniqueComps.join(', '),
+        refs
+      );
+    }
+  }
+
+  return {
+    auditedAt: new Date().toISOString(),
+    spreadsheetId: ss.getId(),
+    readOnly: true,
+    passed: findings.length === 0 && warnings.length === 0,
+    summary: {
+      totalRowsChecked: totalRowsChecked,
+      nonEmptyCompanyIdRows: nonEmptyCompanyIdRows,
+      blankCompanyIdRows: blankCompanyIdRows,
+      malformedRecordCount: byCategory.MALFORMED_RECORD.length,
+      invalidCompanyIdCount: byCategory.INVALID_COMPANY_ID.length,
+      parentChildMismatchCount: byCategory.PARENT_CHILD_MISMATCH.length,
+      orphanedRecordCount: byCategory.ORPHANED_RECORD.length,
+      duplicateIdCrossCompanyCount: byCategory.DUPLICATE_ID_CROSS_COMPANY.length,
+      totalFindings: findings.length,
+      warningsCount: warnings.length,
+      missingSheetsCount: missingSheets.length,
+      missingColumnsCount: missingColumns.length,
+      duplicateHeadersCount: duplicateHeaders.length,
+      skippedChecksCount: skippedChecks.length,
+    },
+    missingSheets: missingSheets,
+    missingColumns: missingColumns,
+    duplicateHeaders: duplicateHeaders,
+    skippedChecks: skippedChecks,
+    columnLayout: {
+      sheetsWithInsertedColumns: sheetsWithInsertedColumns,
+      sheetsWithReorderedColumns: sheetsWithReorderedColumns,
+    },
+    blankCompanyIdRecords: blankCompanyIdRecords,
+    warnings: warnings,
+    byModule: byModule,
+    byCategory: byCategory,
+    findings: findings,
+  };
 }
 
 function findUserByEmail_(users, normalizedEmail) {

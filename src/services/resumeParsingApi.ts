@@ -1,5 +1,6 @@
 import { postAppsScriptTracker, TrackerApiError } from './trackerApi';
 import type { ResumeAttachment } from '../types/registration';
+import { PROFILE_RESUME_RULES } from '../utils/fileValidation';
 import {
   sanitizeParsedResumeFields,
   sanitizeParsedResumeSummary,
@@ -37,6 +38,12 @@ export async function parseResumeForRegistration(
   signal?: AbortSignal,
   token?: string | null
 ): Promise<ParsedResumeResult> {
+  if (resume.sizeBytes <= 0 || resume.sizeBytes > PROFILE_RESUME_RULES.maxSizeBytes) {
+    throw new Error(
+      `Resume must be a non-empty file up to ${PROFILE_RESUME_RULES.maxSizeLabel}.`
+    );
+  }
+
   const resumePayload = {
     fileName: resume.fileName,
     mimeType: resume.mimeType,

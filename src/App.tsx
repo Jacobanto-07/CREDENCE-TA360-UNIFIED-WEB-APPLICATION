@@ -15,6 +15,7 @@ import { RequirementsPage } from './pages/admin/RequirementsPage';
 import { CompaniesPage } from './pages/superAdmin/CompaniesPage';
 import { PlatformSettingsPage } from './pages/superAdmin/PlatformSettingsPage';
 import { LoginPage } from './pages/LoginPage';
+import { OAuthCalendarCallbackPage } from './pages/OAuthCalendarCallbackPage';
 import { PublicRegistrationPage } from './pages/PublicRegistrationPage';
 import { RecruiterDashboardPage } from './pages/recruiter/RecruiterDashboardPage';
 import { RecruiterRequirementsPage } from './pages/recruiter/RecruiterRequirementsPage';
@@ -54,8 +55,9 @@ export default function App() {
               <Route path="/register/:companyId" element={<PublicRegistrationPage />} />
             </Route>
 
-            {/* Staff Sign-In & Role Access Feedback */}
+            {/* Staff Sign-In, OAuth Callback & Role Access Feedback */}
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/oauth/calendar/callback" element={<OAuthCalendarCallbackPage />} />
             <Route path="/unauthorized" element={<UnauthorizedPage />} />
 
             {/* Super Admin Portal — unrestricted multi-company management */}

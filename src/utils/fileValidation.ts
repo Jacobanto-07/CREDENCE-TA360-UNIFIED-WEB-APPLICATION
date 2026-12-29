@@ -8,8 +8,8 @@ const EXTENSION_MIME_MAP: Record<string, string> = {
 };
 
 export const PROFILE_RESUME_RULES = {
-  maxSizeBytes: 1 * 1024 * 1024, // 1 MB (matches Apps Script storage limit)
-  maxSizeLabel: '1 MB',
+  maxSizeBytes: 2 * 1024 * 1024, // 2 MB (matches Apps Script storage limit)
+  maxSizeLabel: '2 MB',
   allowedExtensions: ['.pdf', '.doc', '.docx'] as const,
   allowedMimeTypes: [
     'application/pdf',

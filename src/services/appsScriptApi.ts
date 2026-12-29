@@ -2,6 +2,7 @@ import {
   APPS_SCRIPT_ENDPOINT,
   COMPANY_DETAILS_ENDPOINT,
   REGISTRATION_FIELDS,
+  RESUME_RULES,
 } from '../config/registrationSchema';
 import {
   RegistrationApiError,
@@ -260,6 +261,13 @@ export async function submitCandidateRegistration(
     throw new RegistrationApiError(
       'validation',
       'A valid companyId query parameter is required in the registration URL.'
+    );
+  }
+
+  if (resume.sizeBytes <= 0 || resume.sizeBytes > RESUME_RULES.maxSizeBytes) {
+    throw new RegistrationApiError(
+      'validation',
+      `Resume must be a non-empty file up to ${RESUME_RULES.maxSizeLabel}.`
     );
   }
 

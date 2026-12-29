@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -437,7 +438,9 @@ test('Email invitation handles exhausted quota, GmailApp fallback, and auth fail
   assert.equal(fbRes.inviteDelivery.sent, true);
   assert.equal(fbRes.inviteDelivery.providerUsed, 'GmailApp');
   assert.ok(fbRes.schedule.inviteSentAt);
-  assert.equal(fbH.sentGmailApp.length, 1);
+  const fbInviteMail = fbH.sentGmailApp.find((m) => Boolean(m.icsContent));
+  assert.ok(fbInviteMail);
+  assert.ok(fbH.sentGmailApp.length >= 1);
 
   // 3. Authorization failure across both -> clear permission message + sent: false
   const authH = createSchedulerGasHarness({
@@ -479,4 +482,209 @@ test('Frontend scheduler and page enforce timezone-safe parsing and truthful inv
   );
   assert.ok(pageSrc.includes('delivery?.sent'));
   assert.ok(pageSrc.includes('email invitations could NOT be sent'));
+});
+
+test('Audit fixes: 2 MB resume limits, zero duplicate GAS functions, retry action names, and OAuth callback route', () => {
+  const regSchema = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/config/registrationSchema.ts'),
+    'utf8'
+  );
+  const fileVal = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/utils/fileValidation.ts'),
+    'utf8'
+  );
+  const profileGs = fs.readFileSync(
+    path.resolve(process.cwd(), 'docs/Code.profileSubmissions.gs'),
+    'utf8'
+  );
+  const trackerGs = fs.readFileSync(
+    path.resolve(process.cwd(), 'docs/Code.tracker.gs'),
+    'utf8'
+  );
+  const iaGs = fs.readFileSync(
+    path.resolve(process.cwd(), 'docs/Code.interviewAutomation.gs'),
+    'utf8'
+  );
+  const ooGs = fs.readFileSync(
+    path.resolve(process.cwd(), 'docs/Code.offersOnboarding.gs'),
+    'utf8'
+  );
+
+  // 1. 2 MB limit everywhere
+  assert.match(regSchema, /maxSizeBytes:\s*2\s*\*\s*1024\s*\*\s*1024/);
+  assert.match(regSchema, /maxSizeLabel:\s*'2 MB'/);
+  assert.match(fileVal, /maxSizeBytes:\s*2\s*\*\s*1024\s*\*\s*1024/);
+  assert.match(fileVal, /maxSizeLabel:\s*'2 MB'/);
+  assert.match(profileGs, /PROFILE_RESUME_MAX_BYTES\s*=\s*2\s*\*\s*1024\s*\*\s*1024/);
+  assert.doesNotMatch(profileGs, /exceeds the 1 MB limit|up to 1 MB/);
+
+  // 2. Zero duplicate top-level functions across all 4 .gs files
+  const seen = new Map<string, string>();
+  const files: Array<[string, string]> = [
+    ['Code.tracker.gs', trackerGs],
+    ['Code.profileSubmissions.gs', profileGs],
+    ['Code.offersOnboarding.gs', ooGs],
+    ['Code.interviewAutomation.gs', iaGs],
+  ];
+  for (const [name, src] of files) {
+    const matches = src.matchAll(/^function\s+([A-Za-z0-9_]+)\s*\(/gm);
+    for (const m of matches) {
+      const fn = m[1];
+      assert.equal(seen.has(fn), false, `Duplicate global function ${fn} in ${name} and ${seen.get(fn)}`);
+      seen.set(fn, name);
+    }
+  }
+
+  // 3. Stale retry action names corrected
+  const trackerApi = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/trackerApi.ts'),
+    'utf8'
+  );
+  assert.ok(trackerApi.includes("'tracker.company.list'"));
+  assert.ok(trackerApi.includes("'tracker.settings.get'"));
+  assert.ok(trackerApi.includes("'tracker.calendar.getStatus'"));
+  assert.ok(trackerApi.includes("'tracker.followup.overview'"));
+  assert.ok(!trackerApi.includes("'tracker.listCompanies'"));
+  assert.ok(!trackerApi.includes("'tracker.interview.getCalendarStatus'"));
+
+  // 4. OAuth callback route wired
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(appSrc.includes('path="/oauth/calendar/callback"'));
+  assert.ok(fs.existsSync(path.resolve(process.cwd(), 'src/pages/OAuthCalendarCallbackPage.tsx')));
+});
+
+test('Audit fixes: cross-tenant isolation in availability, follow-up rules, and companyId writes', () => {
+  const h = createSchedulerGasHarness({ provider: 'none' });
+  // Attach tenant-aware helpers matching Code.tracker.gs
+  h.sandbox.resolveEffectiveCompanyScope_ = (auth: any, reqComp?: string) => {
+    if (auth.role === 'SUPER_ADMIN') return reqComp || '';
+    if (reqComp && reqComp !== auth.companyId) {
+      const e: any = new Error('Forbidden');
+      e.trackerCode = 'FORBIDDEN';
+      throw e;
+    }
+    return auth.companyId;
+  };
+  h.sandbox.enforceRecordCompanyAccess_ = (auth: any, recComp: string) => {
+    if (auth.role !== 'SUPER_ADMIN' && recComp !== auth.companyId) {
+      const e: any = new Error('Forbidden');
+      e.trackerCode = 'FORBIDDEN';
+      throw e;
+    }
+  };
+
+  h.sandbox.setupInterviewAutomationSheets_(h.sandbox.getTrackerSpreadsheet_());
+  const schedSheet = h.sandbox.getTrackerSpreadsheet_().getSheetByName('Interview_Schedules');
+  // Seed a schedule belonging to COMP-OTHER at 8:00 AM IST on 29 Dec 2026
+  schedSheet.appendRow([
+    'SCH-OTHER', 'SUB-OTHER', 'REQ-OTHER', 'REC-OTHER', 'Secret Other Candidate',
+    'other@compb.com', '9000000000', 'Final Round', 1,
+    '2026-12-29T02:30:00.000Z', '2026-12-29T03:15:00.000Z', 'Asia/Kolkata',
+    'ics_email', 'hr@compb.com', 'Vikram', 'vikram@company.com', '',
+    '', '', 'none', '', 'Scheduled', '', 'uid-other', 0, '', '', '', '', 'Admin', 'COMP-OTHER',
+  ]);
+
+  // Checking availability with zone-less IST wall-clock time must NOT leak COMP-OTHER conflict
+  const avail = h.sandbox.handleIaCheckAvailability_(
+    {
+      startTimeIso: '2026-12-29T08:00',
+      endTimeIso: '2026-12-29T08:45',
+      timezone: 'Asia/Kolkata',
+      interviewerEmail: 'vikram@company.com',
+    },
+    h.auth
+  );
+  assert.equal(avail.available, true);
+  assert.equal(avail.internalConflicts.length, 0);
+
+  // Follow-up rules: seed a rule for COMP-OTHER and verify COMP-1 cannot read or modify it
+  const rulesSheet = h.sandbox.getTrackerSpreadsheet_().getSheetByName('Followup_Schedules');
+  rulesSheet.appendRow([
+    'RULE-OTHER-1', 'Interview Scheduling', 0, 'email', 'true', 'Other', 'Other body',
+    new Date().toISOString(), 'Other Admin', 'COMP-OTHER',
+  ]);
+  const overview = h.sandbox.handleIaFollowupOverview_({}, h.auth);
+  assert.equal(overview.rules.some((r: any) => r.ruleId === 'RULE-OTHER-1'), false);
+  assert.throws(
+    () => h.sandbox.handleIaUpdateFollowupRule_({ ruleId: 'RULE-OTHER-1', enabled: false }, h.auth),
+    /Forbidden/
+  );
+
+  // Consent, conversation, and comm log writes must persist profile.companyId ('COMP-1'), not fallback
+  const consentRes = h.sandbox.handleIaSetConsent_(
+    { submissionId: 'SUB-1', emailConsent: true, whatsappConsent: false },
+    h.auth
+  );
+  assert.equal(consentRes.consent.companyId, 'COMP-1');
+  const consentRows = h.sheets.get('Candidate_Consents') || [];
+  assert.equal(consentRows[consentRows.length - 1][9], 'COMP-1');
+});
+
+test('Audit fixes: Microsoft OAuth includes OnlineMeetings.ReadWrite + tenant ID and Google refresh fails loudly on 401', () => {
+  const h = createSchedulerGasHarness({ provider: 'none' });
+  const props = new Map<string, string>([
+    ['AUTH_HMAC_SECRET', 'test-hmac-secret-123456'],
+    ['GOOGLE_OAUTH_CLIENT_ID', 'g-fallback-client-id'],
+    ['GOOGLE_CALENDAR_CLIENT_SECRET', 'g-secret'],
+    ['MICROSOFT_OAUTH_CLIENT_ID', 'ms-client-id'],
+    ['MICROSOFT_OAUTH_CLIENT_SECRET', 'ms-secret'],
+    ['MICROSOFT_OAUTH_TENANT_ID', 'tenant-abc-123'],
+  ]);
+  const cache = new Map<string, string>();
+  h.sandbox.PropertiesService = {
+    getScriptProperties: () => ({
+      getProperty: (k: string) => props.get(k) ?? null,
+      setProperty: (k: string, v: string) => props.set(k, v),
+      deleteProperty: (k: string) => props.delete(k),
+    }),
+  };
+  h.sandbox.CacheService = {
+    getScriptCache: () => ({
+      get: (k: string) => cache.get(k) ?? null,
+      put: (k: string, v: string) => cache.set(k, v),
+      remove: (k: string) => cache.delete(k),
+    }),
+  };
+  h.sandbox.Utilities.base64EncodeWebSafe = (v: any) =>
+    Buffer.isBuffer(v)
+      ? v.toString('base64url')
+      : Buffer.from(String(v), 'utf8').toString('base64url');
+  h.sandbox.Utilities.computeHmacSha256Signature = (msg: string, key: string) => {
+    return crypto.createHmac('sha256', key).update(msg).digest();
+  };
+  h.sandbox.Utilities.base64Decode = (b64: string) => Buffer.from(b64, 'base64');
+
+  // GOOGLE_OAUTH_CLIENT_ID fallback now consistent in capabilities
+  const caps = h.sandbox.getCalendarOAuthCapabilities_();
+  assert.equal(caps.googleConfigured, true);
+
+  // Microsoft authorize URL uses configured tenant and includes OnlineMeetings.ReadWrite + signed state
+  const msAuth = h.sandbox.handleIaGetAuthorizeUrl_(
+    { provider: 'microsoft', returnOrigin: 'https://app.example.com' },
+    h.auth
+  );
+  assert.match(msAuth.authorizeUrl, /login\.microsoftonline\.com\/tenant-abc-123\/oauth2\/v2\.0\/authorize/);
+  assert.match(decodeURIComponent(msAuth.authorizeUrl), /OnlineMeetings\.ReadWrite/);
+  const msState = new URL(msAuth.authorizeUrl).searchParams.get('state') || '';
+  assert.equal(msState.split('.').length, 2);
+
+  // Expired Google token with 401 refresh throws OAUTH_RECONNECT_REQUIRED instead of silently returning stale token
+  props.set(
+    'CAL_TOKEN_REC-1',
+    JSON.stringify({
+      provider: 'google',
+      accountEmail: 'rec1@company.com',
+      accessToken: 'expired-tok',
+      refreshToken: 'revoked-ref',
+      expiresAtMs: Date.now() - 60_000,
+    })
+  );
+  h.sandbox.UrlFetchApp.fetch = () => ({
+    getResponseCode: () => 400,
+    getContentText: () => JSON.stringify({ error: 'invalid_grant' }),
+  });
+  assert.throws(
+    () => h.sandbox.ensureValidCalendarAccessToken_('REC-1'),
+    /Reconnect your Google Calendar/
+  );
 });

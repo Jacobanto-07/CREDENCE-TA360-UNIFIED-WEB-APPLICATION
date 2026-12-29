@@ -1924,25 +1924,129 @@ function getOoPhase2Specs_() {
   ];
 }
 
+function appendOoLookupSignal_(signals, label, map, key) {
+  if (!key || !map[key]) return;
+  var entry = map[key];
+  if (entry.ambiguous) {
+    signals.push({
+      source: label + '(' + key + ')',
+      ambiguous: true,
+      reason: label + ' ' + key + ' has conflicting or ambiguous companyId values',
+      candidates: entry.candidates,
+    });
+  } else if (entry.companyId) {
+    signals.push({ source: label + '(' + key + ')', companyId: entry.companyId });
+  }
+}
+
+function buildOoPhase2Resolver_(spreadsheet) {
+  var maps = readRawPhase2CompanyMaps_(spreadsheet);
+  var offerById = {};
+  var offerSheet = spreadsheet.getSheetByName(OO_SHEET_NAMES.OFFERS);
+  if (offerSheet && offerSheet.getLastRow() > 1) {
+    var offerVals = offerSheet.getDataRange().getValues();
+    for (var o = 1; o < offerVals.length; o++) {
+      var oRow = offerVals[o];
+      var oId = String(oRow[0] || '').trim();
+      if (!oId) continue;
+      var oSubId = String(oRow[2] || '').trim();
+      var oReqId = String(oRow[3] || '').trim();
+      var oRecId = String(oRow[4] || '').trim();
+      var oOwnComp = oRow.length > 29 ? String(oRow[29] || '').trim() : '';
+      var oSignals = [];
+      if (oOwnComp) {
+        oSignals.push({ source: 'Offers.companyId', companyId: oOwnComp });
+      }
+      appendOoLookupSignal_(oSignals, 'Profile_Submissions', maps.subById, oSubId);
+      appendOoLookupSignal_(oSignals, 'Requirements', maps.reqById, oReqId);
+      if (oSignals.length > 0) {
+        appendOoLookupSignal_(oSignals, 'Tracker_Users', maps.userById, oRecId);
+      }
+      var oRes = resolvePhase2CompanySignals_(
+        oSignals,
+        'Offer ' + oId + ' has no linked submission or requirement with a verified companyId'
+      );
+      recordRawPhase2Lookup_(
+        offerById,
+        oId,
+        oRes.status === 'resolved' ? oRes.companyId : ''
+      );
+      if (oRes.status === 'ambiguous' && offerById[oId]) {
+        offerById[oId].ambiguous = true;
+        offerById[oId].companyId = '';
+        offerById[oId].candidates = oRes.candidates || [];
+      }
+    }
+  }
+
+  return function (sheetName, row) {
+    var signals = [];
+    if (sheetName === OO_SHEET_NAMES.INTERVIEWS) {
+      appendOoLookupSignal_(signals, 'Profile_Submissions', maps.subById, String(row[1] || '').trim());
+      appendOoLookupSignal_(signals, 'Requirements', maps.reqById, String(row[2] || '').trim());
+      if (signals.length > 0) {
+        appendOoLookupSignal_(signals, 'Tracker_Users', maps.userById, String(row[3] || '').trim());
+      }
+      return resolvePhase2CompanySignals_(
+        signals,
+        'Interview row has no linked submission or requirement with a verified companyId'
+      );
+    }
+    if (sheetName === OO_SHEET_NAMES.OFFERS) {
+      appendOoLookupSignal_(signals, 'Profile_Submissions', maps.subById, String(row[2] || '').trim());
+      appendOoLookupSignal_(signals, 'Requirements', maps.reqById, String(row[3] || '').trim());
+      if (signals.length > 0) {
+        appendOoLookupSignal_(signals, 'Tracker_Users', maps.userById, String(row[4] || '').trim());
+      }
+      return resolvePhase2CompanySignals_(
+        signals,
+        'Offer row has no linked submission or requirement with a verified companyId'
+      );
+    }
+    if (sheetName === OO_SHEET_NAMES.OFFER_AUDIT) {
+      appendOoLookupSignal_(signals, 'Offers', offerById, String(row[1] || '').trim());
+      appendOoLookupSignal_(signals, 'Profile_Submissions', maps.subById, String(row[2] || '').trim());
+      return resolvePhase2CompanySignals_(
+        signals,
+        'Offer audit row has no linked offer or submission with a verified companyId'
+      );
+    }
+    if (sheetName === OO_SHEET_NAMES.DOCUMENTS || sheetName === OO_SHEET_NAMES.ONBOARDING) {
+      appendOoLookupSignal_(signals, 'Offers', offerById, String(row[1] || '').trim());
+      appendOoLookupSignal_(signals, 'Profile_Submissions', maps.subById, String(row[2] || '').trim());
+      if (signals.length > 0) {
+        appendOoLookupSignal_(signals, 'Tracker_Users', maps.userById, String(row[3] || '').trim());
+      }
+      return resolvePhase2CompanySignals_(
+        signals,
+        sheetName + ' row has no linked offer or submission with a verified companyId'
+      );
+    }
+    return {
+      companyId: '',
+      status: 'unresolvable',
+      reason: 'Unsupported sheet in Offers & Onboarding Phase 2 migration: ' + sheetName,
+      candidates: [],
+    };
+  };
+}
+
 function dryRunPhase2OffersOnboarding_(ss) {
-  return inspectModuleCompanyIdTabs_(ss || getTrackerSpreadsheet_(), getOoPhase2Specs_());
+  var spreadsheet = ss || getTrackerSpreadsheet_();
+  return inspectModuleCompanyIdTabs_(
+    spreadsheet,
+    getOoPhase2Specs_(),
+    buildOoPhase2Resolver_(spreadsheet)
+  );
 }
 
 function migratePhase2OffersOnboarding_(ss) {
   var spreadsheet = ss || getTrackerSpreadsheet_();
-  var subCompanyMap = {};
-  var subSheet = spreadsheet.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
-  if (subSheet) {
-    var subs = readProfileSubmissionRows_(subSheet);
-    for (var i = 0; i < subs.length; i++) {
-      subCompanyMap[subs[i].submissionId] = subs[i].companyId || DEFAULT_COMPANY_ID;
-    }
-  }
-  return backfillModuleCompanyIdTabs_(spreadsheet, getOoPhase2Specs_(), function (sheetName, row) {
-    if (sheetName === OO_SHEET_NAMES.INTERVIEWS) {
-      return subCompanyMap[String(row[1] || '').trim()] || DEFAULT_COMPANY_ID;
-    }
-    return subCompanyMap[String(row[2] || '').trim()] || DEFAULT_COMPANY_ID;
-  });
+  return backfillModuleCompanyIdTabs_(
+    spreadsheet,
+    getOoPhase2Specs_(),
+    buildOoPhase2Resolver_(spreadsheet)
+  );
 }
+
 

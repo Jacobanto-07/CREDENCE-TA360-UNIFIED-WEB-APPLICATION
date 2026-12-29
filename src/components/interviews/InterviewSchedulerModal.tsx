@@ -99,6 +99,7 @@ export function InterviewSchedulerModal({
   const [availability, setAvailability] = useState<AvailabilityCheckResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [idempotencyKey, setIdempotencyKey] = useState('');
 
   const reqTitleMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -149,6 +150,11 @@ export function InterviewSchedulerModal({
       setCustomMeetUrl('');
       setNotes('');
       setSendInvites(true);
+      setIdempotencyKey(
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `sch-${crypto.randomUUID()}`
+          : `sch-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      );
     }
   }, [open, editingSchedule, preselectedSubmissionId, candidates]);
 
@@ -235,6 +241,7 @@ export function InterviewSchedulerModal({
           notes: notes.trim(),
           ignoreConflicts: overrideConflict,
           sendInvites,
+          idempotencyKey: isReschedule ? undefined : (idempotencyKey || undefined),
         },
         isReschedule
       );
