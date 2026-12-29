@@ -248,7 +248,8 @@ function normalizeFieldErrors(rawErrors: unknown): FieldErrorMap {
 export async function submitCandidateRegistration(
   companyId: string,
   values: CandidateFormValues,
-  resume: ResumeAttachment
+  resume: ResumeAttachment,
+  options?: { poolConsentGranted?: boolean }
 ): Promise<RegistrationSuccessResult> {
   if (!APPS_SCRIPT_ENDPOINT) {
     throw new RegistrationApiError(
@@ -284,6 +285,7 @@ export async function submitCandidateRegistration(
     resumeMimeType: resume.mimeType,
     resumeSizeBytes: resume.sizeBytes,
     resumeBase64: resume.base64Content,
+    poolConsentGranted: Boolean(options?.poolConsentGranted),
   };
 
   let response: Response;

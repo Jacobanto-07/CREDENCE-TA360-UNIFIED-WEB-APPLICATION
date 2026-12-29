@@ -53,6 +53,7 @@ var PROFILE_HEADERS = {
     'updatedBy',
     'location',
     'companyId',
+    'candidateId',
   ],
   STAGE_HISTORY: [
     'historyId',
@@ -203,11 +204,15 @@ function dispatchProfileSubmissionAction_(action, body) {
       message: 'Unsupported profile submission action: ' + action,
     });
   } catch (err) {
-    return trackerJsonResponse_({
+    var psErrResp = {
       success: false,
       code: err && err.trackerCode ? err.trackerCode : 'PROFILE_SUBMISSION_ERROR',
       message: err && err.message ? err.message : 'Unexpected profile submission error.',
-    });
+    };
+    if (err && err.trackerData) {
+      psErrResp.data = err.trackerData;
+    }
+    return trackerJsonResponse_(psErrResp);
   }
 }
 
@@ -334,9 +339,58 @@ function handleProfileCreate_(input, auth) {
 
     assertNoDuplicateProfile_(existing, requirementId, fields.email, fields.mobile, null);
 
+    // Check centralised Candidate_Pool BEFORE uploading any resume to Drive.
+    var poolCandidate = null;
+    var resolvedCandidateId = String(input.candidateId || '').trim();
+    if (resolvedCandidateId) {
+      poolCandidate = findPoolCandidateById_(masterSs, resolvedCandidateId);
+      if (!poolCandidate) {
+        throw trackerError_('NOT_FOUND', 'Selected candidate was not found in the central pool.');
+      }
+      if (!isPoolCandidateSelectableBy_(poolCandidate, auth)) {
+        throw trackerError_(
+          'CONSENT_REQUIRED',
+          'This candidate is not currently available for selection from the shared hiring pool.'
+        );
+      }
+    } else if (input.resume && typeof input.resume === 'object' && input.resume.base64Content) {
+      var dupInPool = findPoolCandidateByContact_(masterSs, fields.email, fields.mobile);
+      if (dupInPool) {
+        appendPoolAccessLog_(
+          masterSs,
+          dupInPool.candidateId,
+          'DUPLICATE_BLOCKED',
+          auth,
+          'Duplicate resume upload blocked on requirement ' + requirementId
+        );
+        if (isPoolCandidateSelectableBy_(dupInPool, auth)) {
+          var dupErr = trackerError_(
+            'DUPLICATE_IN_POOL',
+            'This candidate already exists in the central hiring pool. Please use Select Existing Candidate instead of uploading a duplicate resume.'
+          );
+          dupErr.trackerData = {
+            candidateId: dupInPool.candidateId,
+            canSelectExisting: true,
+          };
+          throw dupErr;
+        }
+        throw trackerError_(
+          'DUPLICATE_IN_POOL_RESTRICTED',
+          'A candidate matching these details already exists in the central pool and is not currently available for selection.'
+        );
+      }
+    }
+
     var resumeMeta = { resumeFileName: '', resumeFileId: '', resumeUrl: '' };
-    if (input.resume && typeof input.resume === 'object' && input.resume.base64Content) {
-      resumeMeta = saveProfileResumeToDrive_(input.resume, fields.candidateName, requirementId, reqCompanyId);
+    if (poolCandidate) {
+      // Reuse canonical central resume reference with zero duplicate Drive upload.
+      resumeMeta = {
+        resumeFileName: poolCandidate.resumeFileName || '',
+        resumeFileId: poolCandidate.resumeFileId || '',
+        resumeUrl: poolCandidate.resumeUrl || '',
+      };
+    } else if (input.resume && typeof input.resume === 'object' && input.resume.base64Content) {
+      resumeMeta = saveCentralPoolResumeToDrive_(input.resume, fields.candidateName, requirementId);
     }
 
     var now = new Date().toISOString();
@@ -344,21 +398,57 @@ function handleProfileCreate_(input, auth) {
     updatedBy = formatActorLabel_(auth);
     var sourceRegistrationId = String(input.sourceRegistrationId || '').trim();
 
+    if (!resolvedCandidateId) {
+      // Register new candidate in central Candidate_Pool defaulting to Pending / Restricted.
+      var existingMatch = findPoolCandidateByContact_(masterSs, fields.email, fields.mobile);
+      if (existingMatch) {
+        resolvedCandidateId = existingMatch.candidateId;
+      } else {
+        var createdPool = createCentralPoolCandidate_(masterSs, {
+          fullName: fields.candidateName,
+          email: fields.email,
+          mobile: fields.mobile,
+          totalExperience: fields.totalExperience,
+          currentCompany: fields.currentCompany,
+          currentDesignation: '',
+          location: fields.location,
+          resumeFileName: resumeMeta.resumeFileName,
+          resumeFileId: resumeMeta.resumeFileId,
+          resumeUrl: resumeMeta.resumeUrl,
+          poolVisibility: 'Restricted',
+          poolConsentStatus: 'Pending',
+          consentSource: 'Recruiter Upload (Unverified)',
+          sourceType: 'Recruiter Upload',
+          sourceCompanyId: reqCompanyId,
+          updatedBy: updatedBy,
+        });
+        resolvedCandidateId = createdPool.candidateId;
+      }
+    } else {
+      appendPoolAccessLog_(
+        masterSs,
+        resolvedCandidateId,
+        'LINK_TO_REQ',
+        auth,
+        'Linked to requirement ' + requirementId
+      );
+    }
+
     record = {
       submissionId: submissionId,
       requirementId: requirementId,
       recruiterId: recruiterId,
-      candidateName: fields.candidateName,
-      mobile: fields.mobile,
-      email: fields.email,
-      totalExperience: fields.totalExperience,
-      currentCompany: fields.currentCompany,
+      candidateName: poolCandidate ? poolCandidate.fullName || fields.candidateName : fields.candidateName,
+      mobile: poolCandidate ? poolCandidate.mobile || fields.mobile : fields.mobile,
+      email: poolCandidate ? poolCandidate.email || fields.email : fields.email,
+      totalExperience: poolCandidate ? poolCandidate.totalExperience || fields.totalExperience : fields.totalExperience,
+      currentCompany: poolCandidate ? poolCandidate.currentCompany || fields.currentCompany : fields.currentCompany,
       currentCtc: fields.currentCtc,
       expectedCtc: fields.expectedCtc,
       noticePeriod: fields.noticePeriod,
       resumeFileName: resumeMeta.resumeFileName,
       resumeFileId: resumeMeta.resumeFileId,
-      resumeUrl: resumeMeta.resumeUrl,
+      resumeUrl: poolCandidate ? '' : resumeMeta.resumeUrl,
       remarks: fields.remarks,
       shortlistStatus: 'Pending',
       interviewStatus: 'Pending',
@@ -371,6 +461,7 @@ function handleProfileCreate_(input, auth) {
       updatedBy: updatedBy,
       location: fields.location,
       companyId: reqCompanyId,
+      candidateId: resolvedCandidateId,
     };
 
     profileSheet.appendRow(profileRecordToRow_(record));
@@ -490,6 +581,7 @@ function handleProfileUpdate_(input, auth) {
       updatedBy: formatActorLabel_(auth),
       location: fields.location,
       companyId: current.companyId || '',
+      candidateId: current.candidateId || '',
     };
 
     var rowNumber = findProfileSheetRowNumber_(profileSheet, current.submissionId);
@@ -1316,6 +1408,7 @@ function readProfileSubmissionRows_(sheet) {
       location: row.length > 24 ? unescapeCell_(row[24]) : '',
       companyId:
         (row.length > 25 ? String(row[25] || '').trim() : '') || profileLegacyCompanyFallback_(),
+      candidateId: row.length > 26 ? String(row[26] || '').trim() : '',
     });
   }
   return out;
@@ -1374,6 +1467,7 @@ function profileRecordToRow_(record) {
     sanitizeCell_(record.updatedBy),
     sanitizeCell_(record.location || ''),
     record.companyId || profileLegacyCompanyFallback_(),
+    record.candidateId || '',
   ];
 }
 
@@ -2601,3 +2695,894 @@ function migratePhase2ProfileSubmissions_(ss) {
     buildProfilePhase2Resolver_(spreadsheet)
   );
 }
+
+/* -------------------------------------------------------------------------- */
+/*          Centralised Shared Hiring Pool (tracker.pool.* Endpoints)         */
+/* -------------------------------------------------------------------------- */
+
+var POOL_SHEET_NAMES = {
+  CANDIDATES: 'Candidate_Pool',
+  ACCESS_LOG: 'Candidate_Pool_Access_Log',
+};
+
+var POOL_HEADERS = {
+  CANDIDATES: [
+    'candidateId',
+    'normalizedEmail',
+    'normalizedPhone',
+    'fullName',
+    'email',
+    'mobile',
+    'totalExperience',
+    'currentCompany',
+    'currentDesignation',
+    'location',
+    'resumeFileName',
+    'resumeFileId',
+    'resumeUrl',
+    'poolVisibility',
+    'poolConsentStatus',
+    'consentSource',
+    'consentRecordedAt',
+    'consentUpdatedAt',
+    'sourceType',
+    'sourceCompanyId',
+    'createdAt',
+    'updatedAt',
+    'updatedBy',
+  ],
+  ACCESS_LOG: [
+    'logId',
+    'candidateId',
+    'action',
+    'actorUserId',
+    'actorCompanyId',
+    'actorRole',
+    'details',
+    'createdAt',
+  ],
+};
+
+var POOL_ALLOWED_CONSENT = { Pending: true, Granted: true, Revoked: true };
+var POOL_ALLOWED_VISIBILITY = { Restricted: true, Shared: true, Withdrawn: true };
+var POOL_RATE_LIMITS = {
+  search: { max: 20, windowSeconds: 60 },
+  view: { max: 30, windowSeconds: 60 },
+  download: { max: 10, windowSeconds: 60 },
+};
+var POOL_RESUME_MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024;
+var POOL_SEARCH_MAX_RESULTS = 50;
+
+function ensureCandidatePoolSheets_(masterSs) {
+  var ss = masterSs || getTrackerSpreadsheet_();
+  ensureTrackerSheet_(ss, POOL_SHEET_NAMES.CANDIDATES, POOL_HEADERS.CANDIDATES);
+  ensureTrackerSheet_(ss, POOL_SHEET_NAMES.ACCESS_LOG, POOL_HEADERS.ACCESS_LOG);
+  return ss;
+}
+
+function getOrCreateCentralPoolResumesFolder_() {
+  var props = PropertiesService.getScriptProperties();
+  var existingId =
+    props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
+    props.getProperty('RESUME_FOLDER_ID') ||
+    props.getProperty('RESUMES_DRIVE_FOLDER_ID');
+  if (existingId && String(existingId).trim()) {
+    try {
+      return DriveApp.getFolderById(String(existingId).trim());
+    } catch (ignoreExisting) {}
+  }
+  var parentId = props.getProperty('WORKSPACE_FOLDER_ID') || props.getProperty('PARENT_FOLDER_ID');
+  if (parentId && String(parentId).trim()) {
+    try {
+      var parent = DriveApp.getFolderById(String(parentId).trim());
+      var sub = parent.getFoldersByName('Resumes');
+      var folder = sub.hasNext() ? sub.next() : parent.createFolder('Resumes');
+      props.setProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID', folder.getId());
+      return folder;
+    } catch (ignoreParent) {}
+  }
+  var created = DriveApp.createFolder('Credence_TA360_Profile_Resumes');
+  props.setProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID', created.getId());
+  return created;
+}
+
+function saveCentralPoolResumeToDrive_(resumeObj, candidateName, requirementId) {
+  var rawName = String(resumeObj.fileName || 'resume.pdf').trim();
+  var lowerName = rawName.toLowerCase();
+  var extMatch = lowerName.match(/\.(pdf|doc|docx)$/);
+  if (!extMatch) {
+    throw trackerError_(
+      'INVALID_FILE_TYPE',
+      'Only PDF, DOC, and DOCX resumes are allowed (maximum 1 MB).'
+    );
+  }
+  var ext = extMatch[1];
+  var base64Raw = String(resumeObj.base64Content || '').trim();
+  var commaIdx = base64Raw.indexOf(',');
+  if (commaIdx !== -1 && base64Raw.slice(0, commaIdx).indexOf('base64') !== -1) {
+    base64Raw = base64Raw.slice(commaIdx + 1);
+  }
+  var decodedBytes;
+  try {
+    decodedBytes = Utilities.base64Decode(base64Raw);
+  } catch (err) {
+    throw trackerError_('INVALID_FILE_DATA', 'Resume file payload could not be decoded.');
+  }
+  if (!decodedBytes || decodedBytes.length === 0) {
+    throw trackerError_('INVALID_FILE_DATA', 'Uploaded resume file appears to be empty.');
+  }
+  if (decodedBytes.length > PROFILE_RESUME_MAX_BYTES) {
+    throw trackerError_(
+      'FILE_TOO_LARGE',
+      'Resume file exceeds the 1 MB maximum size limit.'
+    );
+  }
+  var mimeType =
+    ext === 'pdf'
+      ? 'application/pdf'
+      : ext === 'doc'
+        ? 'application/msword'
+        : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  var safeCandidate =
+    String(candidateName || 'Candidate')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'Candidate';
+  var safeReq =
+    String(requirementId || 'POOL')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .slice(0, 32) || 'POOL';
+  var targetFileName =
+    safeCandidate + '_' + safeReq + '_' + Date.now() + '.' + ext;
+
+  var folder = getOrCreateCentralPoolResumesFolder_();
+  var blob = Utilities.newBlob(decodedBytes, mimeType, targetFileName);
+  // Strictly private inside Credence's central Google Drive folder (never shared publicly).
+  var file = folder.createFile(blob);
+  return {
+    resumeFileName: file.getName(),
+    resumeFileId: file.getId(),
+    resumeUrl: file.getUrl(),
+  };
+}
+
+function normalizePoolConsentStatus_(raw) {
+  var cleaned = String(raw || '').trim();
+  if (cleaned === 'Granted' || cleaned === 'Pending' || cleaned === 'Revoked') return cleaned;
+  return 'Pending';
+}
+
+function normalizePoolVisibility_(raw) {
+  var cleaned = String(raw || '').trim();
+  if (cleaned === 'Shared' || cleaned === 'Restricted' || cleaned === 'Withdrawn') return cleaned;
+  return 'Restricted';
+}
+
+function isPoolCandidateConsented_(candidate) {
+  return Boolean(
+    candidate &&
+      candidate.poolVisibility === 'Shared' &&
+      candidate.poolConsentStatus === 'Granted'
+  );
+}
+
+function isPoolCandidateSelectableBy_(candidate, auth) {
+  if (!candidate) return false;
+  if (typeof isPlatformAdminRole_ === 'function' && isPlatformAdminRole_(auth && auth.role)) {
+    return true;
+  }
+  return isPoolCandidateConsented_(candidate);
+}
+
+function readCandidatePoolRows_(sheet) {
+  if (!sheet) return [];
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var candidateId = String(row[0] || '').trim();
+    if (!candidateId) continue;
+    out.push({
+      rowNumber: r + 1,
+      candidateId: candidateId,
+      normalizedEmail: String(row[1] || '').trim().toLowerCase(),
+      normalizedPhone: String(row[2] || '').trim(),
+      fullName: unescapeCell_(row[3]),
+      email: unescapeCell_(row[4]).toLowerCase(),
+      mobile: unescapeCell_(row[5]),
+      totalExperience: unescapeCell_(row[6]),
+      currentCompany: unescapeCell_(row[7]),
+      currentDesignation: unescapeCell_(row[8]),
+      location: unescapeCell_(row[9]),
+      resumeFileName: unescapeCell_(row[10]),
+      resumeFileId: String(row[11] || '').trim(),
+      resumeUrl: unescapeCell_(row[12]),
+      poolVisibility: normalizePoolVisibility_(row[13]),
+      poolConsentStatus: normalizePoolConsentStatus_(row[14]),
+      consentSource: unescapeCell_(row[15]),
+      consentRecordedAt: normalizeTimestamp_(row[16]),
+      consentUpdatedAt: normalizeTimestamp_(row[17]),
+      sourceType: unescapeCell_(row[18]),
+      sourceCompanyId: String(row[19] || '').trim(),
+      createdAt: normalizeTimestamp_(row[20]),
+      updatedAt: normalizeTimestamp_(row[21]),
+      updatedBy: unescapeCell_(row[22]),
+    });
+  }
+  return out;
+}
+
+function candidatePoolRecordToRow_(record) {
+  return [
+    record.candidateId,
+    record.normalizedEmail || normalizeEmail_(record.email),
+    record.normalizedPhone || normalizePhoneDigits_(record.mobile),
+    sanitizeCell_(record.fullName || ''),
+    sanitizeCell_(record.email || ''),
+    sanitizeCell_(record.mobile || ''),
+    sanitizeCell_(record.totalExperience || ''),
+    sanitizeCell_(record.currentCompany || ''),
+    sanitizeCell_(record.currentDesignation || ''),
+    sanitizeCell_(record.location || ''),
+    sanitizeCell_(record.resumeFileName || ''),
+    String(record.resumeFileId || '').trim(),
+    sanitizeCell_(record.resumeUrl || ''),
+    normalizePoolVisibility_(record.poolVisibility),
+    normalizePoolConsentStatus_(record.poolConsentStatus),
+    sanitizeCell_(record.consentSource || ''),
+    record.consentRecordedAt || '',
+    record.consentUpdatedAt || '',
+    sanitizeCell_(record.sourceType || ''),
+    String(record.sourceCompanyId || '').trim(),
+    record.createdAt || '',
+    record.updatedAt || '',
+    sanitizeCell_(record.updatedBy || ''),
+  ];
+}
+
+function findPoolCandidateById_(masterSs, candidateId) {
+  var target = String(candidateId || '').trim();
+  if (!target) return null;
+  var ss = ensureCandidatePoolSheets_(masterSs);
+  var rows = readCandidatePoolRows_(ss.getSheetByName(POOL_SHEET_NAMES.CANDIDATES));
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].candidateId === target) return rows[i];
+  }
+  return null;
+}
+
+function findPoolCandidateByContact_(masterSs, email, mobile) {
+  var normEmail = normalizeEmail_(email);
+  var normPhone = normalizePhoneDigits_(mobile);
+  var ss = ensureCandidatePoolSheets_(masterSs);
+  var rows = readCandidatePoolRows_(ss.getSheetByName(POOL_SHEET_NAMES.CANDIDATES));
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    if (normEmail && row.normalizedEmail === normEmail) return row;
+    if (normPhone && normPhone.length >= 7 && row.normalizedPhone === normPhone) return row;
+  }
+  return null;
+}
+
+function createCentralPoolCandidate_(masterSs, input) {
+  var ss = ensureCandidatePoolSheets_(masterSs);
+  var sheet = ss.getSheetByName(POOL_SHEET_NAMES.CANDIDATES);
+  var now = new Date().toISOString();
+  var candidateId = generateTrackerId_('CND');
+  var consentStatus = normalizePoolConsentStatus_(input.poolConsentStatus || 'Pending');
+  var visibility =
+    consentStatus === 'Granted'
+      ? normalizePoolVisibility_(input.poolVisibility || 'Shared')
+      : normalizePoolVisibility_(input.poolVisibility === 'Withdrawn' ? 'Withdrawn' : 'Restricted');
+  var record = {
+    candidateId: candidateId,
+    normalizedEmail: normalizeEmail_(input.email),
+    normalizedPhone: normalizePhoneDigits_(input.mobile),
+    fullName: String(input.fullName || '').trim(),
+    email: normalizeEmail_(input.email),
+    mobile: String(input.mobile || '').trim(),
+    totalExperience: String(input.totalExperience || '').trim(),
+    currentCompany: String(input.currentCompany || '').trim(),
+    currentDesignation: String(input.currentDesignation || '').trim(),
+    location: String(input.location || '').trim(),
+    resumeFileName: String(input.resumeFileName || '').trim(),
+    resumeFileId: String(input.resumeFileId || '').trim(),
+    resumeUrl: String(input.resumeUrl || '').trim(),
+    poolVisibility: visibility,
+    poolConsentStatus: consentStatus,
+    consentSource: String(input.consentSource || '').trim(),
+    consentRecordedAt: consentStatus === 'Granted' ? now : '',
+    consentUpdatedAt: now,
+    sourceType: String(input.sourceType || 'Recruiter Upload').trim(),
+    sourceCompanyId: String(input.sourceCompanyId || '').trim(),
+    createdAt: now,
+    updatedAt: now,
+    updatedBy: String(input.updatedBy || 'System').trim(),
+  };
+  sheet.appendRow(candidatePoolRecordToRow_(record));
+  return record;
+}
+
+function appendPoolAccessLog_(masterSs, candidateId, action, auth, details) {
+  try {
+    var ss = ensureCandidatePoolSheets_(masterSs);
+    var logSheet = ss.getSheetByName(POOL_SHEET_NAMES.ACCESS_LOG);
+    if (!logSheet) return;
+    logSheet.appendRow([
+      generateTrackerId_('CPL'),
+      String(candidateId || '').trim(),
+      String(action || '').trim(),
+      String((auth && auth.userId) || 'SYSTEM').trim(),
+      String((auth && auth.companyId) || '').trim(),
+      String((auth && auth.role) || '').trim(),
+      sanitizeCell_(String(details || '').slice(0, 300)),
+      new Date().toISOString(),
+    ]);
+  } catch (ignoreLogErr) {
+    // Non-blocking safeguard so transient logging failures do not leak internals
+  }
+}
+
+function enforcePoolRateLimit_(auth, bucket) {
+  var cfg = POOL_RATE_LIMITS[bucket];
+  if (!cfg) return;
+  var cache = CacheService.getScriptCache();
+  var actorId = String((auth && auth.userId) || 'anon').trim();
+  var key = 'pool_rl_' + bucket + '_' + actorId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  var current = parseInt(cache.get(key), 10) || 0;
+  if (current >= cfg.max) {
+    throw trackerError_(
+      'RATE_LIMITED',
+      'Too many shared pool ' + bucket + ' requests. Please wait a minute and try again.'
+    );
+  }
+  cache.put(key, String(current + 1), cfg.windowSeconds);
+}
+
+/**
+ * Strictly sanitized projection returned to callers.
+ * NEVER exposes sourceCompanyId, raw private Drive URL to non-Super Admin callers,
+ * or any other company's submissions, remarks, CTC notes, interviews, or offers.
+ */
+function projectSharedPoolCandidate_(record, auth, alreadySubmitted) {
+  var isSuperAdmin =
+    typeof isPlatformAdminRole_ === 'function' && isPlatformAdminRole_(auth && auth.role);
+  var out = {
+    candidateId: record.candidateId,
+    fullName: record.fullName,
+    email: record.email,
+    mobile: record.mobile,
+    totalExperience: record.totalExperience,
+    currentCompany: record.currentCompany,
+    currentDesignation: record.currentDesignation,
+    location: record.location,
+    resumeFileName: record.resumeFileName,
+    hasResume: Boolean(record.resumeFileId),
+    poolVisibility: record.poolVisibility,
+    poolConsentStatus: record.poolConsentStatus,
+    alreadySubmittedByYourCompany: Boolean(alreadySubmitted),
+    updatedAt: record.updatedAt,
+  };
+  if (isSuperAdmin) {
+    out.consentSource = record.consentSource;
+    out.consentRecordedAt = record.consentRecordedAt;
+    out.consentUpdatedAt = record.consentUpdatedAt;
+    out.sourceType = record.sourceType;
+    out.createdAt = record.createdAt;
+  }
+  return out;
+}
+
+function getCallerSubmittedCandidateIdsSet_(auth, masterSs) {
+  var submitted = {};
+  if (!auth) return submitted;
+  var callerCompanyId = String(auth.companyId || '').trim();
+  if (!callerCompanyId || callerCompanyId === 'PLATFORM') return submitted;
+  var tenantSs =
+    typeof getTenantSpreadsheetForCompany_ === 'function'
+      ? getTenantSpreadsheetForCompany_(callerCompanyId, masterSs)
+      : masterSs;
+  var profileSheet = tenantSs.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
+  if (!profileSheet) return submitted;
+  var rows = readProfileSubmissionRows_(profileSheet);
+  for (var i = 0; i < rows.length; i++) {
+    var rowComp = String(rows[i].companyId || '').trim();
+    if (rowComp && rowComp !== callerCompanyId) continue;
+    if (rows[i].candidateId) submitted[rows[i].candidateId] = true;
+  }
+  return submitted;
+}
+
+function handlePoolSearch_(body, auth) {
+  enforcePoolRateLimit_(auth, 'search');
+  var masterSs = ensureCandidatePoolSheets_(getTrackerSpreadsheet_());
+  var poolRows = readCandidatePoolRows_(masterSs.getSheetByName(POOL_SHEET_NAMES.CANDIDATES));
+  var isSuperAdmin =
+    typeof isPlatformAdminRole_ === 'function' && isPlatformAdminRole_(auth && auth.role);
+
+  var query = String((body && body.query) || '').trim().toLowerCase();
+  var locationFilter = String((body && body.location) || '').trim().toLowerCase();
+  var consentFilter = isSuperAdmin ? String((body && body.consentStatus) || '').trim() : '';
+  var visibilityFilter = isSuperAdmin ? String((body && body.visibility) || '').trim() : '';
+
+  // Load central resume text cache once (only master sheet, never tenant sheets) for keyword matching
+  var cacheTextByFileId = {};
+  if (query) {
+    var cacheSheet = masterSs.getSheetByName(PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE);
+    if (cacheSheet) {
+      var cacheVals = cacheSheet.getDataRange().getValues();
+      for (var cr = 1; cr < cacheVals.length; cr++) {
+        var fid = String(cacheVals[cr][0] || '').trim();
+        if (fid) {
+          cacheTextByFileId[fid] = String(cacheVals[cr][5] || '').toLowerCase();
+        }
+      }
+    }
+  }
+
+  var callerSubmittedSet = getCallerSubmittedCandidateIdsSet_(auth, masterSs);
+  var matches = [];
+  for (var i = 0; i < poolRows.length; i++) {
+    var rec = poolRows[i];
+    // Backend consent enforcement: non-Super Admin callers NEVER see Pending, Revoked, Restricted, or Withdrawn candidates
+    if (!isSuperAdmin && !isPoolCandidateConsented_(rec)) {
+      continue;
+    }
+    if (consentFilter && rec.poolConsentStatus !== consentFilter) continue;
+    if (visibilityFilter && rec.poolVisibility !== visibilityFilter) continue;
+    if (locationFilter && String(rec.location || '').toLowerCase().indexOf(locationFilter) === -1) {
+      continue;
+    }
+    if (query) {
+      var haystack = [
+        rec.candidateId,
+        rec.fullName,
+        rec.email,
+        rec.currentCompany,
+        rec.currentDesignation,
+        rec.location,
+        rec.totalExperience,
+        rec.resumeFileName,
+        rec.resumeFileId ? cacheTextByFileId[rec.resumeFileId] || '' : '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      var tokens = query.split(/\s+/).filter(Boolean);
+      var allTokensMatch = true;
+      for (var t = 0; t < tokens.length; t++) {
+        if (haystack.indexOf(tokens[t]) === -1) {
+          allTokensMatch = false;
+          break;
+        }
+      }
+      if (!allTokensMatch) continue;
+    }
+    matches.push(
+      projectSharedPoolCandidate_(rec, auth, Boolean(callerSubmittedSet[rec.candidateId]))
+    );
+  }
+
+  matches.sort(function (a, b) {
+    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+  });
+  var total = matches.length;
+  var sliced = matches.slice(0, POOL_SEARCH_MAX_RESULTS);
+
+  if (sliced.length > 0) {
+    var previewIds = sliced
+      .slice(0, 10)
+      .map(function (c) { return c.candidateId; })
+      .join(',');
+    appendPoolAccessLog_(
+      masterSs,
+      sliced.length === 1 ? sliced[0].candidateId : 'BATCH',
+      'SEARCH_HIT',
+      auth,
+      'Matched ' + total + ' candidate(s); sample=' + previewIds
+    );
+  }
+
+  return {
+    candidates: sliced,
+    total: total,
+    truncated: total > sliced.length,
+  };
+}
+
+function handlePoolGetCandidate_(body, auth) {
+  enforcePoolRateLimit_(auth, 'view');
+  var candidateId = String((body && body.candidateId) || '').trim();
+  if (!candidateId) {
+    throw trackerError_('VALIDATION_ERROR', 'candidateId is required.');
+  }
+  var masterSs = ensureCandidatePoolSheets_(getTrackerSpreadsheet_());
+  var rec = findPoolCandidateById_(masterSs, candidateId);
+  if (!rec || !isPoolCandidateSelectableBy_(rec, auth)) {
+    throw trackerError_('NOT_FOUND', 'Candidate not found or not available in the shared pool.');
+  }
+  var callerSubmittedSet = getCallerSubmittedCandidateIdsSet_(auth, masterSs);
+  appendPoolAccessLog_(masterSs, rec.candidateId, 'VIEW_PROFILE', auth, 'Viewed shared pool profile');
+  return {
+    candidate: projectSharedPoolCandidate_(rec, auth, Boolean(callerSubmittedSet[rec.candidateId])),
+  };
+}
+
+function handlePoolGetResumeContent_(body, auth) {
+  enforcePoolRateLimit_(auth, 'download');
+  var candidateId = String((body && body.candidateId) || '').trim();
+  if (!candidateId) {
+    throw trackerError_('VALIDATION_ERROR', 'candidateId is required.');
+  }
+  var masterSs = ensureCandidatePoolSheets_(getTrackerSpreadsheet_());
+  var rec = findPoolCandidateById_(masterSs, candidateId);
+  if (!rec || !isPoolCandidateSelectableBy_(rec, auth)) {
+    throw trackerError_('NOT_FOUND', 'Resume not found or not available in the shared pool.');
+  }
+  if (!rec.resumeFileId) {
+    throw trackerError_('NOT_FOUND', 'No resume file is stored for this candidate.');
+  }
+  var file;
+  try {
+    file = DriveApp.getFileById(rec.resumeFileId);
+  } catch (err) {
+    throw trackerError_('NOT_FOUND', 'Stored resume file is currently unavailable.');
+  }
+  var blob = file.getBlob();
+  var bytes = blob.getBytes();
+  if (bytes && bytes.length > POOL_RESUME_MAX_DOWNLOAD_BYTES) {
+    throw trackerError_('FILE_TOO_LARGE', 'Resume file exceeds download size limit.');
+  }
+  var mimeType = blob.getContentType() || 'application/octet-stream';
+  var fileName = rec.resumeFileName || file.getName() || 'resume.pdf';
+  appendPoolAccessLog_(
+    masterSs,
+    rec.candidateId,
+    'DOWNLOAD_RESUME',
+    auth,
+    'Downloaded resume ' + fileName
+  );
+  return {
+    candidateId: rec.candidateId,
+    fileName: fileName,
+    mimeType: mimeType,
+    sizeBytes: bytes ? bytes.length : 0,
+    base64Content: Utilities.base64Encode(bytes || []),
+  };
+}
+
+function handlePoolSelectForRequirement_(body, auth) {
+  var candidateId = String((body && body.candidateId) || '').trim();
+  var requirementId = String((body && body.requirementId) || '').trim();
+  if (!candidateId || !requirementId) {
+    throw trackerError_('VALIDATION_ERROR', 'candidateId and requirementId are required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  var ss;
+  var record;
+  var updatedBy;
+  try {
+    var masterSs = ensureCandidatePoolSheets_(getTrackerSpreadsheet_());
+    var poolCandidate = findPoolCandidateById_(masterSs, candidateId);
+    if (!poolCandidate) {
+      throw trackerError_('NOT_FOUND', 'Candidate not found in the central hiring pool.');
+    }
+    if (!isPoolCandidateSelectableBy_(poolCandidate, auth)) {
+      throw trackerError_(
+        'CONSENT_REQUIRED',
+        'This candidate has not granted active shared-pool consent or has been withdrawn.'
+      );
+    }
+
+    var reqHintCompany = body && body.companyId ? String(body.companyId).trim() : '';
+    var scopeInfo =
+      typeof getTenantSpreadsheetsForScope_ === 'function'
+        ? getTenantSpreadsheetsForScope_(auth, reqHintCompany, masterSs)
+        : { masterSs: masterSs, spreadsheets: [masterSs] };
+    var requirement = null;
+    var reqSs = masterSs;
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      var reqSheet = ensureTrackerSheet_(
+        candSs,
+        TRACKER_SHEET_NAMES.REQUIREMENTS,
+        TRACKER_HEADERS.REQUIREMENTS
+      );
+      var foundReq = findRequirementById_(readRequirementsRows_(reqSheet), requirementId);
+      if (foundReq) {
+        requirement = foundReq;
+        reqSs = candSs;
+        break;
+      }
+    }
+    if (!requirement) {
+      throw trackerError_('NOT_FOUND', 'Requirement not found: ' + requirementId);
+    }
+
+    var reqCompanyId = String(requirement.companyId || '').trim() || profileLegacyCompanyFallback_();
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, reqCompanyId, 'Requirement ' + requirementId);
+    }
+
+    var isRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'RECRUITER';
+    var recruiterId = isRecruiter
+      ? auth.userId
+      : String((body && body.recruiterId) || auth.userId).trim();
+
+    if (isRecruiter) {
+      if (requirement.assignedRecruiterIds.indexOf(auth.userId) === -1) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'You are not assigned to requirement ' + requirementId + '.'
+        );
+      }
+      if (requirement.status !== 'Open') {
+        throw trackerError_(
+          'VALIDATION_ERROR',
+          'Cannot submit profiles for a requirement that is ' + requirement.status + '.'
+        );
+      }
+    } else {
+      var usersSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+      var recruiterObj = findUserById_(readUsersRows_(usersSheet), recruiterId);
+      if (!recruiterObj) {
+        throw trackerError_('VALIDATION_ERROR', 'Selected recruiter account not found.');
+      }
+      var recComp = String(recruiterObj.companyId || '').trim() || profileLegacyCompanyFallback_();
+      if (
+        !(typeof isPlatformAdminRole_ === 'function' && isPlatformAdminRole_(auth.role)) &&
+        recComp !== reqCompanyId
+      ) {
+        throw trackerError_('FORBIDDEN', 'Selected recruiter belongs to another organization.');
+      }
+    }
+
+    ss = reqSs;
+    var profileSheet = ensureTrackerSheet_(
+      ss,
+      PROFILE_SHEET_NAMES.SUBMISSIONS,
+      PROFILE_HEADERS.SUBMISSIONS
+    );
+    var existing = readProfileSubmissionRows_(profileSheet);
+    for (var ei = 0; ei < existing.length; ei++) {
+      if (
+        existing[ei].requirementId === requirementId &&
+        existing[ei].candidateId === poolCandidate.candidateId
+      ) {
+        throw trackerError_(
+          'DUPLICATE_PROFILE',
+          'This candidate has already been submitted for requirement ' + requirementId + '.'
+        );
+      }
+    }
+    assertNoDuplicateProfile_(
+      existing,
+      requirementId,
+      poolCandidate.email,
+      poolCandidate.mobile,
+      null
+    );
+
+    var now = new Date().toISOString();
+    var submissionId = generateTrackerId_('PRF');
+    updatedBy = formatActorLabel_(auth);
+    record = {
+      submissionId: submissionId,
+      requirementId: requirementId,
+      recruiterId: recruiterId,
+      candidateName: poolCandidate.fullName,
+      mobile: poolCandidate.mobile,
+      email: poolCandidate.email,
+      totalExperience: poolCandidate.totalExperience,
+      currentCompany: poolCandidate.currentCompany,
+      currentCtc: String((body && body.currentCtc) || '').trim(),
+      expectedCtc: String((body && body.expectedCtc) || '').trim(),
+      noticePeriod: String((body && body.noticePeriod) || '').trim(),
+      resumeFileName: poolCandidate.resumeFileName,
+      resumeFileId: poolCandidate.resumeFileId,
+      // Do NOT expose raw private Drive URL to client submissions; always use authenticated pool resume endpoint
+      resumeUrl: '',
+      remarks: String((body && body.remarks) || '').trim(),
+      shortlistStatus: 'Pending',
+      interviewStatus: 'Pending',
+      selectionStatus: 'Pending',
+      offerStatus: 'Pending',
+      doj: '',
+      sourceRegistrationId: '',
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: updatedBy,
+      location: String((body && body.location) || poolCandidate.location || '').trim(),
+      companyId: reqCompanyId,
+      candidateId: poolCandidate.candidateId,
+    };
+
+    profileSheet.appendRow(profileRecordToRow_(record));
+    appendPoolAccessLog_(
+      masterSs,
+      poolCandidate.candidateId,
+      'LINK_TO_REQ',
+      auth,
+      'Selected for requirement ' + requirementId + ' (submission ' + submissionId + ')'
+    );
+  } finally {
+    lock.releaseLock();
+  }
+
+  return { profile: record };
+}
+
+function handlePoolSetConsent_(body, auth) {
+  var isSuperAdmin =
+    typeof isPlatformAdminRole_ === 'function' && isPlatformAdminRole_(auth && auth.role);
+  if (!isSuperAdmin) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'Only Platform Super Admin can update candidate pool consent and visibility.'
+    );
+  }
+  var candidateId = String((body && body.candidateId) || '').trim();
+  if (!candidateId) {
+    throw trackerError_('VALIDATION_ERROR', 'candidateId is required.');
+  }
+  var nextConsent = body && body.poolConsentStatus ? String(body.poolConsentStatus).trim() : '';
+  if (!POOL_ALLOWED_CONSENT[nextConsent]) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'poolConsentStatus must be Pending, Granted, or Revoked.'
+    );
+  }
+  var requestedVis = body && body.poolVisibility ? String(body.poolVisibility).trim() : '';
+  if (requestedVis && !POOL_ALLOWED_VISIBILITY[requestedVis]) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'poolVisibility must be Restricted, Shared, or Withdrawn.'
+    );
+  }
+  var nextVisibility = requestedVis;
+  if (nextConsent === 'Revoked') {
+    nextVisibility = 'Withdrawn';
+  } else if (nextConsent === 'Pending') {
+    nextVisibility = 'Restricted';
+  } else if (!nextVisibility) {
+    nextVisibility = 'Shared';
+  }
+  var consentSource = String((body && body.consentSource) || 'Super Admin Review').trim().slice(0, 120);
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var masterSs = ensureCandidatePoolSheets_(getTrackerSpreadsheet_());
+    var sheet = masterSs.getSheetByName(POOL_SHEET_NAMES.CANDIDATES);
+    var rec = findPoolCandidateById_(masterSs, candidateId);
+    if (!rec) {
+      throw trackerError_('NOT_FOUND', 'Candidate not found: ' + candidateId);
+    }
+    var now = new Date().toISOString();
+    var prevSummary = rec.poolConsentStatus + '/' + rec.poolVisibility;
+    rec.poolConsentStatus = nextConsent;
+    rec.poolVisibility = nextVisibility;
+    rec.consentSource = consentSource;
+    if (nextConsent === 'Granted' && !rec.consentRecordedAt) {
+      rec.consentRecordedAt = now;
+    }
+    rec.consentUpdatedAt = now;
+    rec.updatedAt = now;
+    rec.updatedBy = formatActorLabel_(auth);
+    sheet.getRange(rec.rowNumber, 1, 1, POOL_HEADERS.CANDIDATES.length).setValues([
+      candidatePoolRecordToRow_(rec),
+    ]);
+    appendPoolAccessLog_(
+      masterSs,
+      rec.candidateId,
+      'CONSENT_CHANGE',
+      auth,
+      prevSummary + ' -> ' + nextConsent + '/' + nextVisibility + ' (' + consentSource + ')'
+    );
+    return { candidate: projectSharedPoolCandidate_(rec, auth, false) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handlePoolListAuditLog_(body, auth) {
+  var isSuperAdmin =
+    typeof isPlatformAdminRole_ === 'function' && isPlatformAdminRole_(auth && auth.role);
+  if (!isSuperAdmin) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'Only Platform Super Admin can view shared pool audit logs.'
+    );
+  }
+  var masterSs = ensureCandidatePoolSheets_(getTrackerSpreadsheet_());
+  var logSheet = masterSs.getSheetByName(POOL_SHEET_NAMES.ACCESS_LOG);
+  if (!logSheet) return { logs: [] };
+  var candidateFilter = String((body && body.candidateId) || '').trim();
+  var limit = Math.min(200, Math.max(1, parseInt(body && body.limit, 10) || 100));
+  var values = logSheet.getDataRange().getValues();
+  var logs = [];
+  for (var r = values.length - 1; r >= 1; r--) {
+    var row = values[r];
+    var logId = String(row[0] || '').trim();
+    if (!logId) continue;
+    var cid = String(row[1] || '').trim();
+    if (candidateFilter && cid !== candidateFilter) continue;
+    logs.push({
+      logId: logId,
+      candidateId: cid,
+      action: String(row[2] || '').trim(),
+      actorUserId: String(row[3] || '').trim(),
+      actorCompanyId: String(row[4] || '').trim(),
+      actorRole: String(row[5] || '').trim(),
+      details: unescapeCell_(row[6]),
+      createdAt: normalizeTimestamp_(row[7]),
+    });
+    if (logs.length >= limit) break;
+  }
+  return { logs: logs };
+}
+
+function dispatchCandidatePoolAction_(action, body) {
+  if (!action || action.indexOf('tracker.pool.') !== 0) {
+    return null;
+  }
+  try {
+    // Dedicated shared-pool authentication: verifies Active user + Active company status.
+    // Does NOT weaken Phase 1 gates on tracker.profile.*, tracker.offer.*, or Interview Automation.
+    var poolAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
+
+    if (action === 'tracker.pool.search') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handlePoolSearch_(body, poolAuth),
+      });
+    }
+    if (action === 'tracker.pool.getCandidate') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handlePoolGetCandidate_(body, poolAuth),
+      });
+    }
+    if (action === 'tracker.pool.getResumeContent') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handlePoolGetResumeContent_(body, poolAuth),
+      });
+    }
+    if (action === 'tracker.pool.selectForRequirement') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handlePoolSelectForRequirement_(body, poolAuth),
+      });
+    }
+    if (action === 'tracker.pool.setConsent') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handlePoolSetConsent_(body, poolAuth),
+      });
+    }
+    if (action === 'tracker.pool.listAuditLog') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handlePoolListAuditLog_(body, poolAuth),
+      });
+    }
+
+    return trackerJsonResponse_({
+      success: false,
+      code: 'UNKNOWN_ACTION',
+      message: 'Unsupported shared pool action: ' + action,
+    });
+  } catch (err) {
+    return trackerJsonResponse_({
+      success: false,
+      code: err && err.trackerCode ? err.trackerCode : 'SHARED_POOL_ERROR',
+      message: err && err.message ? err.message : 'Unexpected shared pool error.',
+    });
+  }
+}
+

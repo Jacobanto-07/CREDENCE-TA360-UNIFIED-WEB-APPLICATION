@@ -4,17 +4,24 @@ import {
   CheckCircle2,
   FileUp,
   Loader2,
+  Search,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
+import {
+  getSharedPoolCandidate,
+  searchSharedCandidatePool,
+} from '../../services/profileSubmissionApi';
 import { parseResumeForRegistration } from '../../services/resumeParsingApi';
+import { TrackerApiError } from '../../services/trackerApi';
 import type { ResumeAttachment } from '../../types/registration';
 import type {
   CreateProfileSubmissionInput,
   ProfileSubmission,
+  SharedPoolCandidate,
   UpdateProfileSubmissionInput,
 } from '../../types/profileSubmission';
 import {
@@ -93,6 +100,12 @@ export function ProfileFormModal({
   >({});
   const [isDraggingResume, setIsDraggingResume] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [duplicatePoolCandidateId, setDuplicatePoolCandidateId] = useState<string | null>(null);
+  const [poolQuery, setPoolQuery] = useState('');
+  const [poolResults, setPoolResults] = useState<SharedPoolCandidate[]>([]);
+  const [poolSearching, setPoolSearching] = useState(false);
+  const [poolSearchError, setPoolSearchError] = useState<string | null>(null);
+  const [selectedPoolCandidate, setSelectedPoolCandidate] = useState<SharedPoolCandidate | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const latestValuesRef = useRef({
@@ -138,6 +151,11 @@ export function ProfileFormModal({
     editedDuringParseRef.current.clear();
     parseAbortRef.current?.abort();
     setFormError(null);
+    setDuplicatePoolCandidateId(null);
+    setPoolQuery('');
+    setPoolResults([]);
+    setPoolSearchError(null);
+    setSelectedPoolCandidate(null);
     setResumeError(null);
     setResume(null);
     setIsDraggingResume(false);
@@ -323,9 +341,64 @@ export function ProfileFormModal({
     }
   }
 
+  function applySelectedPoolCandidate(candidate: SharedPoolCandidate) {
+    parseAbortRef.current?.abort();
+    setSelectedPoolCandidate(candidate);
+    setDuplicatePoolCandidateId(null);
+    setFormError(null);
+    setResume(null);
+    setResumeError(null);
+    setParseState({ status: 'idle', message: null });
+    setAutoFilledFields({});
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    setCandidateName(candidate.fullName || '');
+    setMobile(candidate.mobile || '');
+    setEmail(candidate.email || '');
+    setTotalExperience(candidate.totalExperience || '');
+    setCurrentCompany(candidate.currentCompany || '');
+    if (candidate.location) setLocation(candidate.location);
+  }
+
+  async function handlePoolSearch() {
+    if (!token) return;
+    setPoolSearching(true);
+    setPoolSearchError(null);
+    try {
+      const res = await searchSharedCandidatePool(token, { query: poolQuery.trim() });
+      setPoolResults(res.candidates);
+      if (res.candidates.length === 0) {
+        setPoolSearchError('No matching consented candidates found in the shared pool.');
+      }
+    } catch (err) {
+      setPoolSearchError(
+        err instanceof Error ? err.message : 'Unable to search shared hiring pool.'
+      );
+      setPoolResults([]);
+    } finally {
+      setPoolSearching(false);
+    }
+  }
+
+  async function handleUseDuplicatePoolCandidate(candidateId: string) {
+    if (!token) return;
+    setPoolSearching(true);
+    setFormError(null);
+    try {
+      const candidate = await getSharedPoolCandidate(token, candidateId);
+      applySelectedPoolCandidate(candidate);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Unable to load existing pool candidate.'
+      );
+    } finally {
+      setPoolSearching(false);
+    }
+  }
+
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setFormError(null);
+    setDuplicatePoolCandidateId(null);
 
     if (!editingProfile && !requirementId) {
       setFormError('Select an assigned Open requirement.');
@@ -385,6 +458,7 @@ export function ProfileFormModal({
         await onSubmitCreate({
           requirementId,
           recruiterId: isAdmin ? recruiterId : undefined,
+          candidateId: selectedPoolCandidate?.candidateId || undefined,
           candidateName: candidateName.trim(),
           mobile: mobile.trim(),
           email: email.trim().toLowerCase(),
@@ -395,11 +469,19 @@ export function ProfileFormModal({
           noticePeriod: noticePeriod.trim(),
           location: location.trim() || undefined,
           remarks: remarks.trim(),
-          resume: resume ?? undefined,
+          resume: selectedPoolCandidate ? undefined : (resume ?? undefined),
         });
       }
       onClose();
     } catch (err) {
+      if (
+        err instanceof TrackerApiError &&
+        err.code === 'DUPLICATE_IN_POOL' &&
+        typeof err.data?.candidateId === 'string' &&
+        err.data.candidateId.trim()
+      ) {
+        setDuplicatePoolCandidateId(err.data.candidateId.trim());
+      }
       setFormError(
         err instanceof Error ? err.message : 'Unable to save candidate profile.'
       );
@@ -444,10 +526,22 @@ export function ProfileFormModal({
           {formError && (
             <div
               role="alert"
-              className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-center gap-2"
+              className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 space-y-2"
             >
-              <AlertCircle className="h-4 w-4 text-red-700 shrink-0" aria-hidden="true" />
-              <span>{formError}</span>
+              <div className="flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{formError}</span>
+              </div>
+              {duplicatePoolCandidateId && !editingProfile && (
+                <button
+                  type="button"
+                  disabled={poolSearching}
+                  onClick={() => void handleUseDuplicatePoolCandidate(duplicatePoolCandidateId)}
+                  className="min-h-[34px] px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <span>Select Existing Candidate ({duplicatePoolCandidateId})</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -505,7 +599,108 @@ export function ProfileFormModal({
             </div>
           )}
 
-          {/* Resume Upload + Automatic Resume Parsing */}
+          {!editingProfile && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800">
+                  Shared Hiring Pool (Avoid Duplicate Uploads)
+                </span>
+                {selectedPoolCandidate && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPoolCandidate(null)}
+                    className="text-xs font-medium text-blue-700 hover:underline"
+                  >
+                    Clear Selection
+                  </button>
+                )}
+              </div>
+
+              {selectedPoolCandidate ? (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-950 flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-semibold">
+                      Linked: {selectedPoolCandidate.fullName}{' '}
+                      <span className="font-mono font-normal text-emerald-800">
+                        ({selectedPoolCandidate.candidateId})
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-emerald-900 mt-0.5">
+                      Reusing central resume — no duplicate upload required. Enter your company-private CTC, Notice Period, and Remarks below.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={poolQuery}
+                      onChange={(e) => setPoolQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handlePoolSearch();
+                        }
+                      }}
+                      placeholder="Search existing pool by name, email, skill, or role..."
+                      className="flex-1 min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                    />
+                    <button
+                      type="button"
+                      disabled={poolSearching}
+                      onClick={() => void handlePoolSearch()}
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-blue-200 bg-white hover:bg-blue-50 text-xs font-medium text-blue-700 inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+                    >
+                      {poolSearching ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>Search Pool</span>
+                    </button>
+                  </div>
+                  {poolSearchError && (
+                    <p className="text-[11px] text-slate-600">{poolSearchError}</p>
+                  )}
+                  {poolResults.length > 0 && (
+                    <div className="max-h-40 overflow-y-auto divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+                      {poolResults.map((cand) => (
+                        <div
+                          key={cand.candidateId}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-900 truncate">
+                              {cand.fullName}{' '}
+                              <span className="font-mono text-[11px] text-slate-500">
+                                {cand.candidateId}
+                              </span>
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {[cand.currentDesignation, cand.currentCompany, cand.totalExperience ? `${cand.totalExperience} yrs` : '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => applySelectedPoolCandidate(cand)}
+                            className="min-h-[30px] px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-medium shrink-0"
+                          >
+                            Select Existing
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Resume Upload + Automatic Resume Parsing (skipped when selecting existing pool candidate) */}
+          {!selectedPoolCandidate && (
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -607,6 +802,7 @@ export function ProfileFormModal({
               </div>
             )}
           </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

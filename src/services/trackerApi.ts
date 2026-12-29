@@ -25,11 +25,13 @@ import {
 
 export class TrackerApiError extends Error {
   readonly code: string;
+  readonly data?: Record<string, unknown>;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, data?: Record<string, unknown>) {
     super(message);
     this.name = 'TrackerApiError';
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -316,9 +318,14 @@ export async function postAppsScriptTracker<T>(
   }
 
   if (!response.ok || parsed.success !== true) {
+    const errData =
+      parsed.data && typeof parsed.data === 'object'
+        ? (parsed.data as Record<string, unknown>)
+        : undefined;
     throw new TrackerApiError(
       parsed.code || 'TRACKER_ERROR',
-      parsed.message || 'Tracker request failed on Apps Script.'
+      parsed.message || 'Tracker request failed on Apps Script.',
+      errData
     );
   }
 

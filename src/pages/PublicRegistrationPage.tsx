@@ -92,6 +92,7 @@ export function PublicRegistrationPage() {
   }>({ status: 'idle', message: null });
   const [autoFilledFields, setAutoFilledFields] = useState<Record<string, boolean>>({});
 
+  const [poolConsentGranted, setPoolConsentGranted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitBanner, setSubmitBanner] = useState<BannerAlert | null>(null);
   const [successResult, setSuccessResult] = useState<RegistrationSuccessResult | null>(
@@ -244,7 +245,9 @@ export function PublicRegistrationPage() {
 
     setIsSubmitting(true);
     try {
-      const result = await submitCandidateRegistration(companyId, values, resume);
+      const result = await submitCandidateRegistration(companyId, values, resume, {
+        poolConsentGranted,
+      });
       setSuccessResult(result);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
@@ -800,6 +803,19 @@ export function PublicRegistrationPage() {
               );
             })}
           </div>
+
+          <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-3 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={poolConsentGranted}
+              disabled={isSubmitting}
+              onChange={(e) => setPoolConsentGranted(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-700"
+            />
+            <span>
+              Optional: Allow authorised hiring companies on Credence TA360 to discover my profile and resume for relevant job opportunities. You can withdraw consent at any time.
+            </span>
+          </label>
 
           <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <p className="text-xs text-slate-500 flex items-center gap-2">

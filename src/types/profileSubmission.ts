@@ -38,6 +38,7 @@ export interface ProfileSubmission {
   updatedAt: string;
   updatedBy: string;
   location?: string;
+  candidateId?: string;
 }
 
 export interface ProfileStageHistoryEntry {
@@ -98,6 +99,7 @@ export interface CreateProfileSubmissionInput {
   location?: string;
   remarks?: string;
   sourceRegistrationId?: string;
+  candidateId?: string;
   resume?: ResumeAttachment;
 }
 
@@ -205,3 +207,65 @@ export interface CandidateMatchResponse {
   disclaimer: string;
   scope?: 'all' | 'recruiter';
 }
+
+export type PoolConsentStatus = 'Pending' | 'Granted' | 'Revoked';
+export type PoolVisibilityStatus = 'Restricted' | 'Shared' | 'Withdrawn';
+
+export interface SharedPoolCandidate {
+  candidateId: string;
+  fullName: string;
+  email: string;
+  mobile: string;
+  totalExperience: string;
+  currentCompany: string;
+  currentDesignation: string;
+  location: string;
+  resumeFileName: string;
+  hasResume: boolean;
+  poolVisibility: PoolVisibilityStatus;
+  poolConsentStatus: PoolConsentStatus;
+  alreadySubmittedByYourCompany: boolean;
+  updatedAt: string;
+  consentSource?: string;
+  consentRecordedAt?: string;
+  consentUpdatedAt?: string;
+  sourceType?: string;
+  createdAt?: string;
+}
+
+export interface SharedPoolSearchResult {
+  candidates: SharedPoolCandidate[];
+  total: number;
+  truncated: boolean;
+}
+
+export interface SharedPoolResumeDownload {
+  candidateId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  base64Content: string;
+}
+
+export interface SelectPoolCandidateInput {
+  candidateId: string;
+  requirementId: string;
+  recruiterId?: string;
+  currentCtc?: string;
+  expectedCtc?: string;
+  noticePeriod?: string;
+  location?: string;
+  remarks?: string;
+}
+
+export interface PoolAccessLogEntry {
+  logId: string;
+  candidateId: string;
+  action: string;
+  actorUserId: string;
+  actorCompanyId: string;
+  actorRole: string;
+  details: string;
+  createdAt: string;
+}
+

@@ -1,11 +1,18 @@
 import { postAppsScriptTracker, TrackerApiError } from './trackerApi';
 import type {
   CreateProfileSubmissionInput,
+  PoolAccessLogEntry,
+  PoolConsentStatus,
+  PoolVisibilityStatus,
   ProfileListFilters,
   ProfileStageCounts,
   ProfileStageHistoryEntry,
   ProfileSubmission,
   ProfileSummaryResult,
+  SelectPoolCandidateInput,
+  SharedPoolCandidate,
+  SharedPoolResumeDownload,
+  SharedPoolSearchResult,
   UpdateProfileStageInput,
   UpdateProfileSubmissionInput,
 } from '../types/profileSubmission';
@@ -145,3 +152,89 @@ export function isProfileModuleNotDeployedError(err: unknown): boolean {
     (err.code === 'UNKNOWN_ACTION' || err.code === 'BACKEND_UNAVAILABLE')
   );
 }
+
+export async function searchSharedCandidatePool(
+  token: string,
+  params: {
+    query?: string;
+    location?: string;
+    consentStatus?: PoolConsentStatus | '';
+    visibility?: PoolVisibilityStatus | '';
+  } = {}
+): Promise<SharedPoolSearchResult> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<SharedPoolSearchResult>(
+    'tracker.pool.search',
+    { token, ...params }
+  );
+  return {
+    candidates: Array.isArray(res.candidates) ? res.candidates : [],
+    total: Number(res.total) || 0,
+    truncated: Boolean(res.truncated),
+  };
+}
+
+export async function getSharedPoolCandidate(
+  token: string,
+  candidateId: string
+): Promise<SharedPoolCandidate> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ candidate: SharedPoolCandidate }>(
+    'tracker.pool.getCandidate',
+    { token, candidateId }
+  );
+  return res.candidate;
+}
+
+export async function downloadSharedPoolResume(
+  token: string,
+  candidateId: string
+): Promise<SharedPoolResumeDownload> {
+  requireToken(token);
+  return postAppsScriptTracker<SharedPoolResumeDownload>(
+    'tracker.pool.getResumeContent',
+    { token, candidateId }
+  );
+}
+
+export async function selectSharedPoolCandidateForRequirement(
+  token: string,
+  input: SelectPoolCandidateInput
+): Promise<ProfileSubmission> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ profile: ProfileSubmission }>(
+    'tracker.pool.selectForRequirement',
+    { token, ...input }
+  );
+  return res.profile;
+}
+
+export async function setSharedPoolCandidateConsent(
+  token: string,
+  input: {
+    candidateId: string;
+    poolConsentStatus: PoolConsentStatus;
+    poolVisibility?: PoolVisibilityStatus;
+    consentSource?: string;
+  }
+): Promise<SharedPoolCandidate> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ candidate: SharedPoolCandidate }>(
+    'tracker.pool.setConsent',
+    { token, ...input }
+  );
+  return res.candidate;
+}
+
+export async function fetchPoolAccessAuditLog(
+  token: string,
+  params: { candidateId?: string; limit?: number } = {}
+): Promise<PoolAccessLogEntry[]> {
+  requireToken(token);
+  const res = await postAppsScriptTracker<{ logs: PoolAccessLogEntry[] }>(
+    'tracker.pool.listAuditLog',
+    { token, ...params }
+  );
+  return Array.isArray(res.logs) ? res.logs : [];
+}
+

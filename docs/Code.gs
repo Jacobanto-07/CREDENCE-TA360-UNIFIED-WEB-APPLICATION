@@ -199,8 +199,11 @@ function submitCandidateRegistration(payload) {
       }
     }
 
-    // 2. Upload resume strictly private to owner's company resumes folder in Drive
-    const resumesFolder = ensureCompanyResumesFolder_(context.rootFolder, company);
+    // 2. Upload resume strictly private to Credence's central Google Drive folder
+    const resumesFolder =
+      typeof getOrCreateCentralPoolResumesFolder_ === 'function'
+        ? getOrCreateCentralPoolResumesFolder_()
+        : ensureCompanyResumesFolder_(context.rootFolder, company);
     const uploadedResume = savePrivateResumeToFolder_(
       resumesFolder,
       name,
@@ -235,8 +238,52 @@ function submitCandidateRegistration(payload) {
       uploadedResume.url
     ]);
 
-    // 4. Persist normalized identifier in Central Candidate Registry
+    // 4. Register in central Candidate_Pool (default Pending / Restricted unless explicitly opted in)
+    let poolCandidateId = '';
+    const explicitPoolConsent =
+      payload.poolConsentGranted === true ||
+      String(payload.poolConsentGranted || '').trim().toLowerCase() === 'true';
+    if (typeof createCentralPoolCandidate_ === 'function') {
+      try {
+        const masterSs =
+          typeof getTrackerSpreadsheet_ === 'function' ? getTrackerSpreadsheet_() : ss;
+        const existingPool =
+          typeof findPoolCandidateByContact_ === 'function'
+            ? findPoolCandidateByContact_(masterSs, normalizedEmail, normalizedPhone)
+            : null;
+        if (existingPool) {
+          poolCandidateId = existingPool.candidateId;
+        } else {
+          const createdPool = createCentralPoolCandidate_(masterSs, {
+            fullName: name,
+            email: normalizedEmail,
+            mobile: contact,
+            totalExperience: experience,
+            currentCompany: currentCompany,
+            currentDesignation: appliedRole,
+            location: '',
+            resumeFileName: uploadedResume.fileName,
+            resumeFileId: uploadedResume.fileId || '',
+            resumeUrl: uploadedResume.url,
+            poolConsentStatus: explicitPoolConsent ? 'Granted' : 'Pending',
+            poolVisibility: explicitPoolConsent ? 'Shared' : 'Restricted',
+            consentSource: explicitPoolConsent
+              ? 'Public Registration Opt-In'
+              : 'Public Registration (No Opt-In)',
+            sourceType: 'Public Form Link',
+            sourceCompanyId: String(company.companyId || company.id || '').trim(),
+            updatedBy: 'Public Form Link',
+          });
+          poolCandidateId = createdPool.candidateId;
+        }
+      } catch (ignorePoolErr) {
+        // Keep public registration resilient while preserving central registry below
+      }
+    }
+
+    // 5. Persist normalized identifier (+ optional candidateId) in Central Candidate Registry
     registryState.entries.push({
+      candidateId: poolCandidateId,
       normalizedPhone: normalizedPhone,
       normalizedEmail: normalizedEmail,
       companyId: company.id,
@@ -681,6 +728,7 @@ function savePrivateResumeToFolder_(folder, candidateName, originalFileName, mim
   const file = folder.createFile(blob);
   return {
     fileName: file.getName(),
+    fileId: typeof file.getId === 'function' ? file.getId() : '',
     url: file.getUrl()
   };
 }

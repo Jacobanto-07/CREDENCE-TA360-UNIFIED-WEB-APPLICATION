@@ -211,6 +211,13 @@ function dispatchTrackerAction_(body) {
     return null;
   }
 
+  if (typeof dispatchCandidatePoolAction_ === 'function') {
+    var poolResponse = dispatchCandidatePoolAction_(action, body);
+    if (poolResponse !== null) {
+      return poolResponse;
+    }
+  }
+
   if (typeof dispatchProfileSubmissionAction_ === 'function') {
     var profileResponse = dispatchProfileSubmissionAction_(action, body);
     if (profileResponse !== null) {
