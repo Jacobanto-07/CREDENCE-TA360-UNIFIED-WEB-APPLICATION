@@ -1,0 +1,3513 @@
+/**
+ * Credence TA360 — Interview Scheduling (Multi-Provider Calendar + Meet/Teams + ICS)
+ * & AI Candidate Follow-up Chatbot (WhatsApp Business API + Email)
+ *
+ * Security & Privacy Guarantees:
+ * - Provider-independent emails: Admin/Recruiter login and candidate/interviewer invitations
+ *   work with ANY valid email domain (GoDaddy, Outlook, Yahoo, Gmail, custom domains).
+ * - Per-recruiter independent calendar OAuth tokens (Google Calendar & Microsoft Outlook)
+ *   are stored ONLY in `PropertiesService.getScriptProperties()` keyed by `CAL_TOKEN_<userId>`,
+ *   NEVER in Google Sheets and NEVER returned in any client API response.
+ * - Strict RBAC: Admin views/manages all team interviews & follow-up rules; Recruiter can
+ *   only view/manage interviews and conversations belonging to their own submitted candidates
+ *   and their own personal calendar connection.
+ * - Deduplication: Automated stage follow-ups enforce unique `triggerKey` checks against
+ *   `Communication_Logs` so duplicate follow-ups are never sent.
+ * - Consent & Takeover: Opted-out channels and paused/taken-over conversations are respected
+ *   on both automated stage triggers and inbound AI chatbot replies.
+ * - Anti-hallucination: Chatbot replies rely exclusively on verified TA360 Sheet records and
+ *   never fabricate interview results, feedback, or unapproved/unsent offer updates.
+ */
+
+var IA_SHEET_NAMES = {
+  CALENDAR_META: 'Calendar_Connections_Meta',
+  SCHEDULES: 'Interview_Schedules',
+  FOLLOWUP_RULES: 'Followup_Schedules',
+  CONSENTS: 'Candidate_Consents',
+  CONVERSATIONS: 'Followup_Conversations',
+  COMM_LOGS: 'Communication_Logs',
+};
+
+var IA_HEADERS = {
+  CALENDAR_META: [
+    'connectionId',
+    'userId',
+    'userEmail',
+    'provider',
+    'accountEmail',
+    'displayName',
+    'status',
+    'scopes',
+    'tokenExpiresAt',
+    'connectedAt',
+    'updatedAt',
+    'companyId',
+  ],
+  SCHEDULES: [
+    'scheduleId',
+    'submissionId',
+    'requirementId',
+    'recruiterId',
+    'candidateName',
+    'candidateEmail',
+    'candidatePhone',
+    'roundName',
+    'roundNumber',
+    'startTimeIso',
+    'endTimeIso',
+    'timezone',
+    'calendarProvider',
+    'organizerEmail',
+    'interviewerName',
+    'interviewerEmail',
+    'attendeeEmails',
+    'externalEventId',
+    'calendarEventLink',
+    'meetingProvider',
+    'meetUrl',
+    'scheduleStatus',
+    'inviteSentAt',
+    'icsUid',
+    'icsSequence',
+    'notes',
+    'linkedInterviewId',
+    'createdAt',
+    'updatedAt',
+    'updatedBy',
+    'companyId',
+  ],
+  FOLLOWUP_RULES: [
+    'ruleId',
+    'stage',
+    'delayMinutes',
+    'channel',
+    'enabled',
+    'subjectTemplate',
+    'templateText',
+    'updatedAt',
+    'updatedBy',
+    'companyId',
+  ],
+  CONSENTS: [
+    'submissionId',
+    'candidateEmail',
+    'candidatePhone',
+    'emailConsent',
+    'whatsappConsent',
+    'optedOutAt',
+    'optOutReason',
+    'source',
+    'updatedAt',
+    'companyId',
+  ],
+  CONVERSATIONS: [
+    'conversationId',
+    'submissionId',
+    'requirementId',
+    'recruiterId',
+    'candidateName',
+    'candidateEmail',
+    'candidatePhone',
+    'currentStage',
+    'aiPaused',
+    'takenOverBy',
+    'escalated',
+    'escalationReason',
+    'lastChannel',
+    'lastInboundAt',
+    'lastOutboundAt',
+    'updatedAt',
+    'companyId',
+  ],
+  COMM_LOGS: [
+    'messageId',
+    'conversationId',
+    'submissionId',
+    'stage',
+    'triggerKey',
+    'direction',
+    'channel',
+    'senderType',
+    'senderLabel',
+    'recipientAddress',
+    'subject',
+    'body',
+    'deliveryStatus',
+    'externalMessageId',
+    'errorMessage',
+    'createdAt',
+    'companyId',
+  ],
+};
+
+var IA_STAGES = [
+  'Profile Submission',
+  'Interview Scheduling',
+  'Interview Completion',
+  'Offer',
+  'Joining',
+];
+
+var IA_DEFAULT_RULES = [
+  {
+    ruleId: 'RULE-PROFILE-SUB',
+    stage: 'Profile Submission',
+    delayMinutes: 0,
+    channel: 'email',
+    enabled: true,
+    subjectTemplate: 'Application Received — {{jobTitle}} at {{companyName}}',
+    templateText:
+      'Hi {{candidateName}}, your profile for {{jobTitle}} has been submitted with {{companyName}}. Our recruiting team will keep you updated on next steps.',
+  },
+  {
+    ruleId: 'RULE-INT-SCHED',
+    stage: 'Interview Scheduling',
+    delayMinutes: 0,
+    channel: 'both',
+    enabled: true,
+    subjectTemplate: 'Interview Reminder — {{roundName}} for {{jobTitle}}',
+    templateText:
+      'Hi {{candidateName}}, your {{roundName}} interview for {{jobTitle}} is scheduled on {{interviewTime}}.{{#meetUrl}} Join link: {{meetUrl}}{{/meetUrl}}',
+  },
+  {
+    ruleId: 'RULE-INT-COMP',
+    stage: 'Interview Completion',
+    delayMinutes: 60,
+    channel: 'both',
+    enabled: true,
+    subjectTemplate: 'Thank You for Interviewing — {{jobTitle}}',
+    templateText:
+      'Hi {{candidateName}}, thank you for completing your {{roundName}} interview for {{jobTitle}}. Our hiring team is reviewing next steps and will share verified updates soon.',
+  },
+  {
+    ruleId: 'RULE-OFFER',
+    stage: 'Offer',
+    delayMinutes: 0,
+    channel: 'both',
+    enabled: true,
+    subjectTemplate: 'Offer Update — {{jobTitle}} at {{companyName}}',
+    templateText:
+      'Hi {{candidateName}}, your offer for {{jobTitle}} has been issued. Please review the details shared by HR and let us know if you have any onboarding questions.',
+  },
+  {
+    ruleId: 'RULE-JOINING',
+    stage: 'Joining',
+    delayMinutes: 0,
+    channel: 'both',
+    enabled: true,
+    subjectTemplate: 'Welcome & Joining Details — {{companyName}}',
+    templateText:
+      'Hi {{candidateName}}, we look forward to welcoming you to {{companyName}} for {{jobTitle}}. Joining date recorded: {{joiningDate}}. Reply anytime with joining questions.',
+  },
+];
+
+/* -------------------------------------------------------------------------- */
+/*                               Sheet Setup                                  */
+/* -------------------------------------------------------------------------- */
+
+function setupInterviewAutomationSheets_(optSpreadsheet) {
+  var ss = optSpreadsheet || getTrackerSpreadsheet_();
+  ensureTrackerSheet_(ss, IA_SHEET_NAMES.CALENDAR_META, IA_HEADERS.CALENDAR_META);
+  ensureTrackerSheet_(ss, IA_SHEET_NAMES.SCHEDULES, IA_HEADERS.SCHEDULES);
+  var rulesSheet = ensureTrackerSheet_(ss, IA_SHEET_NAMES.FOLLOWUP_RULES, IA_HEADERS.FOLLOWUP_RULES);
+  ensureTrackerSheet_(ss, IA_SHEET_NAMES.CONSENTS, IA_HEADERS.CONSENTS);
+  ensureTrackerSheet_(ss, IA_SHEET_NAMES.CONVERSATIONS, IA_HEADERS.CONVERSATIONS);
+  ensureTrackerSheet_(ss, IA_SHEET_NAMES.COMM_LOGS, IA_HEADERS.COMM_LOGS);
+
+  if (rulesSheet.getLastRow() <= 1) {
+    var now = new Date().toISOString();
+    for (var i = 0; i < IA_DEFAULT_RULES.length; i++) {
+      var r = IA_DEFAULT_RULES[i];
+      rulesSheet.appendRow([
+        r.ruleId,
+        r.stage,
+        r.delayMinutes,
+        r.channel,
+        r.enabled ? 'true' : 'false',
+        sanitizeCell_(r.subjectTemplate),
+        sanitizeCell_(r.templateText),
+        now,
+        'System Default',
+        DEFAULT_COMPANY_ID,
+      ]);
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                Action Router                               */
+/* -------------------------------------------------------------------------- */
+
+function dispatchInterviewAutomationAction_(action, body) {
+  if (
+    action.indexOf('tracker.calendar.') !== 0 &&
+    action.indexOf('tracker.schedule.') !== 0 &&
+    action.indexOf('tracker.followup.') !== 0 &&
+    action.indexOf('tracker.chatbot.') !== 0
+  ) {
+    return null;
+  }
+
+  try {
+    var iaAuth =
+      typeof enforcePhase1UnmigratedModuleGate_ === 'function'
+        ? authorizeTracker_(body)
+        : authorizeTracker_(body, ['SUPER_ADMIN', 'Admin', 'Manager', 'MANAGER', 'Recruiter', 'RECRUITER']);
+    if (typeof enforcePhase1UnmigratedModuleGate_ === 'function') {
+      enforcePhase1UnmigratedModuleGate_(iaAuth, 'Interview Automation');
+    }
+    var iaAllowed =
+      typeof isPlatformAdminRole_ === 'function'
+        ? isPlatformAdminRole_(iaAuth.role) ||
+          isCompanyAdminRole_(iaAuth.role) ||
+          isRecruiterRole_(iaAuth.role)
+        : iaAuth.role === 'SUPER_ADMIN' ||
+          iaAuth.role === 'Admin' ||
+          iaAuth.role === 'Manager' ||
+          iaAuth.role === 'MANAGER' ||
+          iaAuth.role === 'Recruiter' ||
+          iaAuth.role === 'RECRUITER';
+    if (!iaAllowed) {
+      throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
+    }
+
+    function requireIaAdmin_() {
+      var isIaAdmin =
+        typeof isPlatformAdminRole_ === 'function'
+          ? isPlatformAdminRole_(iaAuth.role) || isCompanyAdminRole_(iaAuth.role)
+          : iaAuth.role === 'SUPER_ADMIN' ||
+            iaAuth.role === 'Admin' ||
+            iaAuth.role === 'Manager' ||
+            iaAuth.role === 'MANAGER';
+      if (!iaAuth || !isIaAdmin) {
+        throw trackerError_('FORBIDDEN', 'You do not have permission to perform this action.');
+      }
+      return iaAuth;
+    }
+
+    // Public / signed inbound webhook or server-to-Apps-Script helper routes can still require auth or webhook secret
+    if (action === 'tracker.calendar.getStatus') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaGetCalendarStatus_(iaAuth),
+      });
+    }
+    if (action === 'tracker.calendar.getAuthorizeUrl') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaGetAuthorizeUrl_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.calendar.saveConnection') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaSaveCalendarConnection_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.calendar.disconnect') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaDisconnectCalendar_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.calendar.checkAvailability') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaCheckAvailability_(body, iaAuth),
+      });
+    }
+
+    if (action === 'tracker.schedule.list') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaListSchedules_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.schedule.create') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaCreateOrRescheduleSchedule_(body, iaAuth, false),
+      });
+    }
+    if (action === 'tracker.schedule.reschedule') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaCreateOrRescheduleSchedule_(body, iaAuth, true),
+      });
+    }
+    if (action === 'tracker.schedule.cancel') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaCancelSchedule_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.schedule.complete') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaCompleteSchedule_(body, iaAuth),
+      });
+    }
+
+    if (action === 'tracker.followup.overview') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaFollowupOverview_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.followup.updateRule') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaUpdateFollowupRule_(body, requireIaAdmin_()),
+      });
+    }
+    if (action === 'tracker.followup.setConsent') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaSetConsent_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.followup.sendManual') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaSendManualFollowup_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.followup.runScheduler') {
+      return trackerJsonResponse_({
+        success: true,
+        data: runScheduledFollowUpsInternal_(formatActorLabel_(requireIaAdmin_())),
+      });
+    }
+
+    if (action === 'tracker.chatbot.getContext') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaGetChatbotContext_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.chatbot.ask') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaChatbotAsk_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.chatbot.control') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaChatbotControl_(body, iaAuth),
+      });
+    }
+    if (action === 'tracker.chatbot.inboundWebhook') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaRecordInboundCandidateMessage_(body, iaAuth),
+      });
+    }
+
+    return trackerJsonResponse_({
+      success: false,
+      code: 'UNKNOWN_ACTION',
+      message: 'Unsupported interview automation action: ' + action,
+    });
+  } catch (err) {
+    return trackerJsonResponse_({
+      success: false,
+      code: (err && err.trackerCode) || 'INTERVIEW_AUTOMATION_ERROR',
+      message: err && err.message ? err.message : 'Unable to process interview automation request.',
+    });
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                      Per-Recruiter Calendar Connections                    */
+/* -------------------------------------------------------------------------- */
+
+function getCalendarTokenPropKey_(userId) {
+  return 'CAL_TOKEN_' + String(userId || '').trim();
+}
+
+function getStoredCalendarTokens_(userId) {
+  if (!userId) return null;
+  var raw = PropertiesService.getScriptProperties().getProperty(getCalendarTokenPropKey_(userId));
+  if (!raw) return null;
+  try {
+    var parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch (err) {
+    return null;
+  }
+}
+
+function saveStoredCalendarTokens_(userId, tokenPayload) {
+  if (!userId || !tokenPayload) return;
+  var sanitized = {
+    provider: String(tokenPayload.provider || '').trim(),
+    accountEmail: String(tokenPayload.accountEmail || '').trim(),
+    accessToken: String(tokenPayload.accessToken || '').trim(),
+    refreshToken: String(tokenPayload.refreshToken || '').trim(),
+    expiresAtMs: Number(tokenPayload.expiresAtMs || 0),
+    updatedAt: String(tokenPayload.updatedAt || new Date().toISOString()),
+  };
+  PropertiesService.getScriptProperties().setProperty(
+    getCalendarTokenPropKey_(userId),
+    JSON.stringify(sanitized)
+  );
+}
+
+function clearStoredCalendarTokens_(userId) {
+  if (!userId) return;
+  PropertiesService.getScriptProperties().deleteProperty(getCalendarTokenPropKey_(userId));
+}
+
+function getCalendarOAuthCapabilities_() {
+  var props = PropertiesService.getScriptProperties();
+  return {
+    googleConfigured: Boolean(props.getProperty('GOOGLE_CALENDAR_CLIENT_ID') && props.getProperty('GOOGLE_CALENDAR_CLIENT_SECRET')),
+    microsoftConfigured: Boolean(props.getProperty('MICROSOFT_OAUTH_CLIENT_ID') && props.getProperty('MICROSOFT_OAUTH_CLIENT_SECRET')),
+    whatsappConfigured: Boolean(props.getProperty('WHATSAPP_ACCESS_TOKEN') && props.getProperty('WHATSAPP_PHONE_NUMBER_ID')),
+    geminiConfigured: Boolean(props.getProperty('GEMINI_API_KEY')),
+  };
+}
+
+function readCalendarMetaRows_(sheet) {
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var connectionId = String(values[r][0] || '').trim();
+    if (!connectionId) continue;
+    out.push({
+      connectionId: connectionId,
+      userId: String(values[r][1] || '').trim(),
+      userEmail: unescapeCell_(values[r][2]),
+      provider: String(values[r][3] || '').trim(),
+      accountEmail: unescapeCell_(values[r][4]),
+      displayName: unescapeCell_(values[r][5]),
+      status: String(values[r][6] || 'Disconnected').trim(),
+      scopes: unescapeCell_(values[r][7]),
+      tokenExpiresAt: normalizeTimestamp_(values[r][8]),
+      connectedAt: normalizeTimestamp_(values[r][9]),
+      updatedAt: normalizeTimestamp_(values[r][10]),
+      companyId:
+        (values[r].length > 11 ? String(values[r][11] || '').trim() : '') || DEFAULT_COMPANY_ID,
+    });
+  }
+  return out;
+}
+
+function calendarMetaToRow_(m) {
+  return [
+    m.connectionId,
+    m.userId,
+    sanitizeCell_(m.userEmail),
+    m.provider,
+    sanitizeCell_(m.accountEmail),
+    sanitizeCell_(m.displayName),
+    m.status,
+    sanitizeCell_(m.scopes),
+    m.tokenExpiresAt,
+    m.connectedAt,
+    m.updatedAt,
+    m.companyId || DEFAULT_COMPANY_ID,
+  ];
+}
+
+function getUserActiveCalendarConnection_(ss, userId) {
+  var metaSheet = ensureTrackerSheet_(ss, IA_SHEET_NAMES.CALENDAR_META, IA_HEADERS.CALENDAR_META);
+  var rows = readCalendarMetaRows_(metaSheet);
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].userId === userId && rows[i].status === 'Connected') {
+      return rows[i];
+    }
+  }
+  return null;
+}
+
+function handleIaGetCalendarStatus_(auth) {
+  var ss = getTrackerSpreadsheet_();
+  setupInterviewAutomationSheets_(ss);
+  var metaSheet = ss.getSheetByName(IA_SHEET_NAMES.CALENDAR_META);
+  var rows = readCalendarMetaRows_(metaSheet).filter(function (row) {
+    return row.userId === auth.userId;
+  });
+
+  var activeConnection = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].status === 'Connected') {
+      activeConnection = rows[i];
+      break;
+    }
+  }
+
+  return {
+    connection: activeConnection,
+    connections: rows,
+    capabilities: getCalendarOAuthCapabilities_(),
+    emailInvitesSupported: true,
+    loginEmail: auth.email,
+  };
+}
+
+function handleIaGetAuthorizeUrl_(body, auth) {
+  var provider = String((body && body.provider) || 'google').trim().toLowerCase();
+  var props = PropertiesService.getScriptProperties();
+  var returnOrigin = String((body && body.returnOrigin) || '').trim();
+
+  if (provider === 'google') {
+    var clientId = props.getProperty('GOOGLE_CALENDAR_CLIENT_ID') || props.getProperty('GOOGLE_OAUTH_CLIENT_ID');
+    if (!clientId) {
+      throw trackerError_(
+        'OAUTH_NOT_CONFIGURED',
+        'Google Calendar OAuth is not configured. Set GOOGLE_CALENDAR_CLIENT_ID in Apps Script Properties.'
+      );
+    }
+    var redirectUri = returnOrigin ? (returnOrigin + '/oauth/calendar/callback') : 'https://developers.google.com/oauthplayground';
+    var statePayload = {
+      userId: auth.userId,
+      email: auth.email,
+      provider: 'google',
+      nonce: Utilities.getUuid(),
+    };
+    var state = Utilities.base64EncodeWebSafe(JSON.stringify(statePayload));
+    var scope = encodeURIComponent('https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly email profile');
+    var authorizeUrl =
+      'https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=' +
+      encodeURIComponent(clientId) +
+      '&redirect_uri=' +
+      encodeURIComponent(redirectUri) +
+      '&scope=' +
+      scope +
+      '&access_type=offline&prompt=consent&state=' +
+      encodeURIComponent(state);
+
+    return {
+      authorizeUrl: authorizeUrl,
+      provider: 'google',
+    };
+  }
+
+  if (provider === 'microsoft') {
+    var msClientId = props.getProperty('MICROSOFT_OAUTH_CLIENT_ID');
+    if (!msClientId) {
+      throw trackerError_(
+        'OAUTH_NOT_CONFIGURED',
+        'Microsoft OAuth is not configured. Set MICROSOFT_OAUTH_CLIENT_ID in Apps Script Properties.'
+      );
+    }
+    var msRedirectUri = returnOrigin ? (returnOrigin + '/oauth/calendar/callback') : 'https://login.microsoftonline.com/common/oauth2/nativeclient';
+    var msStatePayload = {
+      userId: auth.userId,
+      email: auth.email,
+      provider: 'microsoft',
+      nonce: Utilities.getUuid(),
+    };
+    var msState = Utilities.base64EncodeWebSafe(JSON.stringify(msStatePayload));
+    var msScope = encodeURIComponent('offline_access Calendars.ReadWrite Calendars.Read User.Read');
+    var msAuthorizeUrl =
+      'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=' +
+      encodeURIComponent(msClientId) +
+      '&response_type=code&redirect_uri=' +
+      encodeURIComponent(msRedirectUri) +
+      '&response_mode=query&scope=' +
+      msScope +
+      '&state=' +
+      encodeURIComponent(msState);
+
+    return {
+      authorizeUrl: msAuthorizeUrl,
+      provider: 'microsoft',
+    };
+  }
+
+  throw trackerError_('VALIDATION_ERROR', 'Unsupported calendar provider: ' + provider);
+}
+
+function handleIaSaveCalendarConnection_(body, auth) {
+  var provider = String((body && body.provider) || '').trim().toLowerCase();
+  if (provider !== 'google' && provider !== 'microsoft') {
+    throw trackerError_('VALIDATION_ERROR', 'Calendar provider must be "google" or "microsoft".');
+  }
+
+  var accountEmail = normalizeEmail_(body && body.accountEmail);
+  if (!isValidEmail_(accountEmail)) {
+    throw trackerError_('VALIDATION_ERROR', 'A valid calendar account email address is required.');
+  }
+
+  var accessToken = String((body && body.accessToken) || '').trim();
+  var refreshToken = String((body && body.refreshToken) || '').trim();
+  if (!accessToken && !refreshToken) {
+    throw trackerError_('VALIDATION_ERROR', 'Calendar OAuth token is required to establish connection.');
+  }
+
+  var displayName = iaCleanText_(body && body.displayName, 120) || auth.name;
+  var scopes = iaCleanText_(body && body.scopes, 400);
+  var expiresInSec = Math.max(60, parseInt((body && body.expiresIn) || 3600, 10) || 3600);
+  var tokenExpiresAt = new Date(Date.now() + expiresInSec * 1000).toISOString();
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    setupInterviewAutomationSheets_(ss);
+    var metaSheet = ss.getSheetByName(IA_SHEET_NAMES.CALENDAR_META);
+    var rows = readCalendarMetaRows_(metaSheet);
+    var now = new Date().toISOString();
+
+    var existingSame = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].userId === auth.userId) {
+        if (rows[i].provider === provider) {
+          existingSame = rows[i];
+        } else if (rows[i].status === 'Connected') {
+          // Disconnect previously active different provider for this user cleanly
+          rows[i].status = 'Disconnected';
+          rows[i].updatedAt = now;
+          var otherRow = findIaRowById_(metaSheet, rows[i].connectionId);
+          if (otherRow !== -1) {
+            metaSheet.getRange(otherRow, 1, 1, IA_HEADERS.CALENDAR_META.length).setValues([calendarMetaToRow_(rows[i])]);
+          }
+        }
+      }
+    }
+
+    var record = {
+      connectionId: existingSame ? existingSame.connectionId : generateTrackerId_('CAL'),
+      userId: auth.userId,
+      userEmail: auth.email,
+      provider: provider,
+      accountEmail: accountEmail,
+      displayName: displayName,
+      status: 'Connected',
+      scopes: scopes,
+      tokenExpiresAt: tokenExpiresAt,
+      connectedAt: existingSame && existingSame.connectedAt ? existingSame.connectedAt : now,
+      updatedAt: now,
+      companyId: auth.companyId || (existingSame && existingSame.companyId) || DEFAULT_COMPANY_ID,
+    };
+
+    if (existingSame) {
+      var rowNum = findIaRowById_(metaSheet, record.connectionId);
+      if (rowNum !== -1) {
+        metaSheet.getRange(rowNum, 1, 1, IA_HEADERS.CALENDAR_META.length).setValues([calendarMetaToRow_(record)]);
+      } else {
+        metaSheet.appendRow(calendarMetaToRow_(record));
+      }
+    } else {
+      metaSheet.appendRow(calendarMetaToRow_(record));
+    }
+
+    var prevTokens = getStoredCalendarTokens_(auth.userId);
+    saveStoredCalendarTokens_(auth.userId, {
+      provider: provider,
+      accountEmail: accountEmail,
+      accessToken: accessToken,
+      refreshToken: refreshToken || (prevTokens && prevTokens.provider === provider ? prevTokens.refreshToken : ''),
+      expiresAtMs: Date.now() + expiresInSec * 1000,
+      updatedAt: now,
+    });
+
+    return { connection: record };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleIaDisconnectCalendar_(body, auth) {
+  var providerFilter = String((body && body.provider) || '').trim().toLowerCase();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    setupInterviewAutomationSheets_(ss);
+    var metaSheet = ss.getSheetByName(IA_SHEET_NAMES.CALENDAR_META);
+    var rows = readCalendarMetaRows_(metaSheet);
+    var now = new Date().toISOString();
+
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].userId === auth.userId && (!providerFilter || rows[i].provider === providerFilter)) {
+        rows[i].status = 'Disconnected';
+        rows[i].updatedAt = now;
+        var rowNum = findIaRowById_(metaSheet, rows[i].connectionId);
+        if (rowNum !== -1) {
+          metaSheet.getRange(rowNum, 1, 1, IA_HEADERS.CALENDAR_META.length).setValues([calendarMetaToRow_(rows[i])]);
+        }
+      }
+    }
+
+    clearStoredCalendarTokens_(auth.userId);
+    return { disconnected: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function ensureValidCalendarAccessToken_(userId) {
+  var tokens = getStoredCalendarTokens_(userId);
+  if (!tokens || !tokens.provider) {
+    return null;
+  }
+
+  // Still valid with 2-minute buffer
+  if (tokens.accessToken && tokens.expiresAtMs && tokens.expiresAtMs - Date.now() > 120000) {
+    return tokens;
+  }
+
+  if (!tokens.refreshToken) {
+    return tokens.accessToken ? tokens : null;
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  if (tokens.provider === 'google') {
+    var gClientId = props.getProperty('GOOGLE_CALENDAR_CLIENT_ID');
+    var gSecret = props.getProperty('GOOGLE_CALENDAR_CLIENT_SECRET');
+    if (!gClientId || !gSecret) return tokens;
+
+    var gResp = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
+      method: 'post',
+      muteHttpExceptions: true,
+      payload: {
+        client_id: gClientId,
+        client_secret: gSecret,
+        refresh_token: tokens.refreshToken,
+        grant_type: 'refresh_token',
+      },
+    });
+    if (gResp.getResponseCode() >= 200 && gResp.getResponseCode() < 300) {
+      var gJson = JSON.parse(gResp.getContentText());
+      tokens.accessToken = gJson.access_token || tokens.accessToken;
+      tokens.expiresAtMs = Date.now() + (Number(gJson.expires_in) || 3600) * 1000;
+      saveStoredCalendarTokens_(userId, tokens);
+    }
+    return tokens;
+  }
+
+  if (tokens.provider === 'microsoft') {
+    var mClientId = props.getProperty('MICROSOFT_OAUTH_CLIENT_ID');
+    var mSecret = props.getProperty('MICROSOFT_OAUTH_CLIENT_SECRET');
+    var tenant = props.getProperty('MICROSOFT_OAUTH_TENANT_ID') || 'common';
+    if (!mClientId || !mSecret) return tokens;
+
+    var mResp = UrlFetchApp.fetch('https://login.microsoftonline.com/' + encodeURIComponent(tenant) + '/oauth2/v2.0/token', {
+      method: 'post',
+      muteHttpExceptions: true,
+      payload: {
+        client_id: mClientId,
+        client_secret: mSecret,
+        refresh_token: tokens.refreshToken,
+        grant_type: 'refresh_token',
+        scope: 'offline_access User.Read Calendars.ReadWrite OnlineMeetings.ReadWrite',
+      },
+    });
+    if (mResp.getResponseCode() >= 200 && mResp.getResponseCode() < 300) {
+      var mJson = JSON.parse(mResp.getContentText());
+      tokens.accessToken = mJson.access_token || tokens.accessToken;
+      if (mJson.refresh_token) tokens.refreshToken = mJson.refresh_token;
+      tokens.expiresAtMs = Date.now() + (Number(mJson.expires_in) || 3600) * 1000;
+      saveStoredCalendarTokens_(userId, tokens);
+    }
+    return tokens;
+  }
+
+  return tokens;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                            Availability Checking                           */
+/* -------------------------------------------------------------------------- */
+
+function handleIaCheckAvailability_(body, auth) {
+  var startTimeIso = iaNormalizeIsoDatetime_(body && body.startTimeIso);
+  var endTimeIso = iaNormalizeIsoDatetime_(body && body.endTimeIso);
+  var excludeScheduleId = String((body && body.excludeScheduleId) || '').trim();
+  var submissionId = String((body && body.submissionId) || '').trim();
+  var interviewerEmail = normalizeEmail_(body && body.interviewerEmail);
+
+  if (!startTimeIso || !endTimeIso) {
+    throw trackerError_('VALIDATION_ERROR', 'Valid startTimeIso and endTimeIso are required.');
+  }
+  var startMs = Date.parse(startTimeIso);
+  var endMs = Date.parse(endTimeIso);
+  if (!isFinite(startMs) || !isFinite(endMs) || endMs <= startMs) {
+    throw trackerError_('VALIDATION_ERROR', 'End time must be after start time.');
+  }
+
+  var ss = getTrackerSpreadsheet_();
+  setupInterviewAutomationSheets_(ss);
+  var schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
+  var schedules = readIaScheduleRows_(schedSheet);
+
+  var activeConn = getUserActiveCalendarConnection_(ss, auth.userId);
+  var internalConflicts = [];
+  for (var i = 0; i < schedules.length; i++) {
+    var s = schedules[i];
+    if (s.scheduleStatus === 'Cancelled') continue;
+    if (excludeScheduleId && s.scheduleId === excludeScheduleId) continue;
+    var sStart = Date.parse(s.startTimeIso);
+    var sEnd = Date.parse(s.endTimeIso);
+    if (!isFinite(sStart) || !isFinite(sEnd)) continue;
+
+    if (startMs < sEnd && endMs > sStart) {
+      var sameRecruiter = s.recruiterId === auth.userId;
+      var sameOrganizer =
+        Boolean(s.organizerEmail) &&
+        (normalizeEmail_(s.organizerEmail) === normalizeEmail_(auth.email) ||
+          Boolean(
+            activeConn &&
+              activeConn.accountEmail &&
+              normalizeEmail_(s.organizerEmail) === normalizeEmail_(activeConn.accountEmail)
+          ));
+      var sameCandidate = submissionId && s.submissionId === submissionId;
+      var sameInterviewer = interviewerEmail && normalizeEmail_(s.interviewerEmail) === interviewerEmail;
+      if (sameRecruiter || sameOrganizer || sameCandidate || sameInterviewer) {
+        internalConflicts.push({
+          scheduleId: s.scheduleId,
+          candidateName: s.candidateName,
+          roundName: s.roundName,
+          startTimeIso: s.startTimeIso,
+          endTimeIso: s.endTimeIso,
+          reason: sameCandidate
+            ? 'Candidate already has an interview at this time'
+            : sameInterviewer
+              ? 'Interviewer already has an interview scheduled'
+              : sameRecruiter
+                ? 'Recruiter already has an interview scheduled'
+                : 'Organizer already has an interview scheduled',
+        });
+      }
+    }
+  }
+
+  var externalBusySlots = [];
+  var providerChecked = 'ta360_internal';
+  var warning = '';
+
+  var tokens = activeConn ? ensureValidCalendarAccessToken_(auth.userId) : null;
+
+  if (activeConn && tokens && tokens.accessToken) {
+    if (activeConn.provider === 'google') {
+      providerChecked = 'google';
+      try {
+        var gRes = checkGoogleFreeBusy_(tokens.accessToken, activeConn.accountEmail, startTimeIso, endTimeIso);
+        externalBusySlots = gRes.busySlots;
+      } catch (gErr) {
+        warning = 'Google Calendar availability check failed: ' + (gErr && gErr.message ? gErr.message : 'Unknown error');
+      }
+    } else if (activeConn.provider === 'microsoft') {
+      providerChecked = 'microsoft';
+      try {
+        var emailsToCheck = [activeConn.accountEmail];
+        if (interviewerEmail && interviewerEmail !== activeConn.accountEmail) {
+          emailsToCheck.push(interviewerEmail);
+        }
+        var mRes = checkMicrosoftSchedule_(tokens.accessToken, emailsToCheck, startTimeIso, endTimeIso, String((body && body.timezone) || 'UTC'));
+        externalBusySlots = mRes.busySlots;
+      } catch (mErr) {
+        warning = 'Microsoft Outlook availability check failed: ' + (mErr && mErr.message ? mErr.message : 'Unknown error');
+      }
+    }
+  }
+
+  var available = internalConflicts.length === 0 && externalBusySlots.length === 0;
+  return {
+    available: available,
+    providerChecked: providerChecked,
+    connectedAccountEmail: activeConn ? activeConn.accountEmail : '',
+    internalConflicts: internalConflicts,
+    externalBusySlots: externalBusySlots,
+    warning: warning,
+  };
+}
+
+function checkGoogleFreeBusy_(accessToken, calendarId, startTimeIso, endTimeIso) {
+  var resp = UrlFetchApp.fetch('https://www.googleapis.com/calendar/v3/freeBusy', {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + accessToken },
+    payload: JSON.stringify({
+      timeMin: startTimeIso,
+      timeMax: endTimeIso,
+      items: [{ id: calendarId || 'primary' }],
+    }),
+  });
+  var code = resp.getResponseCode();
+  var text = resp.getContentText();
+  if (code < 200 || code >= 300) {
+    throw new Error('HTTP ' + code + ' ' + text.slice(0, 180));
+  }
+  var parsed = JSON.parse(text);
+  var cals = parsed.calendars || {};
+  var target = cals[calendarId] || cals.primary || {};
+  var busy = Array.isArray(target.busy) ? target.busy : [];
+  return {
+    busySlots: busy.map(function (b) {
+      return { start: b.start, end: b.end, account: calendarId || 'primary' };
+    }),
+  };
+}
+
+function checkMicrosoftSchedule_(accessToken, schedulesEmails, startTimeIso, endTimeIso, timezone) {
+  var tz = iaResolveTimeZone_(timezone);
+  var resp = UrlFetchApp.fetch('https://graph.microsoft.com/v1.0/me/calendar/getSchedule', {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    headers: {
+      Authorization: 'Bearer ' + accessToken,
+      Prefer: 'outlook.timezone="' + tz + '"',
+    },
+    payload: JSON.stringify({
+      schedules: schedulesEmails,
+      startTime: { dateTime: iaFormatWallClockDateTime_(startTimeIso, tz), timeZone: tz },
+      endTime: { dateTime: iaFormatWallClockDateTime_(endTimeIso, tz), timeZone: tz },
+      availabilityViewInterval: 30,
+    }),
+  });
+  var code = resp.getResponseCode();
+  var text = resp.getContentText();
+  if (code < 200 || code >= 300) {
+    throw new Error('HTTP ' + code + ' ' + text.slice(0, 180));
+  }
+  var parsed = JSON.parse(text);
+  var list = Array.isArray(parsed.value) ? parsed.value : [];
+  var busySlots = [];
+  for (var i = 0; i < list.length; i++) {
+    var items = Array.isArray(list[i].scheduleItems) ? list[i].scheduleItems : [];
+    for (var j = 0; j < items.length; j++) {
+      var st = String(items[j].status || '').toLowerCase();
+      if (st && st !== 'free') {
+        busySlots.push({
+          start: items[j].start ? items[j].start.dateTime : startTimeIso,
+          end: items[j].end ? items[j].end.dateTime : endTimeIso,
+          account: list[i].scheduleId || '',
+          status: items[j].status,
+        });
+      }
+    }
+  }
+  return { busySlots: busySlots };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                    Schedule List / Create / Reschedule / Cancel            */
+/* -------------------------------------------------------------------------- */
+
+function handleIaListSchedules_(body, auth) {
+  var ss = getTrackerSpreadsheet_();
+  setupInterviewAutomationSheets_(ss);
+  var sheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
+  var schedules = readIaScheduleRows_(sheet);
+
+  var companyScope =
+    typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(auth, body && body.companyId)
+      : '';
+  var isRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
+
+  schedules = schedules.filter(function (s) {
+    if (companyScope && (s.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
+    if (isRecruiter && s.recruiterId !== auth.userId) return false;
+    return true;
+  });
+
+  var submissionFilter = String((body && body.submissionId) || '').trim();
+  if (submissionFilter) {
+    schedules = schedules.filter(function (s) {
+      return s.submissionId === submissionFilter;
+    });
+  }
+
+  schedules.sort(function (a, b) {
+    return String(a.startTimeIso || '').localeCompare(String(b.startTimeIso || ''));
+  });
+
+  var calStatus = handleIaGetCalendarStatus_(auth);
+  return {
+    schedules: schedules,
+    calendarConnection: calStatus.connection,
+    capabilities: calStatus.capabilities,
+  };
+}
+
+function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
+  if (!body || typeof body !== 'object') {
+    throw trackerError_('VALIDATION_ERROR', 'Schedule payload is required.');
+  }
+
+  var scheduleId = String(body.scheduleId || '').trim();
+  var submissionId = String(body.submissionId || '').trim();
+  var roundName = iaCleanText_(body.roundName, 80) || 'Technical Round 1';
+  var roundNumber = Math.max(1, parseInt(body.roundNumber || 1, 10) || 1);
+  var timezone = iaResolveTimeZone_(iaCleanText_(body.timezone, 60) || 'Asia/Kolkata');
+  var startTimeIso = iaNormalizeScheduleDatetime_(body.startTimeIso, timezone);
+  var endTimeIso = iaNormalizeScheduleDatetime_(body.endTimeIso, timezone);
+  var interviewerName = iaCleanText_(body.interviewerName, 120);
+  var interviewerEmail = normalizeEmail_(body.interviewerEmail);
+  var customMeetUrl = iaCleanUrl_(body.customMeetUrl);
+  var notes = iaCleanMultiline_(body.notes, 1500);
+  var ignoreConflicts = Boolean(body.ignoreConflicts);
+  var sendInvites = body.sendInvites !== false;
+
+  if (isReschedule && !scheduleId) {
+    throw trackerError_('VALIDATION_ERROR', 'scheduleId is required to reschedule an interview.');
+  }
+  if (!isReschedule && !submissionId) {
+    throw trackerError_('VALIDATION_ERROR', 'Candidate submissionId is required.');
+  }
+  if (!startTimeIso || !endTimeIso) {
+    throw trackerError_('VALIDATION_ERROR', 'Start and end date/time (ISO-8601) are required.');
+  }
+  if (Date.parse(endTimeIso) <= Date.parse(startTimeIso)) {
+    throw trackerError_('VALIDATION_ERROR', 'Interview end time must be after start time.');
+  }
+  if (!interviewerName) {
+    throw trackerError_('VALIDATION_ERROR', 'Interviewer name is required.');
+  }
+  if (!isValidEmail_(interviewerEmail)) {
+    throw trackerError_('VALIDATION_ERROR', 'Enter a valid interviewer email address (any email provider supported).');
+  }
+
+  var extraAttendees = parseEmailList_(body.attendeeEmails);
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    setupInterviewAutomationSheets_(ss);
+    var schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
+    var existingRows = readIaScheduleRows_(schedSheet);
+
+    var existing = null;
+    if (isReschedule) {
+      for (var i = 0; i < existingRows.length; i++) {
+        if (existingRows[i].scheduleId === scheduleId) {
+          existing = existingRows[i];
+          break;
+        }
+      }
+      if (!existing) {
+        throw trackerError_('NOT_FOUND', 'Interview schedule not found: ' + scheduleId);
+      }
+      if (typeof enforceRecordCompanyAccess_ === 'function') {
+        enforceRecordCompanyAccess_(auth, existing.companyId, 'Interview schedule');
+      }
+      var isReschedRecruiter =
+        typeof isRecruiterRole_ === 'function'
+          ? isRecruiterRole_(auth.role)
+          : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
+      if (isReschedRecruiter && existing.recruiterId !== auth.userId) {
+        throw trackerError_('FORBIDDEN', 'You can only reschedule interviews for your own candidates.');
+      }
+      if (existing.scheduleStatus === 'Cancelled') {
+        throw trackerError_('VALIDATION_ERROR', 'Cancelled interviews cannot be rescheduled. Please create a new schedule.');
+      }
+      submissionId = existing.submissionId;
+    }
+
+    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var profiles = readProfileSubmissionRows_(profileSheet);
+    var pIdx = findProfileIndexById_(profiles, submissionId);
+    if (pIdx === -1) {
+      throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
+    }
+    var profile = profiles[pIdx];
+    var profileCompanyId = String(profile.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, profileCompanyId, 'Candidate profile');
+    }
+    var isSchedRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
+    if (isSchedRecruiter && profile.recruiterId !== auth.userId) {
+      throw trackerError_('FORBIDDEN', 'You can only schedule interviews for your own submitted candidates.');
+    }
+    if (!isValidEmail_(normalizeEmail_(profile.email))) {
+      throw trackerError_('VALIDATION_ERROR', 'Candidate profile does not have a valid email address.');
+    }
+
+    var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+    var reqs = readRequirementsRows_(reqSheet);
+    var reqObj = findRequirementById_(reqs, profile.requirementId);
+    var jobTitle = reqObj ? reqObj.jobTitle : profile.requirementId;
+    var companyName = (reqObj && reqObj.companyName) || getIaCompanyName_();
+
+    // Check internal conflicts unless explicitly overridden
+    if (!ignoreConflicts) {
+      var avail = handleIaCheckAvailability_({
+        startTimeIso: startTimeIso,
+        endTimeIso: endTimeIso,
+        excludeScheduleId: existing ? existing.scheduleId : '',
+        submissionId: profile.submissionId,
+        interviewerEmail: interviewerEmail,
+        timezone: timezone,
+      }, auth);
+      if (!avail.available) {
+        throw trackerError_(
+          'SCHEDULE_CONFLICT',
+          avail.internalConflicts.length > 0
+            ? avail.internalConflicts[0].reason
+            : 'Selected time slot is busy on the connected calendar.'
+        );
+      }
+    }
+
+    var activeConn = getUserActiveCalendarConnection_(ss, auth.userId);
+    var tokens = activeConn ? ensureValidCalendarAccessToken_(auth.userId) : null;
+
+    var scheduleIdCandidate = existing ? existing.scheduleId : generateTrackerId_('SCH');
+    var nextSeq = existing ? Math.max(0, Number(existing.icsSequence || 0)) + 1 : 0;
+    var calendarProvider = 'ics_email';
+    var organizerEmail = auth.email;
+    var externalEventId = existing ? existing.externalEventId : '';
+    var calendarEventLink = existing ? existing.calendarEventLink : '';
+    var meetingProvider = customMeetUrl ? 'custom' : 'none';
+    var meetUrl = customMeetUrl || (existing ? existing.meetUrl : '');
+
+    var sameExternalOwner =
+      Boolean(existing && existing.externalEventId && activeConn) &&
+      existing.calendarProvider === activeConn.provider &&
+      normalizeEmail_(existing.organizerEmail) === normalizeEmail_(activeConn.accountEmail || auth.email);
+
+    var allAttendees = dedupeEmails_([normalizeEmail_(profile.email), interviewerEmail].concat(extraAttendees));
+    var summaryTitle = 'Interview: ' + profile.candidateName + ' — ' + roundName + ' (' + jobTitle + ')';
+    var eventDescription = [
+      'Candidate: ' + profile.candidateName + ' (' + normalizeEmail_(profile.email) + ')',
+      'Role: ' + jobTitle + ' · ' + companyName,
+      'Round: ' + roundName,
+      'Interviewer: ' + interviewerName + ' (' + interviewerEmail + ')',
+      notes ? 'Notes: ' + notes : '',
+    ].filter(Boolean).join('\n');
+
+    if (activeConn && tokens && tokens.accessToken) {
+      if (activeConn.provider === 'google') {
+        calendarProvider = 'google';
+        organizerEmail = activeConn.accountEmail || auth.email;
+        var gEvent = upsertGoogleCalendarEvent_(
+          tokens.accessToken,
+          sameExternalOwner ? existing.externalEventId : '',
+          {
+            summary: summaryTitle,
+            description: eventDescription,
+            startTimeIso: startTimeIso,
+            endTimeIso: endTimeIso,
+            timezone: timezone,
+            attendees: allAttendees,
+            requestId: scheduleIdCandidate + '-' + String(nextSeq),
+          }
+        );
+        externalEventId = gEvent.eventId || externalEventId;
+        calendarEventLink = gEvent.htmlLink || calendarEventLink;
+        if (gEvent.meetUrl) {
+          meetUrl = gEvent.meetUrl;
+          meetingProvider = 'google_meet';
+        }
+      } else if (activeConn.provider === 'microsoft') {
+        calendarProvider = 'microsoft';
+        organizerEmail = activeConn.accountEmail || auth.email;
+        var mEvent = upsertMicrosoftCalendarEvent_(
+          tokens.accessToken,
+          sameExternalOwner ? existing.externalEventId : '',
+          {
+            subject: summaryTitle,
+            bodyText: eventDescription,
+            startTimeIso: startTimeIso,
+            endTimeIso: endTimeIso,
+            timezone: timezone,
+            attendees: allAttendees,
+          }
+        );
+        externalEventId = mEvent.eventId || externalEventId;
+        calendarEventLink = mEvent.webLink || calendarEventLink;
+        if (mEvent.meetUrl) {
+          meetUrl = mEvent.meetUrl;
+          meetingProvider = 'microsoft_teams';
+        }
+      }
+    }
+
+    var now = new Date().toISOString();
+    var actor = formatActorLabel_(auth);
+    var icsUid = existing && existing.icsUid ? existing.icsUid : ('ta360-' + generateTrackerId_('ICS').toLowerCase() + '@credenceta360');
+
+    var record = {
+      scheduleId: scheduleIdCandidate,
+      submissionId: profile.submissionId,
+      requirementId: profile.requirementId,
+      recruiterId: profile.recruiterId,
+      candidateName: profile.candidateName,
+      candidateEmail: normalizeEmail_(profile.email),
+      candidatePhone: profile.mobile,
+      roundName: roundName,
+      roundNumber: roundNumber,
+      startTimeIso: startTimeIso,
+      endTimeIso: endTimeIso,
+      timezone: timezone,
+      calendarProvider: calendarProvider,
+      organizerEmail: organizerEmail,
+      interviewerName: interviewerName,
+      interviewerEmail: interviewerEmail,
+      attendeeEmails: extraAttendees.join(', '),
+      externalEventId: externalEventId,
+      calendarEventLink: calendarEventLink,
+      meetingProvider: meetingProvider,
+      meetUrl: meetUrl,
+      scheduleStatus: existing ? 'Rescheduled' : 'Scheduled',
+      inviteSentAt: '',
+      icsUid: icsUid,
+      icsSequence: nextSeq,
+      notes: notes,
+      linkedInterviewId: existing ? existing.linkedInterviewId : '',
+      createdAt: existing ? existing.createdAt : now,
+      updatedAt: now,
+      updatedBy: actor,
+      companyId: existing ? existing.companyId || profileCompanyId : profileCompanyId,
+    };
+
+    // Sync summary row in Interviews sheet cleanly without altering OO_HEADERS
+    record.linkedInterviewId = syncScheduleToOoInterviews_(ss, profile, record, auth);
+
+    var inviteDelivery = null;
+    if (sendInvites) {
+      inviteDelivery = sendUniversalIcsInvitationEmail_(record, jobTitle, companyName, allAttendees, 'REQUEST');
+      if (inviteDelivery.sent) {
+        record.inviteSentAt = now;
+      }
+      logInterviewInviteDelivery_(ss, profile, record, inviteDelivery, 'REQUEST', actor);
+    }
+
+    if (existing) {
+      var rowNum = findIaRowById_(schedSheet, record.scheduleId);
+      if (rowNum !== -1) {
+        schedSheet.getRange(rowNum, 1, 1, IA_HEADERS.SCHEDULES.length).setValues([iaScheduleToRow_(record)]);
+      } else {
+        schedSheet.appendRow(iaScheduleToRow_(record));
+      }
+    } else {
+      schedSheet.appendRow(iaScheduleToRow_(record));
+    }
+
+    // Update Profile_Submissions interviewStatus smoothly
+    if (typeof syncProfileStageFromWorkflow_ === 'function') {
+      syncProfileStageFromWorkflow_(ss, profile, {
+        interviewStatus: 'Scheduled',
+        notes: (isReschedule ? 'Interview rescheduled: ' : 'Interview scheduled: ') + roundName,
+      }, auth);
+    }
+
+    // Trigger deduplicated automated follow-up for Interview Scheduling
+    triggerInterviewAutomationStageHook_(
+      ss,
+      profile.submissionId,
+      'Interview Scheduling',
+      record.scheduleId + '-v' + String(record.icsSequence),
+      actor,
+      record
+    );
+
+    return { schedule: record, inviteDelivery: inviteDelivery };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleIaCancelSchedule_(body, auth) {
+  var scheduleId = String((body && body.scheduleId) || '').trim();
+  var reason = iaCleanText_(body && body.reason, 400) || 'Interview cancelled by recruiting team.';
+  if (!scheduleId) {
+    throw trackerError_('VALIDATION_ERROR', 'scheduleId is required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    setupInterviewAutomationSheets_(ss);
+    var schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
+    var rows = readIaScheduleRows_(schedSheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].scheduleId === scheduleId) {
+        target = rows[i];
+        break;
+      }
+    }
+    if (!target) throw trackerError_('NOT_FOUND', 'Interview schedule not found: ' + scheduleId);
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, target.companyId, 'Interview schedule');
+    }
+    var isCancelRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
+    if (isCancelRecruiter && target.recruiterId !== auth.userId) {
+      throw trackerError_('FORBIDDEN', 'You can only cancel interviews for your own candidates.');
+    }
+
+    if (target.externalEventId && (target.calendarProvider === 'google' || target.calendarProvider === 'microsoft')) {
+      var cancelConn = getUserActiveCalendarConnection_(ss, auth.userId);
+      var ownsExternalEvent =
+        Boolean(cancelConn) &&
+        cancelConn.provider === target.calendarProvider &&
+        normalizeEmail_(cancelConn.accountEmail || auth.email) === normalizeEmail_(target.organizerEmail);
+      if (ownsExternalEvent) {
+        var tokens = ensureValidCalendarAccessToken_(auth.userId);
+        if (tokens && tokens.accessToken) {
+          try {
+            if (target.calendarProvider === 'google') {
+              deleteGoogleCalendarEvent_(tokens.accessToken, target.externalEventId);
+            } else if (target.calendarProvider === 'microsoft') {
+              deleteMicrosoftCalendarEvent_(tokens.accessToken, target.externalEventId);
+            }
+          } catch (delErr) {
+            // Proceed with TA360 cancellation + ICS METHOD:CANCEL notice even if remote event was already removed
+          }
+        }
+      }
+    }
+
+    var now = new Date().toISOString();
+    target.scheduleStatus = 'Cancelled';
+    target.icsSequence = Math.max(0, Number(target.icsSequence || 0)) + 1;
+    target.notes = [target.notes, 'Cancellation reason: ' + reason].filter(Boolean).join('\n');
+    target.updatedAt = now;
+    target.updatedBy = formatActorLabel_(auth);
+
+    var rowNum = findIaRowById_(schedSheet, target.scheduleId);
+    if (rowNum !== -1) {
+      schedSheet.getRange(rowNum, 1, 1, IA_HEADERS.SCHEDULES.length).setValues([iaScheduleToRow_(target)]);
+    }
+
+    var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+    var reqs = readRequirementsRows_(reqSheet);
+    var reqObj = findRequirementById_(reqs, target.requirementId);
+    var jobTitle = reqObj ? reqObj.jobTitle : target.requirementId;
+    var companyName = (reqObj && reqObj.companyName) || getIaCompanyName_();
+    var allAttendees = dedupeEmails_(
+      [target.candidateEmail, target.interviewerEmail].concat(parseEmailList_(target.attendeeEmails))
+    );
+    var cancelInviteDelivery = sendUniversalIcsInvitationEmail_(target, jobTitle, companyName, allAttendees, 'CANCEL', reason);
+    try {
+      var pSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+      var pRows = readProfileSubmissionRows_(pSheet);
+      var pIdx = findProfileIndexById_(pRows, target.submissionId);
+      if (pIdx !== -1) {
+        logInterviewInviteDelivery_(ss, pRows[pIdx], target, cancelInviteDelivery, 'CANCEL', formatActorLabel_(auth));
+      }
+    } catch (logErr) {
+      // Do not fail cancellation if delivery log lookup fails
+    }
+
+    return { schedule: target, inviteDelivery: cancelInviteDelivery };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleIaCompleteSchedule_(body, auth) {
+  var scheduleId = String((body && body.scheduleId) || '').trim();
+  if (!scheduleId) throw trackerError_('VALIDATION_ERROR', 'scheduleId is required.');
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    setupInterviewAutomationSheets_(ss);
+    var schedSheet = ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES);
+    var rows = readIaScheduleRows_(schedSheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].scheduleId === scheduleId) {
+        target = rows[i];
+        break;
+      }
+    }
+    if (!target) throw trackerError_('NOT_FOUND', 'Interview schedule not found.');
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, target.companyId, 'Interview schedule');
+    }
+    var isCompleteRecruiter =
+      typeof isRecruiterRole_ === 'function'
+        ? isRecruiterRole_(auth.role)
+        : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
+    if (isCompleteRecruiter && target.recruiterId !== auth.userId) {
+      throw trackerError_('FORBIDDEN', 'You can only update interviews for your own candidates.');
+    }
+
+    var now = new Date().toISOString();
+    var actor = formatActorLabel_(auth);
+    target.scheduleStatus = 'Completed';
+    target.updatedAt = now;
+    target.updatedBy = actor;
+
+    var rowNum = findIaRowById_(schedSheet, target.scheduleId);
+    if (rowNum !== -1) {
+      schedSheet.getRange(rowNum, 1, 1, IA_HEADERS.SCHEDULES.length).setValues([iaScheduleToRow_(target)]);
+    }
+
+    // Also update linked row in OffersOnboarding Interviews sheet if feedback/result provided
+    if (typeof handleOoUpsertInterview_ === 'function') {
+      try {
+        var ooRes = handleOoUpsertInterview_({
+          interviewId: target.linkedInterviewId || undefined,
+          submissionId: target.submissionId,
+          interviewRound: target.roundName,
+          interviewDate: iaFormatDateKeyInTimeZone_(target.startTimeIso, target.timezone) || now.slice(0, 10),
+          interviewer: target.interviewerName,
+          interviewFeedback: iaCleanMultiline_(body.interviewFeedback, 2000),
+          interviewResult: body.interviewResult || 'Pending',
+          overallSelectionStatus: body.overallSelectionStatus || 'Pending',
+        }, auth);
+        if (ooRes && ooRes.interview && ooRes.interview.interviewId && !target.linkedInterviewId) {
+          target.linkedInterviewId = ooRes.interview.interviewId;
+          if (rowNum !== -1) {
+            schedSheet.getRange(rowNum, 1, 1, IA_HEADERS.SCHEDULES.length).setValues([iaScheduleToRow_(target)]);
+          }
+        }
+      } catch (ooErr) {
+        // Do not fail completion if OO sync encounters validation mismatch
+      }
+    }
+
+    triggerInterviewAutomationStageHook_(
+      ss,
+      target.submissionId,
+      'Interview Completion',
+      target.scheduleId,
+      actor,
+      target
+    );
+
+    return { schedule: target };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*              Google Calendar, Microsoft Graph & Universal ICS              */
+/* -------------------------------------------------------------------------- */
+
+function upsertGoogleCalendarEvent_(accessToken, existingEventId, details) {
+  var isPatch = Boolean(existingEventId);
+  var url = isPatch
+    ? 'https://www.googleapis.com/calendar/v3/calendars/primary/events/' + encodeURIComponent(existingEventId) + '?conferenceDataVersion=1&sendUpdates=all'
+    : 'https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all';
+
+  var tz = iaResolveTimeZone_(details.timezone);
+  var payload = {
+    summary: details.summary,
+    description: details.description,
+    start: { dateTime: iaFormatWallClockDateTime_(details.startTimeIso, tz), timeZone: tz },
+    end: { dateTime: iaFormatWallClockDateTime_(details.endTimeIso, tz), timeZone: tz },
+    attendees: details.attendees.map(function (email) {
+      return { email: email };
+    }),
+  };
+
+  if (!isPatch) {
+    payload.conferenceData = {
+      createRequest: {
+        requestId: details.requestId,
+        conferenceSolutionKey: { type: 'hangoutsMeet' },
+      },
+    };
+  }
+
+  var resp = UrlFetchApp.fetch(url, {
+    method: isPatch ? 'patch' : 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + accessToken },
+    payload: JSON.stringify(payload),
+  });
+
+  var code = resp.getResponseCode();
+  var text = resp.getContentText();
+  if (code < 200 || code >= 300) {
+    throw trackerError_('CALENDAR_API_ERROR', 'Google Calendar API failed (' + code + '): ' + text.slice(0, 200));
+  }
+
+  var ev = JSON.parse(text);
+  var meetUrl = ev.hangoutLink || '';
+  if (!meetUrl && ev.conferenceData && Array.isArray(ev.conferenceData.entryPoints)) {
+    for (var i = 0; i < ev.conferenceData.entryPoints.length; i++) {
+      if (ev.conferenceData.entryPoints[i].entryPointType === 'video' && ev.conferenceData.entryPoints[i].uri) {
+        meetUrl = ev.conferenceData.entryPoints[i].uri;
+        break;
+      }
+    }
+  }
+
+  return {
+    eventId: ev.id || existingEventId,
+    htmlLink: ev.htmlLink || '',
+    meetUrl: meetUrl,
+  };
+}
+
+function deleteGoogleCalendarEvent_(accessToken, eventId) {
+  UrlFetchApp.fetch(
+    'https://www.googleapis.com/calendar/v3/calendars/primary/events/' + encodeURIComponent(eventId) + '?sendUpdates=all',
+    {
+      method: 'delete',
+      muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + accessToken },
+    }
+  );
+}
+
+function upsertMicrosoftCalendarEvent_(accessToken, existingEventId, details) {
+  var isPatch = Boolean(existingEventId);
+  var url = isPatch
+    ? 'https://graph.microsoft.com/v1.0/me/events/' + encodeURIComponent(existingEventId)
+    : 'https://graph.microsoft.com/v1.0/me/events';
+
+  var tz = iaResolveTimeZone_(details.timezone);
+  var payload = {
+    subject: details.subject,
+    body: {
+      contentType: 'Text',
+      content: details.bodyText,
+    },
+    start: {
+      dateTime: iaFormatWallClockDateTime_(details.startTimeIso, tz),
+      timeZone: tz,
+    },
+    end: {
+      dateTime: iaFormatWallClockDateTime_(details.endTimeIso, tz),
+      timeZone: tz,
+    },
+    attendees: details.attendees.map(function (email) {
+      return { emailAddress: { address: email }, type: 'required' };
+    }),
+    isOnlineMeeting: true,
+    onlineMeetingProvider: 'teamsForBusiness',
+  };
+
+  var resp = UrlFetchApp.fetch(url, {
+    method: isPatch ? 'patch' : 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + accessToken },
+    payload: JSON.stringify(payload),
+  });
+
+  var code = resp.getResponseCode();
+  var text = resp.getContentText();
+  if (code < 200 || code >= 300) {
+    throw trackerError_('CALENDAR_API_ERROR', 'Microsoft Outlook Calendar API failed (' + code + '): ' + text.slice(0, 200));
+  }
+
+  var ev = JSON.parse(text);
+  return {
+    eventId: ev.id || existingEventId,
+    webLink: ev.webLink || '',
+    meetUrl: (ev.onlineMeeting && ev.onlineMeeting.joinUrl) || ev.onlineMeetingUrl || '',
+  };
+}
+
+function deleteMicrosoftCalendarEvent_(accessToken, eventId) {
+  UrlFetchApp.fetch(
+    'https://graph.microsoft.com/v1.0/me/events/' + encodeURIComponent(eventId),
+    {
+      method: 'delete',
+      muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + accessToken },
+    }
+  );
+}
+
+function syncScheduleToOoInterviews_(ss, profile, scheduleRecord, auth) {
+  if (typeof setupOffersOnboardingSheets_ !== 'function' || typeof OO_SHEET_NAMES === 'undefined') {
+    return '';
+  }
+  try {
+    setupOffersOnboardingSheets_(ss);
+    var ooSheet = ss.getSheetByName(OO_SHEET_NAMES.INTERVIEWS);
+    if (!ooSheet) return '';
+    var rows = readOoInterviewRows_(ooSheet);
+    var existing = null;
+    if (scheduleRecord.linkedInterviewId) {
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].interviewId === scheduleRecord.linkedInterviewId) {
+          existing = rows[i];
+          break;
+        }
+      }
+    }
+    var now = new Date().toISOString();
+    var rec = {
+      interviewId: existing ? existing.interviewId : generateTrackerId_('INT'),
+      submissionId: profile.submissionId,
+      requirementId: profile.requirementId,
+      recruiterId: profile.recruiterId,
+      interviewRound: scheduleRecord.roundName,
+      interviewDate: iaFormatDateKeyInTimeZone_(scheduleRecord.startTimeIso, scheduleRecord.timezone) || now.slice(0, 10),
+      interviewer: scheduleRecord.interviewerName,
+      interviewFeedback: existing ? existing.interviewFeedback : '',
+      interviewResult: existing ? existing.interviewResult : 'Pending',
+      overallSelectionStatus: existing ? existing.overallSelectionStatus : 'Pending',
+      createdAt: existing ? existing.createdAt : now,
+      updatedAt: now,
+      updatedBy: formatActorLabel_(auth),
+    };
+    if (existing) {
+      var rowNum = findOoRowNumberById_(ooSheet, rec.interviewId);
+      if (rowNum !== -1) {
+        ooSheet.getRange(rowNum, 1, 1, OO_HEADERS.INTERVIEWS.length).setValues([ooInterviewToRow_(rec)]);
+      }
+    } else {
+      ooSheet.appendRow(ooInterviewToRow_(rec));
+    }
+    return rec.interviewId;
+  } catch (err) {
+    return '';
+  }
+}
+
+function formatIcsUtcStamp_(isoStr) {
+  var d = new Date(isoStr);
+  if (isNaN(d.getTime())) d = new Date();
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  return (
+    d.getUTCFullYear() +
+    pad(d.getUTCMonth() + 1) +
+    pad(d.getUTCDate()) +
+    'T' +
+    pad(d.getUTCHours()) +
+    pad(d.getUTCMinutes()) +
+    pad(d.getUTCSeconds()) +
+    'Z'
+  );
+}
+
+function escapeIcsText_(val) {
+  return String(val || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r?\n/g, '\\n');
+}
+
+function buildIcsCalendarContent_(schedule, jobTitle, companyName, attendees, method, cancelReason) {
+  var isCancel = method === 'CANCEL';
+  var lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Credence TA360//Interview Scheduler//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:' + (isCancel ? 'CANCEL' : 'REQUEST'),
+    'BEGIN:VEVENT',
+    'UID:' + schedule.icsUid,
+    'SEQUENCE:' + String(schedule.icsSequence || 0),
+    'DTSTAMP:' + formatIcsUtcStamp_(new Date().toISOString()),
+    'DTSTART:' + formatIcsUtcStamp_(schedule.startTimeIso),
+    'DTEND:' + formatIcsUtcStamp_(schedule.endTimeIso),
+    'SUMMARY:' + escapeIcsText_((isCancel ? 'Cancelled: ' : '') + 'Interview — ' + schedule.candidateName + ' (' + schedule.roundName + ' · ' + jobTitle + ')'),
+    'ORGANIZER;CN=' + escapeIcsText_(companyName + ' Recruiting') + ':mailto:' + schedule.organizerEmail,
+    'STATUS:' + (isCancel ? 'CANCELLED' : 'CONFIRMED'),
+    'LOCATION:' + escapeIcsText_(schedule.meetUrl || 'Online / Video Interview'),
+    'DESCRIPTION:' + escapeIcsText_([
+      isCancel ? 'CANCELLED: ' + (cancelReason || 'Interview cancelled.') : '',
+      'Role: ' + jobTitle + ' (' + companyName + ')',
+      'Round: ' + schedule.roundName,
+      'Candidate: ' + schedule.candidateName,
+      'Interviewer: ' + schedule.interviewerName + ' (' + schedule.interviewerEmail + ')',
+      schedule.meetUrl ? 'Join Meeting: ' + schedule.meetUrl : '',
+      schedule.notes ? 'Notes: ' + schedule.notes : '',
+    ].filter(Boolean).join('\n')),
+  ];
+
+  for (var i = 0; i < attendees.length; i++) {
+    lines.push('ATTENDEE;RSVP=TRUE:mailto:' + attendees[i]);
+  }
+  lines.push('END:VEVENT');
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n');
+}
+
+function iaMeetingProviderLabel_(provider) {
+  if (provider === 'google_meet') return 'Google Meet';
+  if (provider === 'microsoft_teams') return 'Microsoft Teams';
+  return 'Meeting Link';
+}
+
+function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, attendees, method, cancelReason) {
+  var isCancel = method === 'CANCEL';
+  var normalizedMethod = isCancel ? 'CANCEL' : 'REQUEST';
+  var validRecipients = dedupeEmails_(attendees || []).filter(function (em) {
+    return isValidEmail_(em);
+  });
+
+  if (validRecipients.length === 0) {
+    return {
+      sent: false,
+      recipients: [],
+      providerUsed: 'none',
+      remainingQuota: null,
+      method: normalizedMethod,
+      error: 'No valid recipient email addresses found for candidate or interviewer.',
+    };
+  }
+
+  var remainingQuota = null;
+  if (typeof MailApp !== 'undefined' && MailApp && typeof MailApp.getRemainingDailyQuota === 'function') {
+    try {
+      remainingQuota = Number(MailApp.getRemainingDailyQuota());
+      if (isFinite(remainingQuota) && remainingQuota < 1) {
+        return {
+          sent: false,
+          recipients: validRecipients,
+          providerUsed: 'none',
+          remainingQuota: remainingQuota,
+          method: normalizedMethod,
+          error: 'Apps Script daily email quota exhausted (0 emails remaining today). Retry after daily quota resets.',
+        };
+      }
+    } catch (quotaErr) {
+      // Continue to send attempt; sendEmail will report authorization or service errors accurately
+    }
+  }
+
+  var prefix = isCancel ? 'Cancelled: ' : (schedule.icsSequence > 0 ? 'Rescheduled: ' : 'Invitation: ');
+  var subject = prefix + schedule.roundName + ' Interview — ' + jobTitle + ' (' + schedule.candidateName + ')';
+  var readableWhen = iaFormatReadableDateTimeRange_(schedule.startTimeIso, schedule.endTimeIso, schedule.timezone);
+  var meetLabel = iaMeetingProviderLabel_(schedule.meetingProvider);
+
+  var plainBody = [
+    isCancel ? 'INTERVIEW CANCELLED' : (schedule.icsSequence > 0 ? 'INTERVIEW RESCHEDULED' : 'INTERVIEW INVITATION'),
+    '',
+    'Role: ' + jobTitle + ' — ' + companyName,
+    'Candidate: ' + schedule.candidateName,
+    'Round: ' + schedule.roundName,
+    'When: ' + readableWhen,
+    'Interviewer: ' + schedule.interviewerName + ' (' + schedule.interviewerEmail + ')',
+    schedule.meetUrl && !isCancel ? meetLabel + ': ' + schedule.meetUrl : null,
+    isCancel && cancelReason ? 'Reason: ' + cancelReason : null,
+    schedule.notes ? 'Notes: ' + schedule.notes : null,
+    '',
+    'A standard calendar (.ics) file is attached and compatible with Outlook, GoDaddy Workspace, Yahoo Mail, Gmail, and Apple Calendar.',
+  ].filter(function (l) { return l !== null; }).join('\n');
+
+  var htmlBody = [
+    '<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;color:#0f172a;line-height:1.5">',
+    '<h2 style="margin:0 0 8px 0;font-size:18px;color:' + (isCancel ? '#b91c1c' : '#0f172a') + '">',
+    iaEscapeHtml_(isCancel ? 'Interview Cancelled' : (schedule.icsSequence > 0 ? 'Interview Rescheduled' : 'Interview Invitation')),
+    '</h2>',
+    '<p style="margin:0 0 14px 0;color:#475569;font-size:13px">',
+    iaEscapeHtml_(jobTitle + ' · ' + companyName),
+    '</p>',
+    '<table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:16px">',
+    '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc;width:32%"><strong>Candidate</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(schedule.candidateName) + '</td></tr>',
+    '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Round</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(schedule.roundName) + '</td></tr>',
+    '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Date &amp; Time</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(readableWhen) + '</td></tr>',
+    '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Interviewer</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(schedule.interviewerName + ' (' + schedule.interviewerEmail + ')') + '</td></tr>',
+    (schedule.meetUrl && !isCancel ? '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>' + iaEscapeHtml_(meetLabel) + '</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0"><a href="' + iaEscapeHtml_(schedule.meetUrl) + '">' + iaEscapeHtml_(schedule.meetUrl) + '</a></td></tr>' : ''),
+    '</table>',
+    (schedule.meetUrl && !isCancel
+      ? '<p style="margin:14px 0"><a href="' + iaEscapeHtml_(schedule.meetUrl) + '" style="display:inline-block;background:#1d4ed8;color:#fff;text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:600;font-size:13px">Join ' + iaEscapeHtml_(meetLabel) + '</a></p>'
+      : ''),
+    (isCancel && cancelReason ? '<p style="color:#991b1b;font-size:13px"><strong>Reason:</strong> ' + iaEscapeHtml_(cancelReason) + '</p>' : ''),
+    '<p style="color:#64748b;font-size:11px;margin-top:18px">Attached calendar invite (.ics) works with any email or calendar provider.</p>',
+    '</div>',
+  ].join('');
+
+  var icsContent = buildIcsCalendarContent_(schedule, jobTitle, companyName, validRecipients, normalizedMethod, cancelReason);
+  var icsBlob = Utilities.newBlob(icsContent, 'text/calendar; charset=utf-8; method=' + normalizedMethod, 'interview-invite.ics');
+  var recipientHeader = validRecipients.join(',');
+
+  var mailAppError = '';
+  if (typeof MailApp !== 'undefined' && MailApp && typeof MailApp.sendEmail === 'function') {
+    try {
+      MailApp.sendEmail({
+        to: recipientHeader,
+        subject: subject,
+        body: plainBody,
+        htmlBody: htmlBody,
+        attachments: [icsBlob],
+      });
+      return {
+        sent: true,
+        recipients: validRecipients,
+        providerUsed: 'MailApp',
+        remainingQuota: remainingQuota !== null ? Math.max(0, remainingQuota - 1) : null,
+        method: normalizedMethod,
+        error: '',
+      };
+    } catch (err) {
+      mailAppError = err && err.message ? String(err.message) : 'MailApp dispatch failed.';
+    }
+  } else {
+    mailAppError = 'MailApp service is unavailable in this Apps Script environment.';
+  }
+
+  var isQuotaFailure = /quota|limit exceeded|too many times/i.test(mailAppError);
+  if (!isQuotaFailure && typeof GmailApp !== 'undefined' && GmailApp && typeof GmailApp.sendEmail === 'function') {
+    try {
+      GmailApp.sendEmail(recipientHeader, subject, plainBody, {
+        htmlBody: htmlBody,
+        attachments: [icsBlob],
+      });
+      return {
+        sent: true,
+        recipients: validRecipients,
+        providerUsed: 'GmailApp',
+        remainingQuota: remainingQuota,
+        method: normalizedMethod,
+        error: '',
+      };
+    } catch (gmailErr) {
+      var gmailMsg = gmailErr && gmailErr.message ? String(gmailErr.message) : 'GmailApp dispatch failed.';
+      mailAppError = mailAppError + ' | GmailApp fallback failed: ' + gmailMsg;
+    }
+  }
+
+  var isAuthFailure = /permission|authorization|not authorized|scope|script\.send_mail/i.test(mailAppError);
+  var formattedError = isAuthFailure
+    ? 'Email permission is not authorized in Google Apps Script. Run any setup function in the Apps Script editor to grant MailApp/GmailApp permissions, then redeploy. (' + mailAppError + ')'
+    : mailAppError;
+
+  return {
+    sent: false,
+    recipients: validRecipients,
+    providerUsed: 'none',
+    remainingQuota: remainingQuota,
+    method: normalizedMethod,
+    error: formattedError,
+  };
+}
+
+function logInterviewInviteDelivery_(ss, profile, schedule, deliveryResult, method, actorLabel) {
+  try {
+    var conv = ensureConversationForProfile_(ss, profile, 'Interview Scheduling');
+    var label = method === 'CANCEL' ? 'Interview Cancellation (.ics)' : (schedule.icsSequence > 0 ? 'Interview Reschedule (.ics)' : 'Interview Invitation (.ics)');
+    appendCommLog_(ss, {
+      conversationId: conv.conversationId,
+      submissionId: profile.submissionId,
+      stage: 'Interview Scheduling',
+      triggerKey: schedule.scheduleId + '-invite-' + method + '-v' + String(schedule.icsSequence || 0),
+      direction: 'outbound',
+      channel: 'email',
+      senderType: 'system',
+      senderLabel: actorLabel || 'TA360 Scheduler',
+      recipientAddress: (deliveryResult.recipients || []).join(', '),
+      subject: label + ' — ' + schedule.roundName + ' (' + (deliveryResult.providerUsed || 'none') + ')',
+      body: 'When: ' + iaFormatReadableDateTimeRange_(schedule.startTimeIso, schedule.endTimeIso, schedule.timezone) + (schedule.meetUrl ? ' | Meeting: ' + schedule.meetUrl : ''),
+      deliveryStatus: deliveryResult.sent ? 'sent' : 'failed',
+      externalMessageId: schedule.externalEventId || '',
+      errorMessage: deliveryResult.error || '',
+      createdAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    // Non-blocking audit log write
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                  AI Follow-up Automation, Consent & Chatbot                */
+/* -------------------------------------------------------------------------- */
+
+function handleIaFollowupOverview_(body, auth) {
+  var ss = getTrackerSpreadsheet_();
+  setupInterviewAutomationSheets_(ss);
+
+  var rules = readIaFollowupRulesRows_(ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES));
+  var consents = readIaConsentRows_(ss.getSheetByName(IA_SHEET_NAMES.CONSENTS));
+  var conversations = readIaConversationRows_(ss.getSheetByName(IA_SHEET_NAMES.CONVERSATIONS));
+  var logs = readIaCommLogRows_(ss.getSheetByName(IA_SHEET_NAMES.COMM_LOGS));
+
+  var companyScope =
+    typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(auth, body && body.companyId)
+      : '';
+  var isOverviewRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+
+  if (companyScope || isOverviewRecruiter) {
+    var allowedSubIds = {};
+    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var profiles = readProfileSubmissionRows_(profileSheet);
+    for (var i = 0; i < profiles.length; i++) {
+      var pComp = profiles[i].companyId || DEFAULT_COMPANY_ID;
+      if (companyScope && pComp !== companyScope) continue;
+      if (isOverviewRecruiter && profiles[i].recruiterId !== auth.userId) continue;
+      allowedSubIds[profiles[i].submissionId] = true;
+    }
+    conversations = conversations.filter(function (c) { return Boolean(allowedSubIds[c.submissionId]); });
+    consents = consents.filter(function (c) { return Boolean(allowedSubIds[c.submissionId]); });
+    logs = logs.filter(function (l) { return Boolean(allowedSubIds[l.submissionId]); });
+  }
+
+  var submissionFilter = String((body && body.submissionId) || '').trim();
+  if (submissionFilter) {
+    conversations = conversations.filter(function (c) { return c.submissionId === submissionFilter; });
+    logs = logs.filter(function (l) { return l.submissionId === submissionFilter; });
+  }
+
+  logs.sort(function (a, b) {
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
+  conversations.sort(function (a, b) {
+    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+  });
+
+  return {
+    rules: rules,
+    consents: consents,
+    conversations: conversations,
+    logs: logs.slice(0, 300),
+    capabilities: getCalendarOAuthCapabilities_(),
+  };
+}
+
+function handleIaUpdateFollowupRule_(body, auth) {
+  var ruleId = String((body && body.ruleId) || '').trim();
+  if (!ruleId) throw trackerError_('VALIDATION_ERROR', 'ruleId is required.');
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    setupInterviewAutomationSheets_(ss);
+    var sheet = ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES);
+    var rules = readIaFollowupRulesRows_(sheet);
+    var target = null;
+    for (var i = 0; i < rules.length; i++) {
+      if (rules[i].ruleId === ruleId) {
+        target = rules[i];
+        break;
+      }
+    }
+    if (!target) throw trackerError_('NOT_FOUND', 'Follow-up rule not found: ' + ruleId);
+
+    var channel = String(body.channel || target.channel).trim().toLowerCase();
+    if (channel !== 'email' && channel !== 'whatsapp' && channel !== 'both') {
+      throw trackerError_('VALIDATION_ERROR', 'Channel must be email, whatsapp, or both.');
+    }
+
+    target.delayMinutes = Math.max(0, Math.min(43200, parseInt(body.delayMinutes != null ? body.delayMinutes : target.delayMinutes, 10) || 0));
+    target.channel = channel;
+    target.enabled = body.enabled !== undefined ? Boolean(body.enabled) : target.enabled;
+    if (body.subjectTemplate !== undefined) {
+      target.subjectTemplate = iaCleanText_(body.subjectTemplate, 200) || target.subjectTemplate;
+    }
+    if (body.templateText !== undefined) {
+      target.templateText = iaCleanMultiline_(body.templateText, 2000) || target.templateText;
+    }
+    target.updatedAt = new Date().toISOString();
+    target.updatedBy = formatActorLabel_(auth);
+
+    var rowNum = findIaRowById_(sheet, target.ruleId);
+    if (rowNum !== -1) {
+      sheet.getRange(rowNum, 1, 1, IA_HEADERS.FOLLOWUP_RULES.length).setValues([iaRuleToRow_(target)]);
+    }
+
+    return { rule: target };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleIaSetConsent_(body, auth) {
+  var submissionId = String((body && body.submissionId) || '').trim();
+  if (!submissionId) throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    setupInterviewAutomationSheets_(ss);
+    var profile = findAuthorizedProfile_(ss, submissionId, auth);
+
+    var sheet = ss.getSheetByName(IA_SHEET_NAMES.CONSENTS);
+    var rows = readIaConsentRows_(sheet);
+    var existing = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].submissionId === submissionId) {
+        existing = rows[i];
+        break;
+      }
+    }
+
+    var now = new Date().toISOString();
+    var emailConsent = body.emailConsent !== undefined ? Boolean(body.emailConsent) : (existing ? existing.emailConsent : true);
+    var whatsappConsent = body.whatsappConsent !== undefined ? Boolean(body.whatsappConsent) : (existing ? existing.whatsappConsent : false);
+    var optedOutAt = !emailConsent && !whatsappConsent ? now : '';
+
+    var record = {
+      submissionId: profile.submissionId,
+      candidateEmail: normalizeEmail_(profile.email),
+      candidatePhone: profile.mobile,
+      emailConsent: emailConsent,
+      whatsappConsent: whatsappConsent,
+      optedOutAt: optedOutAt,
+      optOutReason: iaCleanText_(body.optOutReason, 300),
+      source: iaCleanText_(body.source, 100) || formatActorLabel_(auth),
+      updatedAt: now,
+    };
+
+    if (existing) {
+      var rowNum = findIaRowById_(sheet, record.submissionId);
+      if (rowNum !== -1) {
+        sheet.getRange(rowNum, 1, 1, IA_HEADERS.CONSENTS.length).setValues([iaConsentToRow_(record)]);
+      }
+    } else {
+      sheet.appendRow(iaConsentToRow_(record));
+    }
+
+    return { consent: record };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleIaSendManualFollowup_(body, auth) {
+  var submissionId = String((body && body.submissionId) || '').trim();
+  var channel = String((body && body.channel) || 'email').trim().toLowerCase();
+  var messageText = iaCleanMultiline_(body && body.message, 2500);
+  var subject = iaCleanText_(body && body.subject, 200) || 'Recruitment Update — Credence TA360';
+  var stage = iaCleanText_(body && body.stage, 60) || 'General';
+
+  if (!submissionId) throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
+  if (!messageText) throw trackerError_('VALIDATION_ERROR', 'Message text is required.');
+  if (channel !== 'email' && channel !== 'whatsapp') {
+    throw trackerError_('VALIDATION_ERROR', 'Channel must be email or whatsapp.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    setupInterviewAutomationSheets_(ss);
+    var profile = findAuthorizedProfile_(ss, submissionId, auth);
+    var consent = getOrDefaultConsent_(ss, profile);
+
+    if (channel === 'email' && !consent.emailConsent) {
+      throw trackerError_('CONSENT_REQUIRED', 'Candidate has opted out of Email follow-ups.');
+    }
+    if (channel === 'whatsapp' && !consent.whatsappConsent) {
+      throw trackerError_('CONSENT_REQUIRED', 'Candidate WhatsApp opt-in consent is not enabled.');
+    }
+
+    var conv = ensureConversationForProfile_(ss, profile, stage);
+    var triggerKey = 'MANUAL::' + submissionId + '::' + generateTrackerId_('MSG');
+    var dispatchRes = dispatchOutboundFollowupMessage_(ss, profile, conv, {
+      stage: stage,
+      triggerKey: triggerKey,
+      channel: channel,
+      senderType: 'recruiter',
+      senderLabel: formatActorLabel_(auth),
+      subject: subject,
+      body: messageText,
+    });
+
+    return { log: dispatchRes, conversation: conv };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleIaGetChatbotContext_(body, auth) {
+  var submissionId = String((body && body.submissionId) || '').trim();
+  if (!submissionId) throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
+
+  var ss = getTrackerSpreadsheet_();
+  setupInterviewAutomationSheets_(ss);
+  var profile = findAuthorizedProfile_(ss, submissionId, auth);
+  var context = buildCandidateGroundedContext_(ss, profile);
+  var conv = ensureConversationForProfile_(ss, profile, context.currentStage);
+  var consent = getOrDefaultConsent_(ss, profile);
+  var logs = readIaCommLogRows_(ss.getSheetByName(IA_SHEET_NAMES.COMM_LOGS)).filter(function (l) {
+    return l.submissionId === submissionId;
+  });
+  logs.sort(function (a, b) {
+    return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+  });
+
+  return {
+    context: context,
+    conversation: conv,
+    consent: consent,
+    messages: logs,
+  };
+}
+
+function handleIaChatbotControl_(body, auth) {
+  var submissionId = String((body && body.submissionId) || '').trim();
+  var actionType = String((body && body.controlAction) || '').trim();
+  if (!submissionId) throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    setupInterviewAutomationSheets_(ss);
+    var profile = findAuthorizedProfile_(ss, submissionId, auth);
+    var conv = ensureConversationForProfile_(ss, profile, '');
+    var actor = formatActorLabel_(auth);
+
+    if (actionType === 'pause') {
+      conv.aiPaused = true;
+    } else if (actionType === 'resume') {
+      conv.aiPaused = false;
+      conv.takenOverBy = '';
+    } else if (actionType === 'takeover') {
+      conv.aiPaused = true;
+      conv.takenOverBy = actor;
+    } else if (actionType === 'escalate') {
+      conv.escalated = true;
+      conv.escalationReason = iaCleanText_(body.reason, 300) || 'Escalated for recruiter review';
+    } else if (actionType === 'resolve_escalation') {
+      conv.escalated = false;
+      conv.escalationReason = '';
+    } else {
+      throw trackerError_('VALIDATION_ERROR', 'Unsupported controlAction: ' + actionType);
+    }
+
+    conv.updatedAt = new Date().toISOString();
+    saveConversationRecord_(ss, conv);
+    return { conversation: conv };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleIaRecordInboundCandidateMessage_(body, auth) {
+  var submissionId = String((body && body.submissionId) || '').trim();
+  var message = iaCleanMultiline_(body && body.message, 2000);
+  var channel = String((body && body.channel) || 'chatbot').trim().toLowerCase();
+  if (!submissionId || !message) {
+    throw trackerError_('VALIDATION_ERROR', 'submissionId and message are required.');
+  }
+
+  var ss = getTrackerSpreadsheet_();
+  setupInterviewAutomationSheets_(ss);
+  var profile = findAuthorizedProfile_(ss, submissionId, auth);
+  var conv = ensureConversationForProfile_(ss, profile, '');
+
+  var now = new Date().toISOString();
+  var logEntry = appendCommLog_(ss, {
+    conversationId: conv.conversationId,
+    submissionId: profile.submissionId,
+    stage: conv.currentStage || 'General',
+    triggerKey: 'INBOUND::' + profile.submissionId + '::' + generateTrackerId_('INB'),
+    direction: 'inbound',
+    channel: channel,
+    senderType: 'candidate',
+    senderLabel: profile.candidateName,
+    recipientAddress: 'TA360',
+    subject: '',
+    body: message,
+    deliveryStatus: 'delivered',
+    externalMessageId: iaCleanText_(body.externalMessageId, 120),
+    errorMessage: '',
+    createdAt: now,
+  });
+
+  conv.lastInboundAt = now;
+  conv.lastChannel = channel;
+  conv.updatedAt = now;
+  saveConversationRecord_(ss, conv);
+
+  // Respect STOP / opt-out immediately
+  if (/^\s*(stop|unsubscribe|opt\s*out|cancel\s+messages)\s*$/i.test(message)) {
+    handleIaSetConsent_({
+      submissionId: submissionId,
+      emailConsent: channel === 'email' ? false : undefined,
+      whatsappConsent: channel === 'whatsapp' ? false : undefined,
+      optOutReason: 'Candidate replied STOP via ' + channel,
+      source: 'Candidate Opt-Out',
+    }, auth);
+  }
+
+  return { log: logEntry, conversation: conv };
+}
+
+function handleIaChatbotAsk_(body, auth) {
+  var submissionId = String((body && body.submissionId) || '').trim();
+  var question = iaCleanMultiline_(body && body.question, 1500);
+  var channel = String((body && body.channel) || 'chatbot').trim().toLowerCase();
+  var precomputedReply = iaCleanMultiline_(body && body.aiReplyOverride, 2500);
+  var sendToCandidate = Boolean(body && body.sendToCandidate);
+
+  if (!submissionId) throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
+  if (!question) throw trackerError_('VALIDATION_ERROR', 'Candidate question is required.');
+
+  var ss = getTrackerSpreadsheet_();
+  setupInterviewAutomationSheets_(ss);
+  var profile = findAuthorizedProfile_(ss, submissionId, auth);
+  var context = buildCandidateGroundedContext_(ss, profile);
+  var conv = ensureConversationForProfile_(ss, profile, context.currentStage);
+  var now = new Date().toISOString();
+
+  // Log inbound question
+  appendCommLog_(ss, {
+    conversationId: conv.conversationId,
+    submissionId: profile.submissionId,
+    stage: context.currentStage,
+    triggerKey: 'CHAT-IN::' + profile.submissionId + '::' + generateTrackerId_('Q'),
+    direction: 'inbound',
+    channel: channel,
+    senderType: 'candidate',
+    senderLabel: profile.candidateName,
+    recipientAddress: 'TA360 AI Chatbot',
+    subject: '',
+    body: question,
+    deliveryStatus: 'delivered',
+    externalMessageId: '',
+    errorMessage: '',
+    createdAt: now,
+  });
+  conv.lastInboundAt = now;
+  conv.lastChannel = channel;
+
+  // Handle explicit opt-out keyword
+  if (/^\s*(stop|unsubscribe|opt\s*out)\s*$/i.test(question)) {
+    handleIaSetConsent_({
+      submissionId: submissionId,
+      emailConsent: false,
+      whatsappConsent: false,
+      optOutReason: 'Candidate requested opt-out in chat',
+      source: 'Candidate Chat',
+    }, auth);
+    var optMsg = 'You have been opted out from automated follow-up notifications. You can contact your recruiter directly anytime.';
+    appendCommLog_(ss, {
+      conversationId: conv.conversationId,
+      submissionId: profile.submissionId,
+      stage: context.currentStage,
+      triggerKey: 'CHAT-OPT::' + generateTrackerId_('A'),
+      direction: 'outbound',
+      channel: 'chatbot',
+      senderType: 'system',
+      senderLabel: 'TA360 Consent Guard',
+      recipientAddress: profile.email,
+      subject: '',
+      body: optMsg,
+      deliveryStatus: 'delivered',
+      externalMessageId: '',
+      errorMessage: '',
+      createdAt: new Date().toISOString(),
+    });
+    saveConversationRecord_(ss, conv);
+    return { reply: optMsg, escalated: false, blockedByPause: false, conversation: conv };
+  }
+
+  // Respect Recruiter Takeover / Paused AI
+  if (conv.aiPaused || conv.takenOverBy) {
+    conv.updatedAt = now;
+    saveConversationRecord_(ss, conv);
+    return {
+      reply: '',
+      escalated: conv.escalated,
+      blockedByPause: true,
+      message: 'AI automation is paused' + (conv.takenOverBy ? ' (taken over by ' + conv.takenOverBy + ')' : '') + '. Message logged for manual recruiter reply.',
+      conversation: conv,
+    };
+  }
+
+  // Escalation detection for negotiation, complaints, or explicit human request
+  var shouldEscalate = /\b(human|recruiter|manager|salary|ctc|negotiate|complaint|escalate|urgent)\b/i.test(question);
+  if (shouldEscalate) {
+    conv.escalated = true;
+    conv.escalationReason = 'Candidate query requires recruiter follow-up: "' + question.slice(0, 140) + '"';
+  }
+
+  var replyText = precomputedReply;
+  if (!replyText) {
+    replyText = generateGroundedChatbotReplyInGas_(context, question, shouldEscalate);
+  }
+
+  // Safety guard: reject any hallucinated status if profile isn't actually selected/offered
+  replyText = enforceAntiHallucinationGuard_(replyText, context);
+
+  var deliveryChannel = sendToCandidate && (channel === 'email' || channel === 'whatsapp') ? channel : 'chatbot';
+  var outLog;
+  if (deliveryChannel === 'email' || deliveryChannel === 'whatsapp') {
+    outLog = dispatchOutboundFollowupMessage_(ss, profile, conv, {
+      stage: context.currentStage,
+      triggerKey: 'CHAT-OUT::' + profile.submissionId + '::' + generateTrackerId_('R'),
+      channel: deliveryChannel,
+      senderType: 'ai',
+      senderLabel: 'Credence TA360 AI',
+      subject: 'Re: Your Application — ' + context.jobTitle,
+      body: replyText,
+    });
+  } else {
+    outLog = appendCommLog_(ss, {
+      conversationId: conv.conversationId,
+      submissionId: profile.submissionId,
+      stage: context.currentStage,
+      triggerKey: 'CHAT-OUT::' + profile.submissionId + '::' + generateTrackerId_('R'),
+      direction: 'outbound',
+      channel: 'chatbot',
+      senderType: 'ai',
+      senderLabel: 'Credence TA360 AI',
+      recipientAddress: profile.email,
+      subject: '',
+      body: replyText,
+      deliveryStatus: 'delivered',
+      externalMessageId: '',
+      errorMessage: '',
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  conv.lastOutboundAt = new Date().toISOString();
+  conv.updatedAt = conv.lastOutboundAt;
+  saveConversationRecord_(ss, conv);
+
+  return {
+    reply: replyText,
+    escalated: conv.escalated,
+    blockedByPause: false,
+    log: outLog,
+    conversation: conv,
+  };
+}
+
+function buildCandidateGroundedContext_(ss, profile) {
+  var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+  var reqs = readRequirementsRows_(reqSheet);
+  var reqObj = findRequirementById_(reqs, profile.requirementId);
+  var jobTitle = reqObj ? reqObj.jobTitle : profile.requirementId;
+  var companyName = (reqObj && reqObj.companyName) || getIaCompanyName_();
+
+  var schedSheet = ensureTrackerSheet_(ss, IA_SHEET_NAMES.SCHEDULES, IA_HEADERS.SCHEDULES);
+  var schedules = readIaScheduleRows_(schedSheet).filter(function (s) {
+    return s.submissionId === profile.submissionId;
+  });
+  schedules.sort(function (a, b) {
+    return String(a.startTimeIso || '').localeCompare(String(b.startTimeIso || ''));
+  });
+
+  var latestOffer = null;
+  var onboarding = null;
+  if (typeof OO_SHEET_NAMES !== 'undefined') {
+    var offerSheet = ss.getSheetByName(OO_SHEET_NAMES.OFFERS);
+    if (offerSheet) {
+      var offers = readOoOfferRows_(offerSheet).filter(function (o) {
+        return o.submissionId === profile.submissionId;
+      });
+      if (offers.length > 0) {
+        latestOffer = offers[offers.length - 1];
+      }
+    }
+    var onbSheet = ss.getSheetByName(OO_SHEET_NAMES.ONBOARDING);
+    if (onbSheet) {
+      var onbs = readOoOnboardingRows_(onbSheet).filter(function (o) {
+        return o.submissionId === profile.submissionId;
+      });
+      if (onbs.length > 0) {
+        onboarding = onbs[onbs.length - 1];
+      }
+    }
+  }
+
+  // Only surface offer state when Sent / Accepted / Rejected (never reveal internal Draft/Pending Approval)
+  var publicOfferStatus = 'None';
+  var joiningDate = profile.doj || '';
+  if (latestOffer) {
+    if (latestOffer.offerStatus === 'Sent' || latestOffer.offerStatus === 'Accepted' || latestOffer.offerStatus === 'Rejected') {
+      publicOfferStatus = latestOffer.offerStatus;
+      joiningDate = onboarding && onboarding.actualJoiningDate ? onboarding.actualJoiningDate : (latestOffer.joiningDate || joiningDate);
+    } else {
+      publicOfferStatus = 'In Review';
+    }
+  }
+
+  var currentStage = 'Profile Submission';
+  if (onboarding && onboarding.onboardingStatus === 'Joined') {
+    currentStage = 'Joining';
+  } else if (publicOfferStatus === 'Sent' || publicOfferStatus === 'Accepted') {
+    currentStage = 'Offer';
+  } else if (schedules.some(function (s) { return s.scheduleStatus === 'Completed'; })) {
+    currentStage = 'Interview Completion';
+  } else if (schedules.some(function (s) { return s.scheduleStatus === 'Scheduled' || s.scheduleStatus === 'Rescheduled'; })) {
+    currentStage = 'Interview Scheduling';
+  }
+
+  return {
+    submissionId: profile.submissionId,
+    candidateName: profile.candidateName,
+    candidateEmail: profile.email,
+    jobTitle: jobTitle,
+    companyName: companyName,
+    location: profile.location || (reqObj ? reqObj.location : ''),
+    shortlistStatus: profile.shortlistStatus,
+    interviewStatus: profile.interviewStatus,
+    selectionStatus: profile.selectionStatus,
+    publicOfferStatus: publicOfferStatus,
+    onboardingStatus: onboarding ? onboarding.onboardingStatus : 'Pending',
+    joiningDate: joiningDate,
+    currentStage: currentStage,
+    upcomingSchedules: schedules
+      .filter(function (s) { return s.scheduleStatus === 'Scheduled' || s.scheduleStatus === 'Rescheduled'; })
+      .map(function (s) {
+        return {
+          roundName: s.roundName,
+          startTimeIso: s.startTimeIso,
+          endTimeIso: s.endTimeIso,
+          timezone: s.timezone,
+          meetUrl: s.meetUrl,
+          scheduleStatus: s.scheduleStatus,
+        };
+      }),
+    completedRoundsCount: schedules.filter(function (s) { return s.scheduleStatus === 'Completed'; }).length,
+  };
+}
+
+function generateGroundedChatbotReplyInGas_(context, question, isEscalated) {
+  var apiKey = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+  if (apiKey) {
+    try {
+      var model = PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+      var prompt = [
+        'You are the Credence TA360 candidate recruitment assistant.',
+        'RULES (CRITICAL):',
+        '1. Answer ONLY using the VERIFIED RECORD JSON below.',
+        '2. NEVER invent, guess, or promise interview results, selection decisions, feedback, dates, or offer details.',
+        '3. If the answer is not in the VERIFIED RECORD (or if selectionStatus is Pending), state clearly that it is currently under review and will be shared by the recruiter once finalized.',
+        '4. Keep the reply polite, concise (2-4 sentences), and plain text.',
+        '',
+        'VERIFIED RECORD:',
+        JSON.stringify(context),
+        '',
+        'CANDIDATE QUESTION:',
+        question,
+      ].join('\n');
+
+      var resp = UrlFetchApp.fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey),
+        {
+          method: 'post',
+          contentType: 'application/json',
+          muteHttpExceptions: true,
+          payload: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.1, maxOutputTokens: 280 },
+          }),
+        }
+      );
+      if (resp.getResponseCode() >= 200 && resp.getResponseCode() < 300) {
+        var json = JSON.parse(resp.getContentText());
+        var text = json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0] && json.candidates[0].content.parts[0].text;
+        if (text && String(text).trim()) {
+          return String(text).trim();
+        }
+      }
+    } catch (err) {
+      // Fallback below
+    }
+  }
+
+  // Deterministic zero-hallucination fallback using verified TA360 fields only
+  var parts = ['Hi ' + context.candidateName + ', here is your verified status for ' + context.jobTitle + ' at ' + context.companyName + ':'];
+  if (context.upcomingSchedules.length > 0) {
+    var next = context.upcomingSchedules[0];
+    parts.push('Next interview: ' + next.roundName + ' on ' + iaFormatReadableDateTimeRange_(next.startTimeIso, next.endTimeIso, next.timezone) + (next.meetUrl ? ' — Join link: ' + next.meetUrl : '') + '.');
+  } else {
+    parts.push('Current stage: ' + context.currentStage + ' (Shortlist: ' + context.shortlistStatus + ', Interview: ' + context.interviewStatus + ').');
+  }
+  if (context.publicOfferStatus === 'Sent' || context.publicOfferStatus === 'Accepted') {
+    parts.push('Offer status: ' + context.publicOfferStatus + (context.joiningDate ? ' (Joining date: ' + context.joiningDate + ')' : '') + '.');
+  } else {
+    parts.push('Selection/offer updates are currently pending official confirmation from the hiring team.');
+  }
+  if (isEscalated) {
+    parts.push('I have also flagged your question for your recruiter to follow up directly.');
+  }
+  return parts.join(' ');
+}
+
+function enforceAntiHallucinationGuard_(replyText, context) {
+  var safe = String(replyText || '').trim();
+  if (!safe) {
+    return 'Thank you for reaching out. Your application for ' + context.jobTitle + ' is currently in the ' + context.currentStage + ' stage, and your recruiter will share verified updates directly.';
+  }
+  // Never falsely claim "offer is extended/sent" if publicOfferStatus is None or In Review
+  if (context.publicOfferStatus !== 'Sent' && context.publicOfferStatus !== 'Accepted') {
+    if (/\b(offer letter (has been|is) (sent|issued|extended)|congratulations on your offer)\b/i.test(safe)) {
+      return 'Your application for ' + context.jobTitle + ' is currently at the ' + context.currentStage + ' stage. No finalized offer update has been issued yet; your recruiter will notify you once an update is available.';
+    }
+  }
+  // Never falsely claim Selected if selectionStatus is Pending
+  if (context.selectionStatus === 'Pending' && /\b(you (have been|are) selected|passed the interview)\b/i.test(safe)) {
+    return 'Your interview feedback for ' + context.jobTitle + ' is still under review and pending an official decision. Your recruiter will share verified results as soon as they are finalized.';
+  }
+  return safe;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                  Automated Stage Hooks & Time-Driven Runner                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Non-blocking hook called on stage events (`Profile Submission`, `Interview Scheduling`,
+ * `Interview Completion`, `Offer`, `Joining`). Enforces rule enabled flag, delay === 0
+ * immediate send (delayed ones picked up by `runScheduledFollowUps_`), consent & deduplication.
+ */
+function triggerInterviewAutomationStageHook_(optSpreadsheet, submissionId, stage, anchorId, actorLabel, extraSchedule) {
+  if (!submissionId || !stage) return;
+  try {
+    var ss = optSpreadsheet || getTrackerSpreadsheet_();
+    setupInterviewAutomationSheets_(ss);
+
+    var rules = readIaFollowupRulesRows_(ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES));
+    var rule = null;
+    for (var i = 0; i < rules.length; i++) {
+      if (rules[i].stage === stage) {
+        rule = rules[i];
+        break;
+      }
+    }
+    if (!rule || !rule.enabled || Number(rule.delayMinutes || 0) > 0) {
+      return;
+    }
+
+    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var profiles = readProfileSubmissionRows_(profileSheet);
+    var pIdx = findProfileIndexById_(profiles, submissionId);
+    if (pIdx === -1) return;
+
+    dispatchFollowupForRule_(ss, profiles[pIdx], rule, anchorId || 'STAGE', actorLabel || 'TA360 Automation', extraSchedule || null);
+  } catch (err) {
+    // Non-blocking: never fail primary TA360 record save if follow-up notification encounters a transient issue
+  }
+}
+
+/**
+ * Install this function as a 15-minute or hourly Apps Script Time-Driven trigger
+ * to execute delayed follow-ups across all active pipeline candidates without duplicates.
+ */
+function runScheduledFollowUps() {
+  return runScheduledFollowUpsInternal_('Scheduled Trigger');
+}
+
+function runScheduledFollowUpsInternal_(actorLabel) {
+  var ss = getTrackerSpreadsheet_();
+  setupInterviewAutomationSheets_(ss);
+
+  var rules = readIaFollowupRulesRows_(ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES));
+  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+  var profiles = readProfileSubmissionRows_(profileSheet);
+  var schedRows = readIaScheduleRows_(ss.getSheetByName(IA_SHEET_NAMES.SCHEDULES));
+
+  var processedCount = 0;
+  var sentCount = 0;
+  var nowMs = Date.now();
+
+  for (var i = 0; i < rules.length; i++) {
+    var rule = rules[i];
+    if (!rule.enabled) continue;
+    var delayMs = Math.max(0, Number(rule.delayMinutes || 0)) * 60000;
+
+    for (var j = 0; j < profiles.length; j++) {
+      var p = profiles[j];
+      var anchorId = '';
+      var anchorMs = 0;
+      var matchedSchedule = null;
+
+      if (rule.stage === 'Profile Submission') {
+        anchorId = p.submissionId;
+        anchorMs = Date.parse(p.createdAt || '');
+      } else if (rule.stage === 'Interview Scheduling') {
+        for (var k = schedRows.length - 1; k >= 0; k--) {
+          if (schedRows[k].submissionId === p.submissionId && (schedRows[k].scheduleStatus === 'Scheduled' || schedRows[k].scheduleStatus === 'Rescheduled')) {
+            matchedSchedule = schedRows[k];
+            anchorId = matchedSchedule.scheduleId + '-v' + String(matchedSchedule.icsSequence || 0);
+            anchorMs = Date.parse(matchedSchedule.updatedAt || matchedSchedule.createdAt || '');
+            break;
+          }
+        }
+      } else if (rule.stage === 'Interview Completion') {
+        for (var m = schedRows.length - 1; m >= 0; m--) {
+          if (schedRows[m].submissionId === p.submissionId && schedRows[m].scheduleStatus === 'Completed') {
+            matchedSchedule = schedRows[m];
+            anchorId = matchedSchedule.scheduleId;
+            anchorMs = Date.parse(matchedSchedule.updatedAt || '');
+            break;
+          }
+        }
+      } else if (rule.stage === 'Offer' && p.offerStatus === 'Offered') {
+        anchorId = 'OFFER-' + p.submissionId;
+        anchorMs = Date.parse(p.updatedAt || '');
+      } else if (rule.stage === 'Joining' && p.doj) {
+        anchorId = 'JOIN-' + p.submissionId + '-' + p.doj;
+        anchorMs = Date.parse(p.updatedAt || '');
+      }
+
+      if (!anchorId || !isFinite(anchorMs)) continue;
+      if (nowMs - anchorMs < delayMs) continue;
+
+      processedCount += 1;
+      var res = dispatchFollowupForRule_(ss, p, rule, anchorId, actorLabel, matchedSchedule);
+      if (res && res.dispatchedCount > 0) {
+        sentCount += res.dispatchedCount;
+      }
+    }
+  }
+
+  return {
+    evaluated: processedCount,
+    dispatched: sentCount,
+    executedAt: new Date(nowMs).toISOString(),
+  };
+}
+
+function dispatchFollowupForRule_(ss, profile, rule, anchorId, actorLabel, extraSchedule) {
+  var conv = ensureConversationForProfile_(ss, profile, rule.stage);
+  if (conv.aiPaused || conv.takenOverBy) {
+    return { dispatchedCount: 0, skippedReason: 'paused_or_taken_over' };
+  }
+
+  var consent = getOrDefaultConsent_(ss, profile);
+  var channels = rule.channel === 'both' ? ['email', 'whatsapp'] : [rule.channel];
+  var existingLogs = readIaCommLogRows_(ss.getSheetByName(IA_SHEET_NAMES.COMM_LOGS));
+  var ctx = buildCandidateGroundedContext_(ss, profile);
+
+  var vars = {
+    candidateName: profile.candidateName,
+    jobTitle: ctx.jobTitle,
+    companyName: ctx.companyName,
+    roundName: extraSchedule ? extraSchedule.roundName : (ctx.upcomingSchedules[0] ? ctx.upcomingSchedules[0].roundName : 'Interview'),
+    interviewTime: extraSchedule
+      ? iaFormatReadableDateTimeRange_(extraSchedule.startTimeIso, extraSchedule.endTimeIso, extraSchedule.timezone)
+      : (ctx.upcomingSchedules[0]
+        ? iaFormatReadableDateTimeRange_(ctx.upcomingSchedules[0].startTimeIso, ctx.upcomingSchedules[0].endTimeIso, ctx.upcomingSchedules[0].timezone)
+        : ''),
+    meetUrl: extraSchedule ? extraSchedule.meetUrl : (ctx.upcomingSchedules[0] ? ctx.upcomingSchedules[0].meetUrl : ''),
+    joiningDate: ctx.joiningDate || 'TBD',
+  };
+
+  var subject = renderTemplate_(rule.subjectTemplate, vars);
+  var bodyText = renderTemplate_(rule.templateText, vars);
+  var dispatchedCount = 0;
+
+  for (var i = 0; i < channels.length; i++) {
+    var ch = channels[i];
+    var triggerKey = profile.submissionId + '::' + rule.stage + '::' + rule.ruleId + '::' + anchorId + '::' + ch;
+    if (hasTriggerKeyBeenSent_(existingLogs, triggerKey)) {
+      continue;
+    }
+
+    if ((ch === 'email' && !consent.emailConsent) || (ch === 'whatsapp' && !consent.whatsappConsent)) {
+      appendCommLog_(ss, {
+        conversationId: conv.conversationId,
+        submissionId: profile.submissionId,
+        stage: rule.stage,
+        triggerKey: triggerKey,
+        direction: 'outbound',
+        channel: ch,
+        senderType: 'ai',
+        senderLabel: actorLabel,
+        recipientAddress: ch === 'email' ? profile.email : profile.mobile,
+        subject: ch === 'email' ? subject : '',
+        body: bodyText,
+        deliveryStatus: 'skipped_no_consent',
+        externalMessageId: '',
+        errorMessage: ch === 'whatsapp' ? 'WhatsApp consent not enabled' : 'Email opted out',
+        createdAt: new Date().toISOString(),
+      });
+      continue;
+    }
+
+    var resLog = dispatchOutboundFollowupMessage_(ss, profile, conv, {
+      stage: rule.stage,
+      triggerKey: triggerKey,
+      channel: ch,
+      senderType: 'ai',
+      senderLabel: actorLabel,
+      subject: subject,
+      body: bodyText,
+    });
+    if (resLog.deliveryStatus === 'sent' || resLog.deliveryStatus === 'delivered') {
+      dispatchedCount += 1;
+    }
+  }
+
+  return { dispatchedCount: dispatchedCount };
+}
+
+function dispatchOutboundFollowupMessage_(ss, profile, conv, opts) {
+  var now = new Date().toISOString();
+  var status = 'failed';
+  var externalId = '';
+  var errorMsg = '';
+  var recipient = opts.channel === 'email' ? normalizeEmail_(profile.email) : String(profile.mobile || '').trim();
+
+  if (opts.channel === 'email') {
+    if (!isValidEmail_(recipient)) {
+      errorMsg = 'Invalid candidate email address.';
+    } else {
+      var remainingQuota = null;
+      if (typeof MailApp !== 'undefined' && MailApp && typeof MailApp.getRemainingDailyQuota === 'function') {
+        try {
+          remainingQuota = Number(MailApp.getRemainingDailyQuota());
+        } catch (quotaErr) {
+          remainingQuota = null;
+        }
+      }
+      if (remainingQuota !== null && isFinite(remainingQuota) && remainingQuota < 1) {
+        errorMsg = 'Apps Script daily email quota exhausted (0 emails remaining today).';
+      } else {
+        try {
+          MailApp.sendEmail({
+            to: recipient,
+            subject: opts.subject || 'Recruitment Update — Credence TA360',
+            body: opts.body,
+          });
+          status = 'sent';
+        } catch (eErr) {
+          errorMsg = eErr && eErr.message ? eErr.message : 'MailApp send failed.';
+        }
+      }
+    }
+  } else if (opts.channel === 'whatsapp') {
+    var waRes = sendWhatsAppCloudMessage_(recipient, opts.body);
+    if (waRes.sent) {
+      status = 'sent';
+      externalId = waRes.messageId || '';
+    } else {
+      errorMsg = waRes.error || 'WhatsApp Business API send failed.';
+    }
+  }
+
+  var logEntry = appendCommLog_(ss, {
+    conversationId: conv.conversationId,
+    submissionId: profile.submissionId,
+    stage: opts.stage,
+    triggerKey: opts.triggerKey,
+    direction: 'outbound',
+    channel: opts.channel,
+    senderType: opts.senderType,
+    senderLabel: opts.senderLabel,
+    recipientAddress: opts.channel === 'email' ? recipient : recipient,
+    subject: opts.channel === 'email' ? opts.subject : '',
+    body: opts.body,
+    deliveryStatus: status,
+    externalMessageId: externalId,
+    errorMessage: errorMsg,
+    createdAt: now,
+  });
+
+  conv.lastChannel = opts.channel;
+  conv.lastOutboundAt = now;
+  conv.currentStage = opts.stage || conv.currentStage;
+  conv.updatedAt = now;
+  saveConversationRecord_(ss, conv);
+
+  return logEntry;
+}
+
+function sendWhatsAppCloudMessage_(rawPhone, messageText) {
+  var props = PropertiesService.getScriptProperties();
+  var token = props.getProperty('WHATSAPP_ACCESS_TOKEN');
+  var phoneNumberId = props.getProperty('WHATSAPP_PHONE_NUMBER_ID');
+  if (!token || !phoneNumberId) {
+    return {
+      sent: false,
+      error: 'WhatsApp Business API credentials (WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID) are not configured in Script Properties.',
+    };
+  }
+
+  var digits = String(rawPhone || '').replace(/\D+/g, '');
+  if (digits.length === 10) {
+    digits = '91' + digits;
+  }
+  if (digits.length < 10) {
+    return { sent: false, error: 'Candidate mobile number is invalid for WhatsApp.' };
+  }
+
+  try {
+    var resp = UrlFetchApp.fetch(
+      'https://graph.facebook.com/v21.0/' + encodeURIComponent(phoneNumberId) + '/messages',
+      {
+        method: 'post',
+        contentType: 'application/json',
+        muteHttpExceptions: true,
+        headers: { Authorization: 'Bearer ' + token },
+        payload: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: digits,
+          type: 'text',
+          text: { preview_url: false, body: String(messageText).slice(0, 4000) },
+        }),
+      }
+    );
+    var code = resp.getResponseCode();
+    var text = resp.getContentText();
+    if (code >= 200 && code < 300) {
+      var parsed = JSON.parse(text);
+      var msgId = parsed.messages && parsed.messages[0] ? parsed.messages[0].id : '';
+      return { sent: true, messageId: msgId, error: '' };
+    }
+    return { sent: false, error: 'WhatsApp API HTTP ' + code + ': ' + text.slice(0, 180) };
+  } catch (err) {
+    return { sent: false, error: err && err.message ? err.message : 'WhatsApp network error.' };
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                       Persistence & Helper Functions                       */
+/* -------------------------------------------------------------------------- */
+
+function findAuthorizedProfile_(ss, submissionId, auth) {
+  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+  var profiles = readProfileSubmissionRows_(profileSheet);
+  var idx = findProfileIndexById_(profiles, submissionId);
+  if (idx === -1) {
+    throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
+  }
+  var profile = profiles[idx];
+  if (typeof enforceRecordCompanyAccess_ === 'function') {
+    enforceRecordCompanyAccess_(auth, profile.companyId, 'Candidate profile');
+  }
+  var isAuthRecruiter =
+    typeof isRecruiterRole_ === 'function'
+      ? isRecruiterRole_(auth.role)
+      : auth.role === 'Recruiter';
+  if (isAuthRecruiter && profile.recruiterId !== auth.userId) {
+    throw trackerError_('FORBIDDEN', 'You can only manage records for your own submitted candidates.');
+  }
+  return profile;
+}
+
+function getOrDefaultConsent_(ss, profile) {
+  var sheet = ensureTrackerSheet_(ss, IA_SHEET_NAMES.CONSENTS, IA_HEADERS.CONSENTS);
+  var rows = readIaConsentRows_(sheet);
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].submissionId === profile.submissionId) {
+      return rows[i];
+    }
+  }
+  return {
+    submissionId: profile.submissionId,
+    candidateEmail: normalizeEmail_(profile.email),
+    candidatePhone: profile.mobile,
+    emailConsent: true,
+    whatsappConsent: false,
+    optedOutAt: '',
+    optOutReason: '',
+    source: 'Default',
+    updatedAt: '',
+  };
+}
+
+function ensureConversationForProfile_(ss, profile, stage) {
+  var sheet = ensureTrackerSheet_(ss, IA_SHEET_NAMES.CONVERSATIONS, IA_HEADERS.CONVERSATIONS);
+  var rows = readIaConversationRows_(sheet);
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].submissionId === profile.submissionId) {
+      if (stage && rows[i].currentStage !== stage) {
+        rows[i].currentStage = stage;
+        saveConversationRecord_(ss, rows[i]);
+      }
+      return rows[i];
+    }
+  }
+
+  var now = new Date().toISOString();
+  var conv = {
+    conversationId: generateTrackerId_('CNV'),
+    submissionId: profile.submissionId,
+    requirementId: profile.requirementId,
+    recruiterId: profile.recruiterId,
+    candidateName: profile.candidateName,
+    candidateEmail: normalizeEmail_(profile.email),
+    candidatePhone: profile.mobile,
+    currentStage: stage || 'Profile Submission',
+    aiPaused: false,
+    takenOverBy: '',
+    escalated: false,
+    escalationReason: '',
+    lastChannel: 'email',
+    lastInboundAt: '',
+    lastOutboundAt: '',
+    updatedAt: now,
+  };
+  sheet.appendRow(iaConversationToRow_(conv));
+  return conv;
+}
+
+function saveConversationRecord_(ss, conv) {
+  var sheet = ensureTrackerSheet_(ss, IA_SHEET_NAMES.CONVERSATIONS, IA_HEADERS.CONVERSATIONS);
+  var rowNum = findIaRowById_(sheet, conv.conversationId);
+  if (rowNum !== -1) {
+    sheet.getRange(rowNum, 1, 1, IA_HEADERS.CONVERSATIONS.length).setValues([iaConversationToRow_(conv)]);
+  } else {
+    sheet.appendRow(iaConversationToRow_(conv));
+  }
+}
+
+function appendCommLog_(ss, entry) {
+  var sheet = ensureTrackerSheet_(ss, IA_SHEET_NAMES.COMM_LOGS, IA_HEADERS.COMM_LOGS);
+  var record = {
+    messageId: generateTrackerId_('MSG'),
+    conversationId: entry.conversationId,
+    submissionId: entry.submissionId,
+    stage: entry.stage || 'General',
+    triggerKey: entry.triggerKey || '',
+    direction: entry.direction,
+    channel: entry.channel,
+    senderType: entry.senderType,
+    senderLabel: entry.senderLabel,
+    recipientAddress: entry.recipientAddress,
+    subject: entry.subject || '',
+    body: entry.body || '',
+    deliveryStatus: entry.deliveryStatus || 'sent',
+    externalMessageId: entry.externalMessageId || '',
+    errorMessage: entry.errorMessage || '',
+    createdAt: entry.createdAt || new Date().toISOString(),
+  };
+  sheet.appendRow(iaCommLogToRow_(record));
+  return record;
+}
+
+function hasTriggerKeyBeenSent_(logs, triggerKey) {
+  for (var i = 0; i < logs.length; i++) {
+    if (
+      logs[i].triggerKey === triggerKey &&
+      (logs[i].deliveryStatus === 'sent' ||
+        logs[i].deliveryStatus === 'delivered' ||
+        logs[i].deliveryStatus === 'queued')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function renderTemplate_(template, vars) {
+  var str = String(template || '');
+  // Simple optional section {{#meetUrl}}...{{/meetUrl}}
+  str = str.replace(/\{\{#(\w+)\}\}([\s\S]*?)\{\{\/\1\}\}/g, function (_m, key, inner) {
+    return vars[key] ? inner : '';
+  });
+  return str.replace(/\{\{(\w+)\}\}/g, function (_m, key) {
+    return vars[key] != null ? String(vars[key]) : '';
+  });
+}
+
+function readIaScheduleRows_(sheet) {
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var scheduleId = String(values[r][0] || '').trim();
+    if (!scheduleId) continue;
+    out.push({
+      scheduleId: scheduleId,
+      submissionId: String(values[r][1] || '').trim(),
+      requirementId: String(values[r][2] || '').trim(),
+      recruiterId: String(values[r][3] || '').trim(),
+      candidateName: unescapeCell_(values[r][4]),
+      candidateEmail: unescapeCell_(values[r][5]),
+      candidatePhone: unescapeCell_(values[r][6]),
+      roundName: unescapeCell_(values[r][7]),
+      roundNumber: Math.max(1, parseInt(values[r][8], 10) || 1),
+      startTimeIso: normalizeTimestamp_(values[r][9]),
+      endTimeIso: normalizeTimestamp_(values[r][10]),
+      timezone: unescapeCell_(values[r][11]) || 'UTC',
+      calendarProvider: String(values[r][12] || 'ics_email').trim(),
+      organizerEmail: unescapeCell_(values[r][13]),
+      interviewerName: unescapeCell_(values[r][14]),
+      interviewerEmail: unescapeCell_(values[r][15]),
+      attendeeEmails: unescapeCell_(values[r][16]),
+      externalEventId: String(values[r][17] || '').trim(),
+      calendarEventLink: String(values[r][18] || '').trim(),
+      meetingProvider: String(values[r][19] || 'none').trim(),
+      meetUrl: String(values[r][20] || '').trim(),
+      scheduleStatus: String(values[r][21] || 'Scheduled').trim(),
+      inviteSentAt: normalizeTimestamp_(values[r][22]),
+      icsUid: String(values[r][23] || '').trim(),
+      icsSequence: Math.max(0, parseInt(values[r][24], 10) || 0),
+      notes: unescapeCell_(values[r][25]),
+      linkedInterviewId: String(values[r][26] || '').trim(),
+      createdAt: normalizeTimestamp_(values[r][27]),
+      updatedAt: normalizeTimestamp_(values[r][28]),
+      updatedBy: unescapeCell_(values[r][29]),
+      companyId:
+        (values[r].length > 30 ? String(values[r][30] || '').trim() : '') || DEFAULT_COMPANY_ID,
+    });
+  }
+  return out;
+}
+
+function iaScheduleToRow_(s) {
+  return [
+    s.scheduleId,
+    s.submissionId,
+    s.requirementId,
+    s.recruiterId,
+    sanitizeCell_(s.candidateName),
+    sanitizeCell_(s.candidateEmail),
+    sanitizeCell_(s.candidatePhone),
+    sanitizeCell_(s.roundName),
+    s.roundNumber,
+    s.startTimeIso,
+    s.endTimeIso,
+    sanitizeCell_(s.timezone),
+    s.calendarProvider,
+    sanitizeCell_(s.organizerEmail),
+    sanitizeCell_(s.interviewerName),
+    sanitizeCell_(s.interviewerEmail),
+    sanitizeCell_(s.attendeeEmails),
+    s.externalEventId,
+    s.calendarEventLink,
+    s.meetingProvider,
+    s.meetUrl,
+    s.scheduleStatus,
+    s.inviteSentAt,
+    s.icsUid,
+    s.icsSequence,
+    sanitizeCell_(s.notes),
+    s.linkedInterviewId,
+    s.createdAt,
+    s.updatedAt,
+    sanitizeCell_(s.updatedBy),
+    s.companyId || DEFAULT_COMPANY_ID,
+  ];
+}
+
+function readIaFollowupRulesRows_(sheet) {
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var ruleId = String(values[r][0] || '').trim();
+    if (!ruleId) continue;
+    out.push({
+      ruleId: ruleId,
+      stage: String(values[r][1] || '').trim(),
+      delayMinutes: Math.max(0, parseInt(values[r][2], 10) || 0),
+      channel: String(values[r][3] || 'email').trim(),
+      enabled: String(values[r][4]).toLowerCase() === 'true' || values[r][4] === true,
+      subjectTemplate: unescapeCell_(values[r][5]),
+      templateText: unescapeCell_(values[r][6]),
+      updatedAt: normalizeTimestamp_(values[r][7]),
+      updatedBy: unescapeCell_(values[r][8]),
+      companyId:
+        (values[r].length > 9 ? String(values[r][9] || '').trim() : '') || DEFAULT_COMPANY_ID,
+    });
+  }
+  return out;
+}
+
+function iaRuleToRow_(r) {
+  return [
+    r.ruleId,
+    r.stage,
+    r.delayMinutes,
+    r.channel,
+    r.enabled ? 'true' : 'false',
+    sanitizeCell_(r.subjectTemplate),
+    sanitizeCell_(r.templateText),
+    r.updatedAt,
+    sanitizeCell_(r.updatedBy),
+    r.companyId || DEFAULT_COMPANY_ID,
+  ];
+}
+
+function readIaConsentRows_(sheet) {
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var submissionId = String(values[r][0] || '').trim();
+    if (!submissionId) continue;
+    out.push({
+      submissionId: submissionId,
+      candidateEmail: unescapeCell_(values[r][1]),
+      candidatePhone: unescapeCell_(values[r][2]),
+      emailConsent: String(values[r][3]).toLowerCase() === 'true' || values[r][3] === true,
+      whatsappConsent: String(values[r][4]).toLowerCase() === 'true' || values[r][4] === true,
+      optedOutAt: normalizeTimestamp_(values[r][5]),
+      optOutReason: unescapeCell_(values[r][6]),
+      source: unescapeCell_(values[r][7]),
+      updatedAt: normalizeTimestamp_(values[r][8]),
+      companyId:
+        (values[r].length > 9 ? String(values[r][9] || '').trim() : '') || DEFAULT_COMPANY_ID,
+    });
+  }
+  return out;
+}
+
+function iaConsentToRow_(c) {
+  return [
+    c.submissionId,
+    sanitizeCell_(c.candidateEmail),
+    sanitizeCell_(c.candidatePhone),
+    c.emailConsent ? 'true' : 'false',
+    c.whatsappConsent ? 'true' : 'false',
+    c.optedOutAt,
+    sanitizeCell_(c.optOutReason),
+    sanitizeCell_(c.source),
+    c.updatedAt,
+    c.companyId || DEFAULT_COMPANY_ID,
+  ];
+}
+
+function readIaConversationRows_(sheet) {
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var conversationId = String(values[r][0] || '').trim();
+    if (!conversationId) continue;
+    out.push({
+      conversationId: conversationId,
+      submissionId: String(values[r][1] || '').trim(),
+      requirementId: String(values[r][2] || '').trim(),
+      recruiterId: String(values[r][3] || '').trim(),
+      candidateName: unescapeCell_(values[r][4]),
+      candidateEmail: unescapeCell_(values[r][5]),
+      candidatePhone: unescapeCell_(values[r][6]),
+      currentStage: String(values[r][7] || '').trim(),
+      aiPaused: String(values[r][8]).toLowerCase() === 'true' || values[r][8] === true,
+      takenOverBy: unescapeCell_(values[r][9]),
+      escalated: String(values[r][10]).toLowerCase() === 'true' || values[r][10] === true,
+      escalationReason: unescapeCell_(values[r][11]),
+      lastChannel: String(values[r][12] || 'email').trim(),
+      lastInboundAt: normalizeTimestamp_(values[r][13]),
+      lastOutboundAt: normalizeTimestamp_(values[r][14]),
+      updatedAt: normalizeTimestamp_(values[r][15]),
+      companyId:
+        (values[r].length > 16 ? String(values[r][16] || '').trim() : '') || DEFAULT_COMPANY_ID,
+    });
+  }
+  return out;
+}
+
+function iaConversationToRow_(c) {
+  return [
+    c.conversationId,
+    c.submissionId,
+    c.requirementId,
+    c.recruiterId,
+    sanitizeCell_(c.candidateName),
+    sanitizeCell_(c.candidateEmail),
+    sanitizeCell_(c.candidatePhone),
+    c.currentStage,
+    c.aiPaused ? 'true' : 'false',
+    sanitizeCell_(c.takenOverBy),
+    c.escalated ? 'true' : 'false',
+    sanitizeCell_(c.escalationReason),
+    c.lastChannel,
+    c.lastInboundAt,
+    c.lastOutboundAt,
+    c.updatedAt,
+    c.companyId || DEFAULT_COMPANY_ID,
+  ];
+}
+
+function readIaCommLogRows_(sheet) {
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var messageId = String(values[r][0] || '').trim();
+    if (!messageId) continue;
+    out.push({
+      messageId: messageId,
+      conversationId: String(values[r][1] || '').trim(),
+      submissionId: String(values[r][2] || '').trim(),
+      stage: String(values[r][3] || '').trim(),
+      triggerKey: String(values[r][4] || '').trim(),
+      direction: String(values[r][5] || 'outbound').trim(),
+      channel: String(values[r][6] || 'email').trim(),
+      senderType: String(values[r][7] || 'ai').trim(),
+      senderLabel: unescapeCell_(values[r][8]),
+      recipientAddress: unescapeCell_(values[r][9]),
+      subject: unescapeCell_(values[r][10]),
+      body: unescapeCell_(values[r][11]),
+      deliveryStatus: String(values[r][12] || 'sent').trim(),
+      externalMessageId: String(values[r][13] || '').trim(),
+      errorMessage: unescapeCell_(values[r][14]),
+      createdAt: normalizeTimestamp_(values[r][15]),
+      companyId:
+        (values[r].length > 16 ? String(values[r][16] || '').trim() : '') || DEFAULT_COMPANY_ID,
+    });
+  }
+  return out;
+}
+
+function iaCommLogToRow_(l) {
+  return [
+    l.messageId,
+    l.conversationId,
+    l.submissionId,
+    l.stage,
+    l.triggerKey,
+    l.direction,
+    l.channel,
+    l.senderType,
+    sanitizeCell_(l.senderLabel),
+    sanitizeCell_(l.recipientAddress),
+    sanitizeCell_(l.subject),
+    sanitizeCell_(l.body),
+    l.deliveryStatus,
+    l.externalMessageId,
+    sanitizeCell_(l.errorMessage),
+    l.createdAt,
+    l.companyId || DEFAULT_COMPANY_ID,
+  ];
+}
+
+function findIaRowById_(sheet, id) {
+  var values = sheet.getDataRange().getValues();
+  for (var r = 1; r < values.length; r++) {
+    if (String(values[r][0] || '').trim() === id) {
+      return r + 1;
+    }
+  }
+  return -1;
+}
+
+function parseEmailList_(raw) {
+  var items = Array.isArray(raw) ? raw : String(raw || '').split(/[,;\n]+/);
+  var valid = [];
+  for (var i = 0; i < items.length; i++) {
+    var em = normalizeEmail_(items[i]);
+    if (isValidEmail_(em)) valid.push(em);
+  }
+  return dedupeEmails_(valid);
+}
+
+function dedupeEmails_(list) {
+  var seen = {};
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var em = normalizeEmail_(list[i]);
+    if (em && !seen[em]) {
+      seen[em] = true;
+      out.push(em);
+    }
+  }
+  return out;
+}
+
+function iaCleanText_(val, maxLen) {
+  return String(val == null ? '' : val).replace(/[\r\n]+/g, ' ').trim().slice(0, maxLen || 200);
+}
+
+function iaCleanMultiline_(val, maxLen) {
+  return String(val == null ? '' : val).trim().slice(0, maxLen || 2000);
+}
+
+function iaCleanUrl_(val) {
+  var s = String(val == null ? '' : val).trim();
+  if (!s) return '';
+  if (/^https?:\/\/\S+$/i.test(s)) return s.slice(0, 500);
+  throw trackerError_('VALIDATION_ERROR', 'Meeting URL must start with https:// or http://.');
+}
+
+function iaResolveTimeZone_(rawTz) {
+  var candidate = String(rawTz || 'Asia/Kolkata').trim() || 'UTC';
+  try {
+    if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+      new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+      return candidate;
+    }
+  } catch (e) {
+    return 'UTC';
+  }
+  return candidate;
+}
+
+function iaGetWallClockParts_(isoStr, rawTz) {
+  var d = new Date(isoStr);
+  if (isNaN(d.getTime())) return null;
+  var tz = iaResolveTimeZone_(rawTz);
+  var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
+  if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+    try {
+      var dtf = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      });
+      var parts = dtf.formatToParts(d);
+      var map = {};
+      for (var i = 0; i < parts.length; i++) {
+        if (parts[i].type !== 'literal') map[parts[i].type] = Number(parts[i].value);
+      }
+      var hr = map.hour === 24 ? 0 : (map.hour || 0);
+      return {
+        year: map.year || d.getUTCFullYear(),
+        month: map.month || (d.getUTCMonth() + 1),
+        day: map.day || d.getUTCDate(),
+        hour: hr,
+        minute: map.minute || 0,
+        second: map.second || 0,
+        tz: tz,
+      };
+    } catch (e) {
+      // Fallback below
+    }
+  }
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+    second: d.getUTCSeconds(),
+    tz: tz,
+  };
+}
+
+function iaFormatWallClockDateTime_(isoStr, rawTz) {
+  var p = iaGetWallClockParts_(isoStr, rawTz);
+  if (!p) return String(isoStr || '').replace(/Z$/, '');
+  var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
+  return p.year + '-' + pad2(p.month) + '-' + pad2(p.day) + 'T' + pad2(p.hour) + ':' + pad2(p.minute) + ':' + pad2(p.second);
+}
+
+function iaFormatDateKeyInTimeZone_(isoStr, rawTz) {
+  var p = iaGetWallClockParts_(isoStr, rawTz);
+  if (!p) return '';
+  var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
+  return p.year + '-' + pad2(p.month) + '-' + pad2(p.day);
+}
+
+function iaFormatReadableDateTimeRange_(startIso, endIso, rawTz) {
+  var tz = iaResolveTimeZone_(rawTz);
+  var s = new Date(startIso);
+  if (isNaN(s.getTime())) return String(startIso || '') + ' (' + tz + ')';
+  if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+    try {
+      var startStr = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(s);
+      var e = new Date(endIso);
+      var endStr = isNaN(e.getTime())
+        ? ''
+        : new Intl.DateTimeFormat('en-US', {
+            timeZone: tz,
+            hour: 'numeric',
+            minute: '2-digit',
+          }).format(e);
+      return startStr + (endStr ? ' – ' + endStr : '') + ' (' + tz + ')';
+    } catch (e) {
+      // Fallback below
+    }
+  }
+  return iaFormatWallClockDateTime_(startIso, tz) + (endIso ? ' – ' + iaFormatWallClockDateTime_(endIso, tz) : '') + ' (' + tz + ')';
+}
+
+function iaGetTimeZoneOffsetMs_(utcMs, tz) {
+  var p = iaGetWallClockParts_(new Date(utcMs).toISOString(), tz);
+  if (!p) return 0;
+  var asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  var wholeSecUtc = Math.floor(utcMs / 1000) * 1000;
+  return asUtc - wholeSecUtc;
+}
+
+function iaNormalizeScheduleDatetime_(val, rawTz) {
+  var s = String(val == null ? '' : val).trim();
+  if (!s) return '';
+  // Zone-less wall-clock timestamp (e.g. "2026-12-29T08:00"): interpret strictly in rawTz
+  var localMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (localMatch) {
+    var tz = iaResolveTimeZone_(rawTz);
+    var wallAsUtc = Date.UTC(
+      Number(localMatch[1]),
+      Number(localMatch[2]) - 1,
+      Number(localMatch[3]),
+      Number(localMatch[4]),
+      Number(localMatch[5]),
+      Number(localMatch[6] || '0')
+    );
+    var firstOff = iaGetTimeZoneOffsetMs_(wallAsUtc, tz);
+    var guess = wallAsUtc - firstOff;
+    var secondOff = iaGetTimeZoneOffsetMs_(guess, tz);
+    return new Date(wallAsUtc - secondOff).toISOString();
+  }
+  return iaNormalizeIsoDatetime_(s);
+}
+
+function iaNormalizeIsoDatetime_(val) {
+  var s = String(val == null ? '' : val).trim();
+  if (!s) return '';
+  var d = new Date(s);
+  if (isNaN(d.getTime())) return '';
+  return d.toISOString();
+}
+
+function iaEscapeHtml_(val) {
+  return String(val == null ? '' : val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function getIaCompanyName_() {
+  return PropertiesService.getScriptProperties().getProperty('COMPANY_NAME') || 'Credence Bright Labs';
+}
+
+/* -------------------------------------------------------------------------- */
+/*                     Phase 2 Multi-Tenant Migration                         */
+/* -------------------------------------------------------------------------- */
+
+function getIaPhase2Specs_() {
+  return [
+    { sheetName: IA_SHEET_NAMES.CALENDAR_META, headers: IA_HEADERS.CALENDAR_META },
+    { sheetName: IA_SHEET_NAMES.SCHEDULES, headers: IA_HEADERS.SCHEDULES },
+    { sheetName: IA_SHEET_NAMES.FOLLOWUP_RULES, headers: IA_HEADERS.FOLLOWUP_RULES },
+    { sheetName: IA_SHEET_NAMES.CONSENTS, headers: IA_HEADERS.CONSENTS },
+    { sheetName: IA_SHEET_NAMES.CONVERSATIONS, headers: IA_HEADERS.CONVERSATIONS },
+    { sheetName: IA_SHEET_NAMES.COMM_LOGS, headers: IA_HEADERS.COMM_LOGS },
+  ];
+}
+
+function dryRunPhase2InterviewAutomation_(ss) {
+  return inspectModuleCompanyIdTabs_(ss || getTrackerSpreadsheet_(), getIaPhase2Specs_());
+}
+
+function migratePhase2InterviewAutomation_(ss) {
+  var spreadsheet = ss || getTrackerSpreadsheet_();
+  var subCompanyMap = {};
+  var subSheet = spreadsheet.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
+  if (subSheet) {
+    var subs = readProfileSubmissionRows_(subSheet);
+    for (var i = 0; i < subs.length; i++) {
+      subCompanyMap[subs[i].submissionId] = subs[i].companyId || DEFAULT_COMPANY_ID;
+    }
+  }
+  var userCompanyMap = {};
+  var userSheet = spreadsheet.getSheetByName(TRACKER_SHEET_NAMES.USERS);
+  if (userSheet) {
+    var users = readUsersRows_(userSheet);
+    for (var u = 0; u < users.length; u++) {
+      userCompanyMap[users[u].userId] = users[u].companyId || DEFAULT_COMPANY_ID;
+    }
+  }
+  return backfillModuleCompanyIdTabs_(spreadsheet, getIaPhase2Specs_(), function (sheetName, row) {
+    if (sheetName === IA_SHEET_NAMES.CALENDAR_META) {
+      return userCompanyMap[String(row[1] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    if (sheetName === IA_SHEET_NAMES.SCHEDULES || sheetName === IA_SHEET_NAMES.CONVERSATIONS) {
+      return subCompanyMap[String(row[1] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    if (sheetName === IA_SHEET_NAMES.CONSENTS) {
+      return subCompanyMap[String(row[0] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    if (sheetName === IA_SHEET_NAMES.COMM_LOGS) {
+      return subCompanyMap[String(row[2] || '').trim()] || DEFAULT_COMPANY_ID;
+    }
+    return DEFAULT_COMPANY_ID;
+  });
+}

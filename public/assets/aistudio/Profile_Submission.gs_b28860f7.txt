@@ -1,0 +1,2127 @@
+/**
+ * Credence TA360 — Profile Submission Management Module (Google Apps Script)
+ *
+ * Save this file as `ProfileSubmissions.gs` in your existing Google Apps Script project
+ * alongside `Code.gs` and `Tracker.gs`.
+ *
+ * Preserves all existing candidate registration sheets, Drive folders, Daily_Targets,
+ * Monthly_Targets, Daily_Submissions, and OTP authentication handlers untouched.
+ *
+ * New Google Sheets tabs (created idempotently by `setupTrackerSheets()` / `setupProfileSubmissionSheets_()`):
+ * 1. `Profile_Submissions` (A1:Y1 — column Y `location` added as optional trailing column)
+ * 2. `Profile_Stage_History` (A1:J1)
+ * 3. `Resume_Text_Cache` (A1:I1 — caches extracted PDF/DOCX resume text keyed by Drive file ID)
+ *
+ * Optional Script Properties:
+ * - `PROFILE_RESUMES_DRIVE_FOLDER_ID` (or reuses existing `RESUME_FOLDER_ID` if present;
+ *   otherwise creates a dedicated `Credence_TA360_Profile_Resumes` folder once and saves its ID).
+ * - `GEMINI_API_KEY` (optional fallback for static SPA prod when `/api/tracker/match-candidates` is unavailable).
+ * - `GEMINI_MODEL` (optional; defaults to `gemini-2.5-flash`).
+ */
+
+var PROFILE_SHEET_NAMES = {
+  SUBMISSIONS: 'Profile_Submissions',
+  STAGE_HISTORY: 'Profile_Stage_History',
+  RESUME_TEXT_CACHE: 'Resume_Text_Cache',
+};
+
+var PROFILE_HEADERS = {
+  SUBMISSIONS: [
+    'submissionId',
+    'requirementId',
+    'recruiterId',
+    'candidateName',
+    'mobile',
+    'email',
+    'totalExperience',
+    'currentCompany',
+    'currentCtc',
+    'expectedCtc',
+    'noticePeriod',
+    'resumeFileName',
+    'resumeFileId',
+    'resumeUrl',
+    'remarks',
+    'shortlistStatus',
+    'interviewStatus',
+    'selectionStatus',
+    'offerStatus',
+    'doj',
+    'sourceRegistrationId',
+    'createdAt',
+    'updatedAt',
+    'updatedBy',
+    'location',
+  ],
+  STAGE_HISTORY: [
+    'historyId',
+    'submissionId',
+    'requirementId',
+    'recruiterId',
+    'field',
+    'previousValue',
+    'newValue',
+    'changedAt',
+    'changedBy',
+    'notes',
+  ],
+  RESUME_TEXT_CACHE: [
+    'resumeFileId',
+    'resumeFileName',
+    'mimeType',
+    'fileUpdatedAt',
+    'fileSizeBytes',
+    'extractedText',
+    'extractionStatus',
+    'extractionMessage',
+    'extractedAt',
+  ],
+};
+
+var PROFILE_STAGE_ENUMS = {
+  shortlistStatus: ['Pending', 'Shortlisted', 'Rejected'],
+  interviewStatus: ['Pending', 'Interviewed', 'Not Interviewed'],
+  selectionStatus: ['Pending', 'Selected', 'Not Selected'],
+  offerStatus: ['Pending', 'Offered', 'Not Offered'],
+};
+
+var PROFILE_RESUME_MAX_BYTES = 1 * 1024 * 1024; // 1 MB (matches public registration rule)
+
+/**
+ * Called by `dispatchTrackerAction_` in `Tracker.gs`.
+ * Returns ContentService TextOutput when `action` starts with `tracker.profile.`,
+ * or null otherwise.
+ */
+function dispatchProfileSubmissionAction_(action, body) {
+  if (!action || action.indexOf('tracker.profile.') !== 0) {
+    return null;
+  }
+
+  try {
+    if (action === 'tracker.profile.create') {
+      var createAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileCreate_(body.profile || body, createAuth),
+      });
+    }
+
+    if (action === 'tracker.profile.update') {
+      var updateAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileUpdate_(body.profile || body, updateAuth),
+      });
+    }
+
+    if (action === 'tracker.profile.list') {
+      var listAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileList_(body.filters || body, listAuth),
+      });
+    }
+
+    if (action === 'tracker.profile.getById') {
+      var getAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileGetById_(body.submissionId || body, getAuth),
+      });
+    }
+
+    if (action === 'tracker.profile.listByRequirement') {
+      var reqAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileListByRequirement_(body.requirementId || body, reqAuth),
+      });
+    }
+
+    if (action === 'tracker.profile.updateStage') {
+      var stageAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileUpdateStage_(body.stageUpdate || body, stageAuth),
+      });
+    }
+
+    if (action === 'tracker.profile.getStageHistory') {
+      var histAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileGetStageHistory_(body.submissionId || body, histAuth),
+      });
+    }
+
+    if (action === 'tracker.profile.getSummary') {
+      var sumAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileGetSummary_(body.filters || body, sumAuth),
+      });
+    }
+
+    if (action === 'tracker.profile.getResumeCorpus') {
+      var corpusAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileGetResumeCorpus_(body, corpusAuth),
+      });
+    }
+
+    if (action === 'tracker.profile.matchCandidates') {
+      var matchAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileMatchCandidates_(body, matchAuth),
+      });
+    }
+
+    if (action === 'tracker.profile.parseResume') {
+      var parseAuth = authorizeTracker_(body, ['Admin', 'Recruiter']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleProfileParseResume_(body.resume || body, parseAuth),
+      });
+    }
+
+    return trackerJsonResponse_({
+      success: false,
+      code: 'UNKNOWN_ACTION',
+      message: 'Unsupported profile submission action: ' + action,
+    });
+  } catch (err) {
+    return trackerJsonResponse_({
+      success: false,
+      code: err && err.trackerCode ? err.trackerCode : 'PROFILE_SUBMISSION_ERROR',
+      message: err && err.message ? err.message : 'Unexpected profile submission error.',
+    });
+  }
+}
+
+/**
+ * Idempotently creates `Profile_Submissions`, `Profile_Stage_History`, and `Resume_Text_Cache` sheets.
+ * Called automatically from `setupTrackerSheets()`.
+ */
+function setupProfileSubmissionSheets_(ss) {
+  var spreadsheet = ss || getTrackerSpreadsheet_();
+  ensureTrackerSheet_(spreadsheet, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+  ensureTrackerSheet_(spreadsheet, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
+  ensureTrackerSheet_(spreadsheet, PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE, PROFILE_HEADERS.RESUME_TEXT_CACHE);
+}
+
+/* -------------------------------------------------------------------------- */
+/*                               Action Handlers                              */
+/* -------------------------------------------------------------------------- */
+
+function handleProfileCreate_(input, auth) {
+  if (!input || typeof input !== 'object') {
+    throw trackerError_('VALIDATION_ERROR', 'Candidate profile payload is required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+
+    var users = readUsersRows_(usersSheet);
+    var requirements = readRequirementsRows_(reqSheet);
+
+    var requirementId = String(input.requirementId || '').trim();
+    if (!requirementId) {
+      throw trackerError_('VALIDATION_ERROR', 'Requirement ID is required.');
+    }
+
+    var requirement = findRequirementById_(requirements, requirementId);
+    if (!requirement) {
+      throw trackerError_('NOT_FOUND', 'Requirement not found: ' + requirementId);
+    }
+
+    // Determine recruiterId strictly from authenticated session for Recruiters
+    var recruiterId = auth.role === 'Recruiter'
+      ? auth.userId
+      : String(input.recruiterId || auth.userId).trim();
+
+    if (auth.role === 'Recruiter') {
+      if (input.recruiterId && String(input.recruiterId).trim() !== auth.userId) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Recruiters can only submit candidate profiles under their own account.'
+        );
+      }
+      if (requirement.assignedRecruiterIds.indexOf(auth.userId) === -1) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'You are not assigned to requirement ' + requirementId + '.'
+        );
+      }
+      if (requirement.status !== 'Open') {
+        throw trackerError_(
+          'VALIDATION_ERROR',
+          'Cannot submit profiles for a requirement that is ' + requirement.status + '.'
+        );
+      }
+    } else {
+      var recruiterObj = findUserById_(users, recruiterId);
+      if (!recruiterObj) {
+        throw trackerError_('VALIDATION_ERROR', 'Selected recruiter account not found.');
+      }
+    }
+
+    var fields = validateProfileFields_(input, true);
+    var existing = readProfileSubmissionRows_(profileSheet);
+
+    assertNoDuplicateProfile_(existing, requirementId, fields.email, fields.mobile, null);
+
+    var resumeMeta = { resumeFileName: '', resumeFileId: '', resumeUrl: '' };
+    if (input.resume && typeof input.resume === 'object' && input.resume.base64Content) {
+      resumeMeta = saveProfileResumeToDrive_(input.resume, fields.candidateName, requirementId);
+    }
+
+    var now = new Date().toISOString();
+    var submissionId = generateTrackerId_('PRF');
+    var updatedBy = formatActorLabel_(auth);
+    var sourceRegistrationId = String(input.sourceRegistrationId || '').trim();
+
+    var record = {
+      submissionId: submissionId,
+      requirementId: requirementId,
+      recruiterId: recruiterId,
+      candidateName: fields.candidateName,
+      mobile: fields.mobile,
+      email: fields.email,
+      totalExperience: fields.totalExperience,
+      currentCompany: fields.currentCompany,
+      currentCtc: fields.currentCtc,
+      expectedCtc: fields.expectedCtc,
+      noticePeriod: fields.noticePeriod,
+      resumeFileName: resumeMeta.resumeFileName,
+      resumeFileId: resumeMeta.resumeFileId,
+      resumeUrl: resumeMeta.resumeUrl,
+      remarks: fields.remarks,
+      shortlistStatus: 'Pending',
+      interviewStatus: 'Pending',
+      selectionStatus: 'Pending',
+      offerStatus: 'Pending',
+      doj: '',
+      sourceRegistrationId: sourceRegistrationId,
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: updatedBy,
+      location: fields.location,
+    };
+
+    profileSheet.appendRow(profileRecordToRow_(record));
+    return { profile: record };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleProfileUpdate_(input, auth) {
+  if (!input || typeof input !== 'object') {
+    throw trackerError_('VALIDATION_ERROR', 'Candidate profile payload is required.');
+  }
+
+  var submissionId = String(input.submissionId || '').trim();
+  if (!submissionId) {
+    throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var existing = readProfileSubmissionRows_(profileSheet);
+
+    var matchIdx = findProfileIndexById_(existing, submissionId);
+    if (matchIdx === -1) {
+      throw trackerError_('NOT_FOUND', 'Profile submission not found: ' + submissionId);
+    }
+
+    var current = existing[matchIdx];
+    if (auth.role === 'Recruiter' && current.recruiterId !== auth.userId) {
+      throw trackerError_('FORBIDDEN', 'You can only edit your own submitted profiles.');
+    }
+
+    // Merge only permitted candidate fields (preserve submissionId, requirementId, recruiterId, createdAt, stages)
+    var merged = {
+      candidateName: input.candidateName !== undefined ? input.candidateName : current.candidateName,
+      mobile: input.mobile !== undefined ? input.mobile : current.mobile,
+      email: input.email !== undefined ? input.email : current.email,
+      totalExperience: input.totalExperience !== undefined ? input.totalExperience : current.totalExperience,
+      currentCompany: input.currentCompany !== undefined ? input.currentCompany : current.currentCompany,
+      currentCtc: input.currentCtc !== undefined ? input.currentCtc : current.currentCtc,
+      expectedCtc: input.expectedCtc !== undefined ? input.expectedCtc : current.expectedCtc,
+      noticePeriod: input.noticePeriod !== undefined ? input.noticePeriod : current.noticePeriod,
+      remarks: input.remarks !== undefined ? input.remarks : current.remarks,
+      location: input.location !== undefined ? input.location : current.location,
+    };
+
+    var fields = validateProfileFields_(merged, true);
+    assertNoDuplicateProfile_(existing, current.requirementId, fields.email, fields.mobile, current.submissionId);
+
+    var resumeMeta = {
+      resumeFileName: current.resumeFileName,
+      resumeFileId: current.resumeFileId,
+      resumeUrl: current.resumeUrl,
+    };
+    if (input.resume && typeof input.resume === 'object' && input.resume.base64Content) {
+      resumeMeta = saveProfileResumeToDrive_(input.resume, fields.candidateName, current.requirementId);
+    }
+
+    var now = new Date().toISOString();
+    var updated = {
+      submissionId: current.submissionId,
+      requirementId: current.requirementId,
+      recruiterId: current.recruiterId,
+      candidateName: fields.candidateName,
+      mobile: fields.mobile,
+      email: fields.email,
+      totalExperience: fields.totalExperience,
+      currentCompany: fields.currentCompany,
+      currentCtc: fields.currentCtc,
+      expectedCtc: fields.expectedCtc,
+      noticePeriod: fields.noticePeriod,
+      resumeFileName: resumeMeta.resumeFileName,
+      resumeFileId: resumeMeta.resumeFileId,
+      resumeUrl: resumeMeta.resumeUrl,
+      remarks: fields.remarks,
+      shortlistStatus: current.shortlistStatus,
+      interviewStatus: current.interviewStatus,
+      selectionStatus: current.selectionStatus,
+      offerStatus: current.offerStatus,
+      doj: current.doj,
+      sourceRegistrationId: current.sourceRegistrationId,
+      createdAt: current.createdAt,
+      updatedAt: now,
+      updatedBy: formatActorLabel_(auth),
+      location: fields.location,
+    };
+
+    var rowNumber = findProfileSheetRowNumber_(profileSheet, current.submissionId);
+    if (rowNumber === -1) {
+      throw trackerError_('NOT_FOUND', 'Unable to locate row for ' + submissionId);
+    }
+    profileSheet
+      .getRange(rowNumber, 1, 1, PROFILE_HEADERS.SUBMISSIONS.length)
+      .setValues([profileRecordToRow_(updated)]);
+
+    return { profile: updated };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleProfileList_(filters, auth) {
+  var ss = getTrackerSpreadsheet_();
+  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+  var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+  var allProfiles = readProfileSubmissionRows_(profileSheet);
+
+  var reqRecruiterId = filters && filters.recruiterId ? String(filters.recruiterId).trim() : '';
+  var reqRequirementId = filters && filters.requirementId ? String(filters.requirementId).trim() : '';
+
+  if (auth.role === 'Recruiter') {
+    if (reqRecruiterId && reqRecruiterId !== auth.userId) {
+      throw trackerError_('FORBIDDEN', 'Recruiters can only access their own submitted profiles.');
+    }
+    if (reqRequirementId) {
+      var requirements = readRequirementsRows_(reqSheet);
+      var reqObj = findRequirementById_(requirements, reqRequirementId);
+      if (!reqObj || reqObj.assignedRecruiterIds.indexOf(auth.userId) === -1) {
+        throw trackerError_('FORBIDDEN', 'You are not assigned to requirement ' + reqRequirementId + '.');
+      }
+    }
+  }
+
+  var filtered = filterProfiles_(allProfiles, filters || {}, auth);
+  filtered.sort(function (a, b) {
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
+
+  return { profiles: filtered };
+}
+
+function handleProfileGetById_(rawInput, auth) {
+  var submissionId = typeof rawInput === 'string'
+    ? rawInput.trim()
+    : String((rawInput && rawInput.submissionId) || '').trim();
+
+  if (!submissionId) {
+    throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
+  }
+
+  var ss = getTrackerSpreadsheet_();
+  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+  var historySheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
+
+  var allProfiles = readProfileSubmissionRows_(profileSheet);
+  var idx = findProfileIndexById_(allProfiles, submissionId);
+  if (idx === -1) {
+    throw trackerError_('NOT_FOUND', 'Profile submission not found.');
+  }
+
+  var profile = allProfiles[idx];
+  if (auth.role === 'Recruiter' && profile.recruiterId !== auth.userId) {
+    throw trackerError_('FORBIDDEN', 'You are not authorized to view this candidate profile.');
+  }
+
+  var history = readStageHistoryRows_(historySheet).filter(function (h) {
+    return h.submissionId === submissionId;
+  });
+  history.sort(function (a, b) {
+    return String(b.changedAt || '').localeCompare(String(a.changedAt || ''));
+  });
+
+  return { profile: profile, history: history };
+}
+
+function handleProfileListByRequirement_(rawInput, auth) {
+  var requirementId = typeof rawInput === 'string'
+    ? rawInput.trim()
+    : String((rawInput && rawInput.requirementId) || '').trim();
+
+  if (!requirementId) {
+    throw trackerError_('VALIDATION_ERROR', 'requirementId is required.');
+  }
+
+  var ss = getTrackerSpreadsheet_();
+  var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+
+  var requirements = readRequirementsRows_(reqSheet);
+  var requirement = findRequirementById_(requirements, requirementId);
+  if (!requirement) {
+    throw trackerError_('NOT_FOUND', 'Requirement not found: ' + requirementId);
+  }
+
+  if (auth.role === 'Recruiter' && requirement.assignedRecruiterIds.indexOf(auth.userId) === -1) {
+    throw trackerError_('FORBIDDEN', 'You are not assigned to requirement ' + requirementId + '.');
+  }
+
+  var profiles = readProfileSubmissionRows_(profileSheet).filter(function (p) {
+    if (p.requirementId !== requirementId) return false;
+    if (auth.role === 'Recruiter' && p.recruiterId !== auth.userId) return false;
+    return true;
+  });
+
+  profiles.sort(function (a, b) {
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
+
+  return {
+    requirementId: requirementId,
+    counts: computeStageCounts_(profiles),
+    profiles: profiles,
+  };
+}
+
+function handleProfileUpdateStage_(input, auth) {
+  if (!input || typeof input !== 'object') {
+    throw trackerError_('VALIDATION_ERROR', 'Stage update payload is required.');
+  }
+
+  var submissionId = String(input.submissionId || '').trim();
+  if (!submissionId) {
+    throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var ss = getTrackerSpreadsheet_();
+    var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var historySheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
+
+    var existing = readProfileSubmissionRows_(profileSheet);
+    var idx = findProfileIndexById_(existing, submissionId);
+    if (idx === -1) {
+      throw trackerError_('NOT_FOUND', 'Profile submission not found: ' + submissionId);
+    }
+
+    var current = existing[idx];
+    if (auth.role === 'Recruiter' && current.recruiterId !== auth.userId) {
+      throw trackerError_('FORBIDDEN', 'You can only update stages on your own submitted profiles.');
+    }
+
+    var notes = String(input.notes || '').trim();
+    var now = new Date().toISOString();
+    var actor = formatActorLabel_(auth);
+    var changedEntries = [];
+
+    var updated = {
+      submissionId: current.submissionId,
+      requirementId: current.requirementId,
+      recruiterId: current.recruiterId,
+      candidateName: current.candidateName,
+      mobile: current.mobile,
+      email: current.email,
+      totalExperience: current.totalExperience,
+      currentCompany: current.currentCompany,
+      currentCtc: current.currentCtc,
+      expectedCtc: current.expectedCtc,
+      noticePeriod: current.noticePeriod,
+      resumeFileName: current.resumeFileName,
+      resumeFileId: current.resumeFileId,
+      resumeUrl: current.resumeUrl,
+      remarks: current.remarks,
+      shortlistStatus: current.shortlistStatus,
+      interviewStatus: current.interviewStatus,
+      selectionStatus: current.selectionStatus,
+      offerStatus: current.offerStatus,
+      doj: current.doj,
+      sourceRegistrationId: current.sourceRegistrationId,
+      createdAt: current.createdAt,
+      updatedAt: now,
+      updatedBy: actor,
+      location: current.location,
+    };
+
+    var stageKeys = ['shortlistStatus', 'interviewStatus', 'selectionStatus', 'offerStatus'];
+    for (var i = 0; i < stageKeys.length; i++) {
+      var key = stageKeys[i];
+      if (input[key] !== undefined && input[key] !== null && String(input[key]).trim() !== '') {
+        var nextVal = String(input[key]).trim();
+        var allowed = PROFILE_STAGE_ENUMS[key];
+        if (allowed.indexOf(nextVal) === -1) {
+          throw trackerError_(
+            'VALIDATION_ERROR',
+            'Invalid value "' + nextVal + '" for ' + key + '. Allowed: ' + allowed.join(', ')
+          );
+        }
+        if (nextVal !== current[key]) {
+          changedEntries.push({
+            historyId: generateTrackerId_('HST'),
+            submissionId: current.submissionId,
+            requirementId: current.requirementId,
+            recruiterId: current.recruiterId,
+            field: key,
+            previousValue: current[key],
+            newValue: nextVal,
+            changedAt: now,
+            changedBy: actor,
+            notes: notes,
+          });
+          updated[key] = nextVal;
+        }
+      }
+    }
+
+    if (input.doj !== undefined) {
+      var rawDoj = String(input.doj == null ? '' : input.doj).trim();
+      var normalizedDoj = '';
+      if (rawDoj !== '') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDoj)) {
+          throw trackerError_('VALIDATION_ERROR', 'DOJ must be formatted as YYYY-MM-DD.');
+        }
+        normalizedDoj = rawDoj;
+      }
+      if (normalizedDoj !== current.doj) {
+        changedEntries.push({
+          historyId: generateTrackerId_('HST'),
+          submissionId: current.submissionId,
+          requirementId: current.requirementId,
+          recruiterId: current.recruiterId,
+          field: 'doj',
+          previousValue: current.doj,
+          newValue: normalizedDoj,
+          changedAt: now,
+          changedBy: actor,
+          notes: notes,
+        });
+        updated.doj = normalizedDoj;
+      }
+    }
+
+    if (changedEntries.length === 0) {
+      var unchangedHistory = readStageHistoryRows_(historySheet).filter(function (h) {
+        return h.submissionId === submissionId;
+      });
+      unchangedHistory.sort(function (a, b) {
+        return String(b.changedAt || '').localeCompare(String(a.changedAt || ''));
+      });
+      return { profile: current, history: unchangedHistory, changedCount: 0 };
+    }
+
+    var rowNumber = findProfileSheetRowNumber_(profileSheet, current.submissionId);
+    if (rowNumber === -1) {
+      throw trackerError_('NOT_FOUND', 'Unable to locate row for ' + submissionId);
+    }
+    profileSheet
+      .getRange(rowNumber, 1, 1, PROFILE_HEADERS.SUBMISSIONS.length)
+      .setValues([profileRecordToRow_(updated)]);
+
+    for (var j = 0; j < changedEntries.length; j++) {
+      var entry = changedEntries[j];
+      historySheet.appendRow([
+        entry.historyId,
+        entry.submissionId,
+        entry.requirementId,
+        entry.recruiterId,
+        entry.field,
+        sanitizeCell_(entry.previousValue),
+        sanitizeCell_(entry.newValue),
+        entry.changedAt,
+        sanitizeCell_(entry.changedBy),
+        sanitizeCell_(entry.notes),
+      ]);
+    }
+
+    var fullHistory = readStageHistoryRows_(historySheet).filter(function (h) {
+      return h.submissionId === submissionId;
+    });
+    fullHistory.sort(function (a, b) {
+      return String(b.changedAt || '').localeCompare(String(a.changedAt || ''));
+    });
+
+    return {
+      profile: updated,
+      history: fullHistory,
+      changedCount: changedEntries.length,
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleProfileGetStageHistory_(rawInput, auth) {
+  var submissionId = typeof rawInput === 'string'
+    ? rawInput.trim()
+    : String((rawInput && rawInput.submissionId) || '').trim();
+
+  if (!submissionId) {
+    throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
+  }
+
+  var ss = getTrackerSpreadsheet_();
+  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+  var historySheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.STAGE_HISTORY, PROFILE_HEADERS.STAGE_HISTORY);
+
+  var allProfiles = readProfileSubmissionRows_(profileSheet);
+  var idx = findProfileIndexById_(allProfiles, submissionId);
+  if (idx === -1) {
+    throw trackerError_('NOT_FOUND', 'Profile submission not found.');
+  }
+
+  if (auth.role === 'Recruiter' && allProfiles[idx].recruiterId !== auth.userId) {
+    throw trackerError_('FORBIDDEN', 'You are not authorized to view stage history for this profile.');
+  }
+
+  var history = readStageHistoryRows_(historySheet).filter(function (h) {
+    return h.submissionId === submissionId;
+  });
+  history.sort(function (a, b) {
+    return String(b.changedAt || '').localeCompare(String(a.changedAt || ''));
+  });
+
+  return { submissionId: submissionId, history: history };
+}
+
+function handleProfileGetSummary_(filters, auth) {
+  var ss = getTrackerSpreadsheet_();
+  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+  var reqRecruiterId = filters && filters.recruiterId ? String(filters.recruiterId).trim() : '';
+
+  if (auth.role === 'Recruiter' && reqRecruiterId && reqRecruiterId !== auth.userId) {
+    throw trackerError_('FORBIDDEN', 'Recruiters can only view their own submission summary.');
+  }
+
+  var allProfiles = readProfileSubmissionRows_(profileSheet);
+  var filtered = filterProfiles_(allProfiles, filters || {}, auth);
+
+  var byRecruiterMap = {};
+  var byRequirementMap = {};
+  var trackingMap = {};
+
+  for (var i = 0; i < filtered.length; i++) {
+    var p = filtered[i];
+
+    if (!byRecruiterMap[p.recruiterId]) {
+      byRecruiterMap[p.recruiterId] = [];
+    }
+    byRecruiterMap[p.recruiterId].push(p);
+
+    if (!byRequirementMap[p.requirementId]) {
+      byRequirementMap[p.requirementId] = [];
+    }
+    byRequirementMap[p.requirementId].push(p);
+
+    var dateOnly = String(p.createdAt || '').slice(0, 10) || 'Unknown';
+    var trackKey = dateOnly + '::' + p.recruiterId;
+    if (!trackingMap[trackKey]) {
+      trackingMap[trackKey] = {
+        date: dateOnly,
+        recruiterId: p.recruiterId,
+        latestTimestamp: p.createdAt,
+        profiles: [],
+      };
+    }
+    trackingMap[trackKey].profiles.push(p);
+    if (String(p.createdAt || '') > String(trackingMap[trackKey].latestTimestamp || '')) {
+      trackingMap[trackKey].latestTimestamp = p.createdAt;
+    }
+  }
+
+  var byRecruiter = Object.keys(byRecruiterMap).map(function (rid) {
+    var counts = computeStageCounts_(byRecruiterMap[rid]);
+    counts.recruiterId = rid;
+    return counts;
+  });
+
+  var byRequirement = Object.keys(byRequirementMap).map(function (reqId) {
+    var counts = computeStageCounts_(byRequirementMap[reqId]);
+    counts.requirementId = reqId;
+    return counts;
+  });
+
+  var trackingRows = Object.keys(trackingMap)
+    .map(function (key) {
+      var bucket = trackingMap[key];
+      var counts = computeStageCounts_(bucket.profiles);
+      return {
+        date: bucket.date,
+        latestSubmissionAt: bucket.latestTimestamp,
+        recruiterId: bucket.recruiterId,
+        totalSubmitted: counts.totalSubmitted,
+        shortlisted: counts.shortlisted,
+        rejected: counts.rejected,
+        interviewed: counts.interviewed,
+        selected: counts.selected,
+        offered: counts.offered,
+        joined: counts.joined,
+      };
+    })
+    .sort(function (a, b) {
+      return String(b.latestSubmissionAt || '').localeCompare(String(a.latestSubmissionAt || ''));
+    });
+
+  return {
+    totals: computeStageCounts_(filtered),
+    byRecruiter: byRecruiter,
+    byRequirement: byRequirement,
+    trackingRows: trackingRows,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                       Validation & Drive Storage Helpers                   */
+/* -------------------------------------------------------------------------- */
+
+function validateProfileFields_(input, requireAll) {
+  var candidateName = String(input.candidateName || '').trim();
+  var mobile = String(input.mobile || '').trim();
+  var email = normalizeEmail_(input.email);
+  var totalExperience = String(input.totalExperience == null ? '' : input.totalExperience).trim();
+  var currentCompany = String(input.currentCompany || '').trim();
+  var currentCtc = String(input.currentCtc || '').trim();
+  var expectedCtc = String(input.expectedCtc || '').trim();
+  var noticePeriod = String(input.noticePeriod || '').trim();
+  var remarks = String(input.remarks || '').trim();
+  var location = String(input.location || '').trim();
+
+  if (requireAll) {
+    if (!candidateName || candidateName.length < 2) {
+      throw trackerError_('VALIDATION_ERROR', 'Candidate Name is required (minimum 2 characters).');
+    }
+    var digits = mobile.replace(/\D/g, '');
+    if (!mobile || digits.length < 10 || digits.length > 15) {
+      throw trackerError_('VALIDATION_ERROR', 'Enter a valid Mobile Number with 10 to 15 digits.');
+    }
+    if (!isValidEmail_(email)) {
+      throw trackerError_('VALIDATION_ERROR', 'Enter a valid Email Address.');
+    }
+    var expNum = Number(totalExperience);
+    if (totalExperience === '' || !isFinite(expNum) || expNum < 0 || expNum > 50) {
+      throw trackerError_('VALIDATION_ERROR', 'Enter a valid Total Experience between 0 and 50 years.');
+    }
+    if (!currentCompany) {
+      throw trackerError_('VALIDATION_ERROR', 'Current Company is required.');
+    }
+    if (!currentCtc) {
+      throw trackerError_('VALIDATION_ERROR', 'Current CTC is required.');
+    }
+    if (!expectedCtc) {
+      throw trackerError_('VALIDATION_ERROR', 'Expected CTC is required.');
+    }
+    if (!noticePeriod) {
+      throw trackerError_('VALIDATION_ERROR', 'Notice Period is required.');
+    }
+  }
+
+  return {
+    candidateName: candidateName.slice(0, 120),
+    mobile: mobile.slice(0, 24),
+    email: email.slice(0, 160),
+    totalExperience: totalExperience.slice(0, 20),
+    currentCompany: currentCompany.slice(0, 120),
+    currentCtc: currentCtc.slice(0, 60),
+    expectedCtc: expectedCtc.slice(0, 60),
+    noticePeriod: noticePeriod.slice(0, 60),
+    remarks: remarks.slice(0, 1000),
+    location: location.slice(0, 120),
+  };
+}
+
+function assertNoDuplicateProfile_(existingProfiles, requirementId, email, mobile, excludeSubmissionId) {
+  var normEmail = normalizeEmail_(email);
+  var normPhone = normalizePhoneDigits_(mobile);
+
+  for (var i = 0; i < existingProfiles.length; i++) {
+    var p = existingProfiles[i];
+    if (p.requirementId !== requirementId) continue;
+    if (excludeSubmissionId && p.submissionId === excludeSubmissionId) continue;
+
+    if (normEmail && normalizeEmail_(p.email) === normEmail) {
+      throw trackerError_(
+        'DUPLICATE_PROFILE',
+        'A candidate profile with email ' + normEmail + ' has already been submitted for requirement ' + requirementId + '.'
+      );
+    }
+    if (normPhone && normPhone.length >= 10 && normalizePhoneDigits_(p.mobile) === normPhone) {
+      throw trackerError_(
+        'DUPLICATE_PROFILE',
+        'A candidate profile with mobile number ' + mobile + ' has already been submitted for requirement ' + requirementId + '.'
+      );
+    }
+  }
+}
+
+function saveProfileResumeToDrive_(resumeObj, candidateName, requirementId) {
+  var rawName = String(resumeObj.fileName || 'resume.pdf').trim();
+  var lowerName = rawName.toLowerCase();
+  var isPdf = /\.pdf$/i.test(lowerName);
+  var isDocx = /\.docx$/i.test(lowerName);
+  var isDoc = /\.doc$/i.test(lowerName) && !isDocx;
+
+  if (!isPdf && !isDocx && !isDoc) {
+    throw trackerError_('VALIDATION_ERROR', 'Only PDF, DOC, or DOCX resumes are accepted.');
+  }
+
+  var mimeType = String(resumeObj.mimeType || '').trim().toLowerCase();
+  var allowedMimes = [
+    'application/pdf',
+    'application/msword',
+    'application/x-msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ];
+  if (mimeType && mimeType !== 'application/octet-stream' && allowedMimes.indexOf(mimeType) === -1) {
+    throw trackerError_('VALIDATION_ERROR', 'Invalid resume MIME type. Only PDF, DOC, or DOCX documents are accepted.');
+  }
+
+  var base64 = String(resumeObj.base64Content || '').trim();
+  if (!base64) {
+    throw trackerError_('VALIDATION_ERROR', 'Resume file content is empty.');
+  }
+
+  var decodedBytes = Utilities.base64Decode(base64);
+  if (!decodedBytes || decodedBytes.length === 0) {
+    throw trackerError_('VALIDATION_ERROR', 'Resume file appears to be empty or corrupted.');
+  }
+  if (decodedBytes.length > PROFILE_RESUME_MAX_BYTES) {
+    throw trackerError_('VALIDATION_ERROR', 'Resume file exceeds the 1 MB limit.');
+  }
+
+  var targetMime = 'application/pdf';
+  if (isPdf) {
+    // Verify PDF magic header (%PDF-)
+    if (
+      decodedBytes.length < 5 ||
+      (decodedBytes[0] & 0xff) !== 37 || // %
+      (decodedBytes[1] & 0xff) !== 80 || // P
+      (decodedBytes[2] & 0xff) !== 68 || // D
+      (decodedBytes[3] & 0xff) !== 70 || // F
+      (decodedBytes[4] & 0xff) !== 45    // -
+    ) {
+      throw trackerError_('VALIDATION_ERROR', 'Uploaded file is not a valid PDF document.');
+    }
+    targetMime = 'application/pdf';
+  } else if (isDocx) {
+    // Verify ZIP/DOCX magic header (PK\x03\x04)
+    if (
+      decodedBytes.length < 4 ||
+      (decodedBytes[0] & 0xff) !== 80 || // P
+      (decodedBytes[1] & 0xff) !== 75 || // K
+      (decodedBytes[2] & 0xff) !== 3 ||
+      (decodedBytes[3] & 0xff) !== 4
+    ) {
+      throw trackerError_('VALIDATION_ERROR', 'Uploaded file is not a valid DOCX document.');
+    }
+    targetMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  } else {
+    // Verify legacy DOC (OLE2 D0 CF 11 E0), RTF ({\rtf), or XML/HTML Word export
+    var isOle2 =
+      decodedBytes.length >= 4 &&
+      (decodedBytes[0] & 0xff) === 0xd0 &&
+      (decodedBytes[1] & 0xff) === 0xcf &&
+      (decodedBytes[2] & 0xff) === 0x11 &&
+      (decodedBytes[3] & 0xff) === 0xe0;
+    var isRtf =
+      decodedBytes.length >= 5 &&
+      (decodedBytes[0] & 0xff) === 123 && // {
+      (decodedBytes[1] & 0xff) === 92 &&  // \
+      (decodedBytes[2] & 0xff) === 114 && // r
+      (decodedBytes[3] & 0xff) === 116 && // t
+      (decodedBytes[4] & 0xff) === 102;   // f
+    var isLt = decodedBytes.length >= 4 && (decodedBytes[0] & 0xff) === 60; // <
+    if (!isOle2 && !isRtf && !isLt) {
+      throw trackerError_('VALIDATION_ERROR', 'Uploaded file is not a valid DOC document.');
+    }
+    targetMime = 'application/msword';
+  }
+
+  var safeFileName = (
+    requirementId +
+    '_' +
+    candidateName.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40) +
+    '_' +
+    rawName.replace(/[^A-Za-z0-9._-]+/g, '_').slice(-60)
+  );
+
+  var folder = getOrCreateProfileResumesFolder_();
+  var blob = Utilities.newBlob(decodedBytes, targetMime, safeFileName);
+  var file = folder.createFile(blob);
+
+  return {
+    resumeFileName: rawName.slice(0, 160),
+    resumeFileId: file.getId(),
+    resumeUrl: file.getUrl(),
+  };
+}
+
+function getOrCreateProfileResumesFolder_() {
+  var props = PropertiesService.getScriptProperties();
+  var existingId =
+    props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
+    props.getProperty('RESUME_FOLDER_ID');
+
+  if (existingId && String(existingId).trim()) {
+    try {
+      return DriveApp.getFolderById(String(existingId).trim());
+    } catch (err) {
+      // Fall through to create dedicated folder if ID is inaccessible
+    }
+  }
+
+  var folderName = 'Credence_TA360_Profile_Resumes';
+  var matches = DriveApp.getFoldersByName(folderName);
+  var folder = matches.hasNext() ? matches.next() : DriveApp.createFolder(folderName);
+  props.setProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                           Sheet Read / Write Helpers                       */
+/* -------------------------------------------------------------------------- */
+
+function readProfileSubmissionRows_(sheet) {
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var submissionId = String(row[0] || '').trim();
+    if (!submissionId) continue;
+    out.push({
+      submissionId: submissionId,
+      requirementId: String(row[1] || '').trim(),
+      recruiterId: String(row[2] || '').trim(),
+      candidateName: unescapeCell_(row[3]),
+      mobile: unescapeCell_(row[4]),
+      email: unescapeCell_(row[5]).toLowerCase(),
+      totalExperience: unescapeCell_(row[6]),
+      currentCompany: unescapeCell_(row[7]),
+      currentCtc: unescapeCell_(row[8]),
+      expectedCtc: unescapeCell_(row[9]),
+      noticePeriod: unescapeCell_(row[10]),
+      resumeFileName: unescapeCell_(row[11]),
+      resumeFileId: String(row[12] || '').trim(),
+      resumeUrl: unescapeCell_(row[13]),
+      remarks: unescapeCell_(row[14]),
+      shortlistStatus: normalizeStageValue_('shortlistStatus', row[15]),
+      interviewStatus: normalizeStageValue_('interviewStatus', row[16]),
+      selectionStatus: normalizeStageValue_('selectionStatus', row[17]),
+      offerStatus: normalizeStageValue_('offerStatus', row[18]),
+      doj: row[19] ? normalizeIsoDate_(row[19]) : '',
+      sourceRegistrationId: String(row[20] || '').trim(),
+      createdAt: normalizeTimestamp_(row[21]),
+      updatedAt: normalizeTimestamp_(row[22]),
+      updatedBy: unescapeCell_(row[23]),
+      location: row.length > 24 ? unescapeCell_(row[24]) : '',
+    });
+  }
+  return out;
+}
+
+function readStageHistoryRows_(sheet) {
+  var values = sheet.getDataRange().getValues();
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var historyId = String(row[0] || '').trim();
+    if (!historyId) continue;
+    out.push({
+      historyId: historyId,
+      submissionId: String(row[1] || '').trim(),
+      requirementId: String(row[2] || '').trim(),
+      recruiterId: String(row[3] || '').trim(),
+      field: String(row[4] || '').trim(),
+      previousValue: unescapeCell_(row[5]),
+      newValue: unescapeCell_(row[6]),
+      changedAt: normalizeTimestamp_(row[7]),
+      changedBy: unescapeCell_(row[8]),
+      notes: unescapeCell_(row[9]),
+    });
+  }
+  return out;
+}
+
+function profileRecordToRow_(record) {
+  return [
+    record.submissionId,
+    record.requirementId,
+    record.recruiterId,
+    sanitizeCell_(record.candidateName),
+    sanitizeCell_(record.mobile),
+    sanitizeCell_(record.email),
+    sanitizeCell_(record.totalExperience),
+    sanitizeCell_(record.currentCompany),
+    sanitizeCell_(record.currentCtc),
+    sanitizeCell_(record.expectedCtc),
+    sanitizeCell_(record.noticePeriod),
+    sanitizeCell_(record.resumeFileName),
+    record.resumeFileId,
+    sanitizeCell_(record.resumeUrl),
+    sanitizeCell_(record.remarks),
+    record.shortlistStatus,
+    record.interviewStatus,
+    record.selectionStatus,
+    record.offerStatus,
+    record.doj,
+    record.sourceRegistrationId,
+    record.createdAt,
+    record.updatedAt,
+    sanitizeCell_(record.updatedBy),
+    sanitizeCell_(record.location || ''),
+  ];
+}
+
+function filterProfiles_(profiles, filters, auth) {
+  var recruiterFilter = auth.role === 'Recruiter'
+    ? auth.userId
+    : String((filters && filters.recruiterId) || '').trim();
+  var reqFilter = String((filters && filters.requirementId) || '').trim();
+  var dateFrom = String((filters && filters.dateFrom) || '').trim();
+  var dateTo = String((filters && filters.dateTo) || '').trim();
+  var locationFilter = String((filters && filters.location) || '').trim().toLowerCase();
+  var stageField = String((filters && filters.stageField) || '').trim();
+  var stageValue = String((filters && filters.stageValue) || '').trim();
+  var search = String((filters && filters.search) || '').trim().toLowerCase();
+
+  return profiles.filter(function (p) {
+    if (recruiterFilter && p.recruiterId !== recruiterFilter) return false;
+    if (reqFilter && p.requirementId !== reqFilter) return false;
+    if (locationFilter && String(p.location || '').toLowerCase().indexOf(locationFilter) === -1) {
+      return false;
+    }
+
+    var createdDate = String(p.createdAt || '').slice(0, 10);
+    if (dateFrom && (!createdDate || createdDate < dateFrom)) return false;
+    if (dateTo && (!createdDate || createdDate > dateTo)) return false;
+
+    if (stageField && stageValue) {
+      if (stageField === 'doj') {
+        if (stageValue === 'Joined' && !p.doj) return false;
+        if (stageValue === 'Pending' && p.doj) return false;
+      } else if (PROFILE_STAGE_ENUMS[stageField]) {
+        if (p[stageField] !== stageValue) return false;
+      }
+    }
+
+    if (search) {
+      var hay = [p.candidateName, p.email, p.mobile, p.submissionId, p.currentCompany, p.location || '']
+        .join(' ')
+        .toLowerCase();
+      if (hay.indexOf(search) === -1) return false;
+    }
+
+    return true;
+  });
+}
+
+function computeStageCounts_(profiles) {
+  var counts = {
+    totalSubmitted: profiles.length,
+    shortlisted: 0,
+    rejected: 0,
+    interviewed: 0,
+    selected: 0,
+    offered: 0,
+    joined: 0,
+  };
+
+  for (var i = 0; i < profiles.length; i++) {
+    var p = profiles[i];
+    if (p.shortlistStatus === 'Shortlisted') counts.shortlisted += 1;
+    if (p.shortlistStatus === 'Rejected') counts.rejected += 1;
+    if (p.interviewStatus === 'Interviewed') counts.interviewed += 1;
+    if (p.selectionStatus === 'Selected') counts.selected += 1;
+    if (p.offerStatus === 'Offered') counts.offered += 1;
+    if (p.doj && String(p.doj).trim() !== '') counts.joined += 1;
+  }
+
+  return counts;
+}
+
+function normalizeStageValue_(field, raw) {
+  var val = String(raw || '').trim();
+  var allowed = PROFILE_STAGE_ENUMS[field];
+  if (allowed && allowed.indexOf(val) !== -1) {
+    return val;
+  }
+  return 'Pending';
+}
+
+function normalizePhoneDigits_(val) {
+  return String(val == null ? '' : val).replace(/\D/g, '');
+}
+
+function formatActorLabel_(auth) {
+  if (!auth) return 'System';
+  return String(auth.name || auth.email || auth.userId || 'System').trim();
+}
+
+function findRequirementById_(requirements, requirementId) {
+  for (var i = 0; i < requirements.length; i++) {
+    if (requirements[i].requirementId === requirementId) return requirements[i];
+  }
+  return null;
+}
+
+function findUserById_(users, userId) {
+  for (var i = 0; i < users.length; i++) {
+    if (users[i].userId === userId) return users[i];
+  }
+  return null;
+}
+
+function findProfileIndexById_(profiles, submissionId) {
+  for (var i = 0; i < profiles.length; i++) {
+    if (profiles[i].submissionId === submissionId) return i;
+  }
+  return -1;
+}
+
+function findProfileSheetRowNumber_(sheet, submissionId) {
+  var values = sheet.getDataRange().getValues();
+  for (var r = 1; r < values.length; r++) {
+    if (String(values[r][0] || '').trim() === submissionId) {
+      return r + 1;
+    }
+  }
+  return -1;
+}
+
+/* -------------------------------------------------------------------------- */
+/*          Admin-Only Resume Text Extraction, Cache & AI Matching            */
+/* -------------------------------------------------------------------------- */
+
+var RESUME_TEXT_MAX_CHARS = 12000;
+var RESUME_CORPUS_MAX_CANDIDATES = 120;
+
+function handleProfileGetResumeCorpus_(body, auth) {
+  var ss = getTrackerSpreadsheet_();
+  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+  var cacheSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE, PROFILE_HEADERS.RESUME_TEXT_CACHE);
+  var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+
+  var allProfiles = readProfileSubmissionRows_(profileSheet);
+  var requirements = readRequirementsRows_(reqSheet);
+  var reqTitleMap = {};
+  for (var ri = 0; ri < requirements.length; ri++) {
+    reqTitleMap[requirements[ri].requirementId] = requirements[ri].jobTitle || requirements[ri].requirementId;
+  }
+
+  // Strict RBAC: Recruiters may only access resumes for candidates they submitted
+  var rbacProfiles = auth && auth.role === 'Recruiter'
+    ? allProfiles.filter(function (p) { return p.recruiterId === auth.userId; })
+    : allProfiles.slice();
+
+  var filterReqId = body && body.requirementId ? String(body.requirementId).trim() : '';
+  var scopedProfiles = filterReqId
+    ? rbacProfiles.filter(function (p) { return p.requirementId === filterReqId; })
+    : rbacProfiles;
+
+  scopedProfiles.sort(function (a, b) {
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
+
+  var refreshCache = Boolean(body && body.refreshCache);
+  var cacheState = readResumeTextCache_(cacheSheet);
+  var summary = {
+    totalCandidates: scopedProfiles.length,
+    extractedOk: 0,
+    cachedHits: 0,
+    reprocessed: 0,
+    missingResume: 0,
+    unreadable: 0,
+    unsupported: 0,
+    needsDriveApi: 0,
+  };
+
+  var candidates = [];
+  var cacheDirtyRows = [];
+  var cacheAppendRows = [];
+
+  for (var i = 0; i < scopedProfiles.length; i++) {
+    var p = scopedProfiles[i];
+    var extraction = extractAndCacheResumeText_(p, cacheState, refreshCache);
+
+    if (extraction.cacheHit) summary.cachedHits += 1;
+    if (extraction.reprocessed) summary.reprocessed += 1;
+
+    if (extraction.status === 'ok') summary.extractedOk += 1;
+    else if (extraction.status === 'missing') summary.missingResume += 1;
+    else if (extraction.status === 'unsupported') summary.unsupported += 1;
+    else if (extraction.status === 'needs_drive_api') summary.needsDriveApi += 1;
+    else summary.unreadable += 1;
+
+    if (extraction.shouldPersist && extraction.cacheRecord) {
+      if (extraction.existingRowNumber > 0) {
+        cacheDirtyRows.push({
+          rowNumber: extraction.existingRowNumber,
+          record: extraction.cacheRecord,
+        });
+      } else {
+        cacheAppendRows.push(extraction.cacheRecord);
+      }
+      // Update in-memory map so duplicate references to same Drive file reuse result
+      cacheState.byFileId[extraction.cacheRecord.resumeFileId] = {
+        rowNumber: extraction.existingRowNumber,
+        record: extraction.cacheRecord,
+      };
+    }
+
+    candidates.push({
+      submissionId: p.submissionId,
+      requirementId: p.requirementId,
+      requirementTitle: reqTitleMap[p.requirementId] || p.requirementId,
+      recruiterId: p.recruiterId,
+      candidateName: p.candidateName,
+      email: p.email,
+      mobile: p.mobile,
+      location: p.location || '',
+      totalExperience: p.totalExperience,
+      currentCompany: p.currentCompany,
+      currentCtc: p.currentCtc,
+      expectedCtc: p.expectedCtc,
+      noticePeriod: p.noticePeriod,
+      remarks: p.remarks || '',
+      resumeFileName: p.resumeFileName || '',
+      resumeFileId: p.resumeFileId || '',
+      resumeUrl: p.resumeUrl || '',
+      createdAt: p.createdAt,
+      shortlistStatus: p.shortlistStatus,
+      interviewStatus: p.interviewStatus,
+      selectionStatus: p.selectionStatus,
+      offerStatus: p.offerStatus,
+      doj: p.doj,
+      resumeText: extraction.text,
+      extractionStatus: extraction.status,
+      extractionMessage: extraction.message,
+    });
+  }
+
+  // Persist cache changes without touching existing candidate records
+  for (var u = 0; u < cacheDirtyRows.length; u++) {
+    cacheSheet
+      .getRange(cacheDirtyRows[u].rowNumber, 1, 1, PROFILE_HEADERS.RESUME_TEXT_CACHE.length)
+      .setValues([resumeCacheRecordToRow_(cacheDirtyRows[u].record)]);
+  }
+  for (var a = 0; a < cacheAppendRows.length; a++) {
+    cacheSheet.appendRow(resumeCacheRecordToRow_(cacheAppendRows[a]));
+  }
+
+  return {
+    candidates: candidates,
+    extractionSummary: summary,
+  };
+}
+
+function readResumeTextCache_(sheet) {
+  var values = sheet.getDataRange().getValues();
+  var byFileId = {};
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var fileId = String(row[0] || '').trim();
+    if (!fileId) continue;
+    byFileId[fileId] = {
+      rowNumber: r + 1,
+      record: {
+        resumeFileId: fileId,
+        resumeFileName: unescapeCell_(row[1]),
+        mimeType: String(row[2] || '').trim(),
+        fileUpdatedAt: normalizeTimestamp_(row[3]),
+        fileSizeBytes: String(row[4] || '').trim(),
+        extractedText: String(row[5] == null ? '' : row[5]),
+        extractionStatus: String(row[6] || '').trim(),
+        extractionMessage: unescapeCell_(row[7]),
+        extractedAt: normalizeTimestamp_(row[8]),
+      },
+    };
+  }
+  return { byFileId: byFileId };
+}
+
+function resumeCacheRecordToRow_(rec) {
+  return [
+    rec.resumeFileId,
+    sanitizeCell_(rec.resumeFileName),
+    rec.mimeType,
+    rec.fileUpdatedAt,
+    String(rec.fileSizeBytes || ''),
+    sanitizeResumeCacheText_(rec.extractedText),
+    rec.extractionStatus,
+    sanitizeCell_(rec.extractionMessage),
+    rec.extractedAt,
+  ];
+}
+
+function sanitizeResumeCacheText_(raw) {
+  var text = String(raw || '').slice(0, RESUME_TEXT_MAX_CHARS);
+  if (/^[=+\-@\t\r]/.test(text)) {
+    return "'" + text;
+  }
+  return text;
+}
+
+function extractAndCacheResumeText_(profile, cacheState, refreshCache) {
+  var fileId = String(profile.resumeFileId || '').trim();
+  if (!fileId) {
+    return {
+      text: '',
+      status: 'missing',
+      message: 'No resume file attached to this submission.',
+      cacheHit: false,
+      reprocessed: false,
+      shouldPersist: false,
+      existingRowNumber: -1,
+      cacheRecord: null,
+    };
+  }
+
+  var cachedEntry = cacheState.byFileId[fileId] || null;
+  var file = null;
+  var fileUpdatedAt = '';
+  var fileSizeBytes = '';
+  var mimeType = '';
+  var fileName = profile.resumeFileName || '';
+
+  try {
+    file = DriveApp.getFileById(fileId);
+    fileUpdatedAt = file.getLastUpdated().toISOString();
+    fileSizeBytes = String(file.getSize());
+    mimeType = String(file.getMimeType() || '').trim().toLowerCase();
+    fileName = file.getName() || fileName;
+  } catch (err) {
+    // If file metadata cannot be fetched, reuse existing cache text if present
+    if (cachedEntry && cachedEntry.record && cachedEntry.record.extractedText) {
+      return {
+        text: cachedEntry.record.extractedText,
+        status: 'ok',
+        message: 'Served from cache (Drive file temporarily inaccessible).',
+        cacheHit: true,
+        reprocessed: false,
+        shouldPersist: false,
+        existingRowNumber: cachedEntry.rowNumber,
+        cacheRecord: null,
+      };
+    }
+    return {
+      text: '',
+      status: 'unreadable',
+      message: 'Resume file could not be accessed in Google Drive.',
+      cacheHit: false,
+      reprocessed: false,
+      shouldPersist: false,
+      existingRowNumber: cachedEntry ? cachedEntry.rowNumber : -1,
+      cacheRecord: null,
+    };
+  }
+
+  // Cache hit when file updatedAt and sizeBytes are unchanged
+  if (
+    !refreshCache &&
+    cachedEntry &&
+    cachedEntry.record &&
+    cachedEntry.record.fileUpdatedAt === fileUpdatedAt &&
+    cachedEntry.record.fileSizeBytes === fileSizeBytes &&
+    cachedEntry.record.extractionStatus === 'ok'
+  ) {
+    return {
+      text: cachedEntry.record.extractedText,
+      status: 'ok',
+      message: cachedEntry.record.extractionMessage || '',
+      cacheHit: true,
+      reprocessed: false,
+      shouldPersist: false,
+      existingRowNumber: cachedEntry.rowNumber,
+      cacheRecord: null,
+    };
+  }
+
+  var blob = null;
+  try {
+    blob = file.getBlob();
+  } catch (blobErr) {
+    return {
+      text: '',
+      status: 'unreadable',
+      message: 'Unable to read resume file content from Google Drive.',
+      cacheHit: false,
+      reprocessed: true,
+      shouldPersist: false,
+      existingRowNumber: cachedEntry ? cachedEntry.rowNumber : -1,
+      cacheRecord: null,
+    };
+  }
+
+  var lowerName = String(fileName || '').toLowerCase();
+  var isDocx =
+    lowerName.endsWith('.docx') ||
+    mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  var isDoc =
+    (lowerName.endsWith('.doc') && !lowerName.endsWith('.docx')) ||
+    mimeType === 'application/msword';
+  var isPdf = lowerName.endsWith('.pdf') || mimeType === 'application/pdf';
+  var isGoogleDoc = mimeType === 'application/vnd.google-apps.document';
+  var isPlainText = lowerName.endsWith('.txt') || mimeType === 'text/plain';
+
+  var result;
+  if (isDocx) {
+    result = extractDocxTextFromBlob_(blob);
+  } else if (isPdf || isDoc) {
+    result = extractPdfTextFromFile_(file, blob);
+  } else if (isGoogleDoc) {
+    result = extractGoogleDocText_(fileId);
+  } else if (isPlainText) {
+    var txt = String(blob.getDataAsString('UTF-8') || '').trim().slice(0, RESUME_TEXT_MAX_CHARS);
+    result = txt
+      ? { text: txt, status: 'ok', message: '' }
+      : { text: '', status: 'unreadable', message: 'Text resume file is empty.' };
+  } else {
+    result = {
+      text: '',
+      status: 'unsupported',
+      message: 'Unsupported resume format (' + (mimeType || lowerName || 'unknown') + '). Supported: PDF, DOC, DOCX.',
+    };
+  }
+
+  var cacheRecord = {
+    resumeFileId: fileId,
+    resumeFileName: String(fileName || '').slice(0, 180),
+    mimeType: mimeType.slice(0, 120),
+    fileUpdatedAt: fileUpdatedAt,
+    fileSizeBytes: fileSizeBytes,
+    extractedText: String(result.text || '').slice(0, RESUME_TEXT_MAX_CHARS),
+    extractionStatus: result.status,
+    extractionMessage: String(result.message || '').slice(0, 240),
+    extractedAt: new Date().toISOString(),
+  };
+
+  return {
+    text: cacheRecord.extractedText,
+    status: cacheRecord.extractionStatus,
+    message: cacheRecord.extractionMessage,
+    cacheHit: false,
+    reprocessed: true,
+    shouldPersist: result.status !== 'needs_drive_api',
+    existingRowNumber: cachedEntry ? cachedEntry.rowNumber : -1,
+    cacheRecord: cacheRecord,
+  };
+}
+
+function extractDocxTextFromBlob_(blob) {
+  try {
+    var zipBlob = blob.copyBlob().setContentType('application/zip');
+    var entries = Utilities.unzip(zipBlob);
+    var headerParts = [];
+    var docPart = '';
+    var footerParts = [];
+    for (var i = 0; i < entries.length; i++) {
+      var entryName = String(entries[i].getName() || '').replace(/\\/g, '/').toLowerCase();
+      if (entryName === 'word/document.xml') {
+        docPart = entries[i].getDataAsString('UTF-8');
+      } else if (/^word\/header\d*\.xml$/.test(entryName)) {
+        headerParts.push(entries[i].getDataAsString('UTF-8'));
+      } else if (/^word\/footer\d*\.xml$/.test(entryName)) {
+        footerParts.push(entries[i].getDataAsString('UTF-8'));
+      }
+    }
+    var xmlParts = headerParts.concat(docPart ? [docPart] : [], footerParts);
+    if (xmlParts.length === 0) {
+      return { text: '', status: 'unreadable', message: 'DOCX file is missing word/document.xml.' };
+    }
+    var plain = xmlParts
+      .map(function (xmlContent) {
+        return xmlContent
+          .replace(/<\/w:p>/gi, '\n')
+          .replace(/<w:tab[^>]*\/?>/gi, ' ')
+          .replace(/<w:br[^>]*\/?>/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&amp;/g, '&')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'")
+          .replace(/&#(\d+);/g, function (_m, dec) {
+            return String.fromCharCode(Number(dec));
+          });
+      })
+      .join('\n')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim()
+      .slice(0, RESUME_TEXT_MAX_CHARS);
+
+    if (!plain) {
+      return { text: '', status: 'unreadable', message: 'No readable text found inside DOCX resume.' };
+    }
+    return { text: plain, status: 'ok', message: '' };
+  } catch (err) {
+    return {
+      text: '',
+      status: 'unreadable',
+      message: 'Unable to parse DOCX resume: ' + (err && err.message ? err.message : 'invalid archive'),
+    };
+  }
+}
+
+function extractGoogleDocText_(fileId) {
+  try {
+    var doc = DocumentApp.openById(fileId);
+    var text = String(doc.getBody().getText() || '').trim().slice(0, RESUME_TEXT_MAX_CHARS);
+    if (!text) {
+      return { text: '', status: 'unreadable', message: 'Google Doc resume contains no readable text.' };
+    }
+    return { text: text, status: 'ok', message: '' };
+  } catch (err) {
+    return {
+      text: '',
+      status: 'unreadable',
+      message: 'Unable to read Google Doc resume content.',
+    };
+  }
+}
+
+function extractPdfTextFromFile_(file, blob) {
+  if (typeof Drive === 'undefined' || !Drive.Files) {
+    return {
+      text: '',
+      status: 'needs_drive_api',
+      message: 'Enable Google Drive API (Advanced Service) in Apps Script to extract text from PDF resumes.',
+    };
+  }
+
+  var tempDocId = '';
+  try {
+    var resourceName = 'ta360_tmp_resume_' + Date.now();
+    var created = null;
+    if (typeof Drive.Files.create === 'function') {
+      // Drive API v3
+      created = Drive.Files.create(
+        { name: resourceName, mimeType: 'application/vnd.google-apps.document' },
+        blob,
+        { fields: 'id' }
+      );
+    } else if (typeof Drive.Files.insert === 'function') {
+      // Drive API v2
+      created = Drive.Files.insert(
+        { title: resourceName, mimeType: 'application/vnd.google-apps.document' },
+        blob,
+        { ocr: true, ocrLanguage: 'en' }
+      );
+    } else {
+      return {
+        text: '',
+        status: 'needs_drive_api',
+        message: 'Drive Advanced Service is missing create/insert support for PDF text extraction.',
+      };
+    }
+
+    tempDocId = created && created.id ? String(created.id) : '';
+    if (!tempDocId) {
+      return { text: '', status: 'unreadable', message: 'PDF conversion returned no temporary document ID.' };
+    }
+
+    var doc = DocumentApp.openById(tempDocId);
+    var extracted = String(doc.getBody().getText() || '')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+      .slice(0, RESUME_TEXT_MAX_CHARS);
+
+    if (!extracted) {
+      return {
+        text: '',
+        status: 'unreadable',
+        message: 'PDF appears to be image-only or contains no extractable text.',
+      };
+    }
+    return { text: extracted, status: 'ok', message: '' };
+  } catch (err) {
+    return {
+      text: '',
+      status: 'unreadable',
+      message: 'Unable to extract text from PDF: ' + (err && err.message ? err.message : 'conversion failed'),
+    };
+  } finally {
+    if (tempDocId) {
+      try {
+        if (typeof Drive.Files.remove === 'function') {
+          Drive.Files.remove(tempDocId);
+        } else {
+          DriveApp.getFileById(tempDocId).setTrashed(true);
+        }
+      } catch (cleanupErr) {
+        // Ignore cleanup failure for temporary conversion doc
+      }
+    }
+  }
+}
+
+function handleProfileMatchCandidates_(body, auth) {
+  var mode = body && body.mode === 'jd' ? 'jd' : 'keyword';
+  var query = String((body && body.query) || '').trim().slice(0, 6000);
+  var requirementId = String((body && body.requirementId) || '').trim();
+  var refreshCache = Boolean(body && body.refreshCache);
+
+  if (!query) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      mode === 'jd' ? 'Paste a Job Description to search matching candidates.' : 'Enter keywords or skills to search candidates.'
+    );
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var apiKey = props.getProperty('GEMINI_API_KEY');
+  if (!apiKey || !String(apiKey).trim()) {
+    throw trackerError_(
+      'GEMINI_NOT_CONFIGURED',
+      'AI Resume Search is not configured. Add GEMINI_API_KEY on the server or in Apps Script Script Properties.'
+    );
+  }
+
+  var scope = auth && auth.role === 'Recruiter' ? 'recruiter' : 'all';
+  var corpus = handleProfileGetResumeCorpus_({ refreshCache: refreshCache }, auth);
+  var allCandidates = corpus.candidates || [];
+  if (allCandidates.length === 0) {
+    return {
+      mode: mode,
+      query: query,
+      requirementId: requirementId || null,
+      matches: [],
+      extractionSummary: corpus.extractionSummary,
+      totalEvaluated: 0,
+      disclaimer: 'Match percentages are indicative AI estimates based only on available profile and resume evidence.',
+      scope: scope,
+    };
+  }
+
+  var evaluated = allCandidates.slice(0, RESUME_CORPUS_MAX_CANDIDATES);
+  var bySubId = {};
+  var compactPayload = [];
+  for (var i = 0; i < evaluated.length; i++) {
+    var c = evaluated[i];
+    bySubId[c.submissionId] = c;
+    compactPayload.push({
+      submissionId: c.submissionId,
+      candidateName: c.candidateName,
+      totalExperience: c.totalExperience || null,
+      location: c.location || null,
+      currentCompany: c.currentCompany || null,
+      noticePeriod: c.noticePeriod || null,
+      remarks: c.remarks || null,
+      resumeStatus: c.extractionStatus,
+      resumeExcerpt: c.resumeText ? c.resumeText.slice(0, 3200) : '',
+    });
+  }
+
+  var systemInstruction =
+    'You are an objective recruitment matching assistant for Credence TA360. ' +
+    'Evaluate candidates ONLY against the provided natural-language query or Job Description using strictly the supplied candidate fields and resumeExcerpt (extracted from Google Drive PDF/DOC/DOCX resumes). ' +
+    'Evaluate ALL five dimensions whenever relevant: skills, experience, education, location, and current/previous companies. ' +
+    'CRITICAL RULES: ' +
+    '1) Never invent, guess, or hallucinate skills, experience, education, locations, employers, or evidence. ' +
+    '2) If a field or skill is absent or unreadable in the resume, list it in missingOrUnverifiedSkills rather than rejecting the candidate or inventing a negative claim. ' +
+    '3) Populate matchedEducation (string), matchedLocation (string), and matchedCompanies (string array) ONLY from facts present in resumeExcerpt or profile fields. ' +
+    '4) Quote or closely cite short supportingEvidence snippets verbatim from resumeExcerpt/remarks when present; if no resume text is available, state clearly that evaluation used profile metadata only. ' +
+    '5) Return valid JSON matching {"matches":[{"submissionId":"string","matchScore":0-100,"matchingSkills":["string"],"missingOrUnverifiedSkills":["string"],"matchedEducation":"string","matchedLocation":"string","matchedCompanies":["string"],"explanation":"concise 1-2 sentences","supportingEvidence":["short quote from resume or profile"]}]} sorted highest matchScore first. Include only relevant candidates with matchScore >= 20.';
+
+  var userPrompt =
+    'Search Mode: ' + (mode === 'jd' ? 'Job Description Match' : 'Natural-Language Resume Search') + '\n' +
+    'Criteria:\n' + query + '\n\n' +
+    'Candidate Corpus JSON:\n' + JSON.stringify(compactPayload);
+
+  var model = String(props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash').trim();
+  var response = UrlFetchApp.fetch(
+    'https://generativelanguage.googleapis.com/v1beta/models/' +
+      encodeURIComponent(model) +
+      ':generateContent',
+    {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-goog-api-key': String(apiKey).trim() },
+      payload: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: { responseMimeType: 'application/json' },
+      }),
+      muteHttpExceptions: true,
+    }
+  );
+
+  var statusCode = response.getResponseCode();
+  var rawText = response.getContentText();
+  var parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (e) {
+    throw trackerError_('AI_MATCH_FAILED', 'Unexpected response from Gemini API.');
+  }
+
+  if (statusCode < 200 || statusCode >= 300) {
+    var apiErrMsg =
+      parsed && parsed.error && parsed.error.message
+        ? parsed.error.message
+        : 'Gemini API request failed (HTTP ' + statusCode + ').';
+    throw trackerError_('AI_MATCH_FAILED', apiErrMsg);
+  }
+
+  var textOut = '';
+  if (
+    parsed.candidates &&
+    parsed.candidates[0] &&
+    parsed.candidates[0].content &&
+    parsed.candidates[0].content.parts &&
+    parsed.candidates[0].content.parts[0]
+  ) {
+    textOut = String(parsed.candidates[0].content.parts[0].text || '').trim();
+  }
+
+  var jsonOut;
+  try {
+    jsonOut = JSON.parse(textOut);
+  } catch (parseErr) {
+    throw trackerError_('AI_MATCH_FAILED', 'Gemini returned invalid JSON for candidate matches.');
+  }
+
+  var rawMatches = jsonOut && Array.isArray(jsonOut.matches) ? jsonOut.matches : [];
+  var verifiedMatches = [];
+  var seen = {};
+  for (var m = 0; m < rawMatches.length; m++) {
+    var item = rawMatches[m];
+    if (!item || !item.submissionId) continue;
+    var subId = String(item.submissionId).trim();
+    var author = bySubId[subId];
+    if (!author || seen[subId]) continue;
+    seen[subId] = true;
+
+    var rawScore = Number(item.matchScore);
+    var score = isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : 0;
+
+    var matchedEducation = String(item.matchedEducation || '').trim().slice(0, 180);
+    var matchedLocation = String(item.matchedLocation || '').trim().slice(0, 120) || (author.location || '');
+    var matchedCompanies = normalizeStringArray_(item.matchedCompanies, 8);
+
+    var matchRec = {
+      submissionId: author.submissionId,
+      requirementId: author.requirementId,
+      requirementTitle: author.requirementTitle,
+      candidateName: author.candidateName,
+      email: author.email,
+      mobile: author.mobile,
+      location: author.location || '',
+      totalExperience: author.totalExperience || '',
+      currentCompany: author.currentCompany || '',
+      currentCtc: author.currentCtc || '',
+      expectedCtc: author.expectedCtc || '',
+      noticePeriod: author.noticePeriod || '',
+      resumeFileName: author.resumeFileName || '',
+      resumeFileId: author.resumeFileId || '',
+      resumeUrl: author.resumeUrl || '',
+      extractionStatus: author.extractionStatus,
+      matchScore: score,
+      matchingSkills: normalizeStringArray_(item.matchingSkills, 15),
+      missingOrUnverifiedSkills: normalizeStringArray_(item.missingOrUnverifiedSkills, 15),
+      explanation: String(item.explanation || '').trim().slice(0, 500),
+      supportingEvidence: normalizeStringArray_(item.supportingEvidence, 6),
+    };
+    if (matchedEducation) matchRec.matchedEducation = matchedEducation;
+    if (matchedLocation) matchRec.matchedLocation = matchedLocation;
+    if (matchedCompanies.length > 0) matchRec.matchedCompanies = matchedCompanies;
+
+    verifiedMatches.push(matchRec);
+  }
+
+  verifiedMatches.sort(function (a, b) {
+    return b.matchScore - a.matchScore;
+  });
+
+  return {
+    mode: mode,
+    query: query,
+    requirementId: requirementId || null,
+    matches: verifiedMatches,
+    extractionSummary: corpus.extractionSummary,
+    totalEvaluated: evaluated.length,
+    disclaimer: 'Match percentages are indicative AI estimates based only on available profile and resume evidence. Missing details are marked unverified and never treated as automatic rejections.',
+    scope: scope,
+  };
+}
+
+function normalizeStringArray_(val, maxLen) {
+  if (!Array.isArray(val)) return [];
+  var out = [];
+  for (var i = 0; i < val.length && out.length < maxLen; i++) {
+    var s = String(val[i] || '').trim().slice(0, 240);
+    if (s) out.push(s);
+  }
+  return out;
+}
+
+function handleProfileParseResume_(resumeObj, _auth) {
+  if (!resumeObj || typeof resumeObj !== 'object') {
+    throw trackerError_('VALIDATION_ERROR', 'A resume file is required for automatic parsing.');
+  }
+
+  var fileName = String(resumeObj.fileName || '').trim().slice(0, 180);
+  var mimeType = String(resumeObj.mimeType || '').trim().toLowerCase();
+  var base64Content = String(resumeObj.base64Content || '').trim();
+
+  if (!fileName || !base64Content) {
+    throw trackerError_('VALIDATION_ERROR', 'A resume file is required for automatic parsing.');
+  }
+
+  var lowerName = fileName.toLowerCase();
+  var isPdf = /\.pdf$/i.test(lowerName) || mimeType === 'application/pdf';
+  var isDocx =
+    /\.docx$/i.test(lowerName) ||
+    mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  var isDoc =
+    (/\.doc$/i.test(lowerName) && !/\.docx$/i.test(lowerName)) ||
+    mimeType === 'application/msword' ||
+    mimeType === 'application/x-msword';
+
+  if (!isPdf && !isDocx && !isDoc) {
+    throw trackerError_('VALIDATION_ERROR', 'Only PDF, DOC, and DOCX resumes can be parsed automatically.');
+  }
+
+  var decodedBytes;
+  try {
+    decodedBytes = Utilities.base64Decode(base64Content);
+  } catch (decodeErr) {
+    throw trackerError_('VALIDATION_ERROR', 'Unable to decode uploaded resume file.');
+  }
+
+  if (!decodedBytes || decodedBytes.length === 0 || decodedBytes.length > PROFILE_RESUME_MAX_BYTES) {
+    throw trackerError_('VALIDATION_ERROR', 'Resume must be a non-empty file up to 1 MB.');
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var apiKey = props.getProperty('GEMINI_API_KEY');
+  if (!apiKey || !String(apiKey).trim()) {
+    throw trackerError_(
+      'GEMINI_NOT_CONFIGURED',
+      'Automatic resume parsing is not configured. Add GEMINI_API_KEY in Apps Script Script Properties.'
+    );
+  }
+
+  var systemInstruction =
+    'You are an accurate resume parser for Credence TA360 candidate registration. ' +
+    'Extract ONLY facts explicitly written in the uploaded resume. ' +
+    'Return empty string "" for any field not clearly present—never guess or invent values. ' +
+    'IMPORTANT: Do NOT extract, estimate, or output Current CTC, Expected CTC, salary, compensation, or Notice Period under any circumstances. ' +
+    'For totalExperience, output numeric years as a plain number string (e.g. "4.5" or "0" if fresher). ' +
+    'For currentDesignation, extract the most recent role/job title. ' +
+    'For currentCompany, extract the most recent or current employer name. ' +
+    'Return valid JSON matching {"fullName":"","phone":"","email":"","totalExperience":"","currentDesignation":"","currentCompany":"","location":"","education":"","skills":[],"previousCompanies":[]}.';
+
+  var contentParts = [];
+  if (isPdf) {
+    contentParts.push({
+      inlineData: {
+        mimeType: 'application/pdf',
+        data: base64Content,
+      },
+    });
+    contentParts.push({
+      text: 'Extract candidate details from this resume PDF. Never include Current CTC, Expected CTC, salary, or Notice Period.',
+    });
+  } else {
+    var blobMime = isDocx
+      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      : 'application/msword';
+    var blob = Utilities.newBlob(decodedBytes, blobMime, fileName);
+    var extractedText = '';
+
+    if (isDocx) {
+      var docxRes = extractDocxTextFromBlob_(blob);
+      extractedText = docxRes && docxRes.text ? docxRes.text : '';
+    } else {
+      var docRes = extractPdfTextFromFile_(null, blob);
+      if (docRes && docRes.status === 'ok' && docRes.text) {
+        extractedText = docRes.text;
+      } else {
+        extractedText = extractDocTextFallbackFromBytes_(decodedBytes);
+      }
+    }
+
+    if (!extractedText) {
+      throw trackerError_(
+        'UNREADABLE_RESUME',
+        'Could not extract readable text from this document. Please fill in candidate details manually.'
+      );
+    }
+
+    contentParts.push({
+      text:
+        'Extract candidate details from the resume text below. Never include Current CTC, Expected CTC, salary, or Notice Period.\n\n' +
+        extractedText,
+    });
+  }
+
+  var model = String(props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash').trim();
+  var response = UrlFetchApp.fetch(
+    'https://generativelanguage.googleapis.com/v1beta/models/' +
+      encodeURIComponent(model) +
+      ':generateContent',
+    {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-goog-api-key': String(apiKey).trim() },
+      payload: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents: [{ role: 'user', parts: contentParts }],
+        generationConfig: { responseMimeType: 'application/json' },
+      }),
+      muteHttpExceptions: true,
+    }
+  );
+
+  var statusCode = response.getResponseCode();
+  var rawText = response.getContentText();
+  var parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (e) {
+    throw trackerError_('AI_PARSE_FAILED', 'Unexpected response from Gemini API.');
+  }
+
+  if (statusCode < 200 || statusCode >= 300) {
+    var apiErrMsg =
+      parsed && parsed.error && parsed.error.message
+        ? parsed.error.message
+        : 'Gemini API request failed (HTTP ' + statusCode + ').';
+    throw trackerError_('AI_PARSE_FAILED', apiErrMsg);
+  }
+
+  var textOut = '';
+  if (
+    parsed.candidates &&
+    parsed.candidates[0] &&
+    parsed.candidates[0].content &&
+    parsed.candidates[0].content.parts &&
+    parsed.candidates[0].content.parts[0]
+  ) {
+    textOut = String(parsed.candidates[0].content.parts[0].text || '').trim();
+  }
+
+  var jsonOut;
+  try {
+    jsonOut = JSON.parse(textOut);
+  } catch (parseErr) {
+    throw trackerError_('AI_PARSE_FAILED', 'Gemini returned invalid JSON for parsed resume details.');
+  }
+
+  // Strict server-side allowlist guaranteeing Current CTC, Expected CTC, and Notice Period are never returned
+  var safeFields = sanitizeParsedResumeFieldsGas_(jsonOut);
+  var safeSummary = sanitizeParsedResumeSummaryGas_(jsonOut);
+
+  return {
+    fields: safeFields,
+    summary: safeSummary,
+  };
+}
+
+function extractDocTextFallbackFromBytes_(bytes) {
+  var chars = [];
+  for (var i = 0; i < bytes.length && chars.length < RESUME_TEXT_MAX_CHARS; i++) {
+    var b = bytes[i] & 0xff;
+    if ((b >= 32 && b <= 126) || b === 9 || b === 10 || b === 13) {
+      chars.push(String.fromCharCode(b));
+    } else if (b === 0) {
+      // Skip NUL byte from UTF-16LE Word 97-2003 text runs
+      continue;
+    } else {
+      chars.push('\n');
+    }
+  }
+  var joined = chars.join('');
+  var matches = joined.match(/[A-Za-z0-9@._+\/:;,'"&()\- \t]{8,}/g) || [];
+  return matches
+    .map(function (c) {
+      return c.replace(/\s+/g, ' ').trim();
+    })
+    .filter(function (c) {
+      return /[A-Za-z]{3,}/.test(c) && !/^Microsoft Word|^Normal\.dotm|^Root Entry/i.test(c);
+    })
+    .join('\n')
+    .trim()
+    .slice(0, RESUME_TEXT_MAX_CHARS);
+}
+
+function sanitizeParsedResumeFieldsGas_(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  var allowed = [
+    'fullName',
+    'phone',
+    'email',
+    'totalExperience',
+    'currentDesignation',
+    'currentCompany',
+  ];
+  var forbiddenPattern = /(ctc|salary|compensation|remuneration|package|pay|expected|notice|availability|joining)/i;
+  var out = {};
+  for (var i = 0; i < allowed.length; i++) {
+    var key = allowed[i];
+    if (forbiddenPattern.test(key)) continue;
+    var val = raw[key];
+    if (val === null || val === undefined) continue;
+    var cleaned = String(val).replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (cleaned) {
+      out[key] = cleaned.slice(0, key === 'email' ? 160 : 120);
+    }
+  }
+  return out;
+}
+
+function sanitizeParsedResumeSummaryGas_(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  var out = {};
+  var location = String(raw.location || '').trim().slice(0, 120);
+  if (location) out.location = location;
+  var education = String(raw.education || '').trim().slice(0, 180);
+  if (education) out.education = education;
+  var skills = normalizeStringArray_(raw.skills, 12);
+  if (skills.length > 0) out.skills = skills;
+  var previousCompanies = normalizeStringArray_(raw.previousCompanies, 6);
+  if (previousCompanies.length > 0) out.previousCompanies = previousCompanies;
+  return out;
+}
+

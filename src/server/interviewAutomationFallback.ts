@@ -33,6 +33,7 @@ export interface VerifiedTrackerActor {
   role: 'SUPER_ADMIN' | 'Admin' | 'Manager' | 'Recruiter';
   companyId?: string;
   managerId?: string;
+  phase2Complete?: boolean;
 }
 
 interface StoredCalendarTokens {
@@ -68,6 +69,7 @@ interface ProfileRecord {
   doj?: string;
   createdAt?: string;
   updatedAt?: string;
+  companyId?: string;
 }
 
 interface RequirementRecord {
@@ -75,6 +77,7 @@ interface RequirementRecord {
   jobTitle: string;
   companyName?: string;
   location?: string;
+  companyId?: string;
 }
 
 interface OfferRecord {
@@ -844,13 +847,27 @@ export async function dispatchInterviewAutomationFallback(params: {
   dataDir?: string;
 }): Promise<unknown> {
   const { action, body, token, actor, appsScriptEndpoint, ai, dataDir } = params;
-  const actorCompanyId = (actor.companyId || 'COMP-DEFAULT').trim() || 'COMP-DEFAULT';
+  const isPhase2Ready = Boolean(actor.phase2Complete);
+  const legacyCompanyFallback = isPhase2Ready ? '' : 'COMP-DEFAULT';
+  const actorCompanyId =
+    String(actor.companyId || legacyCompanyFallback).trim() || legacyCompanyFallback;
+  const resolveRecordCompany = (rec: { companyId?: string } | null | undefined): string => {
+    const raw = String(rec?.companyId || '').trim();
+    return raw || legacyCompanyFallback;
+  };
   const isLegacyRole = actor.role === 'Admin' || actor.role === 'Recruiter';
-  if (actorCompanyId !== 'COMP-DEFAULT' || !isLegacyRole) {
+  if (!isPhase2Ready && (actorCompanyId !== 'COMP-DEFAULT' || !isLegacyRole)) {
     throw new FallbackDispatchError(
       403,
       'PHASE2_MIGRATION_PENDING',
       'Interview Automation fallback is restricted during Phase 1 for multi-tenant organizations until Phase 2 tenant isolation is completed.'
+    );
+  }
+  if (actor.role !== 'SUPER_ADMIN' && !actorCompanyId) {
+    throw new FallbackDispatchError(
+      403,
+      'FORBIDDEN',
+      'Authenticated account is missing a verified organization assignment.'
     );
   }
   const capabilities = getServerAutomationCapabilities(ai);
@@ -859,9 +876,12 @@ export async function dispatchInterviewAutomationFallback(params: {
   return withMutex(async () => {
     const state = await readStateFile(dataDir);
 
-    // Admin-only actions
+    // Admin/Manager-only actions (Admin only in Phase 1; Admin/Manager/SUPER_ADMIN in Phase 2)
     if (action === 'tracker.followup.updateRule' || action === 'tracker.followup.runScheduler') {
-      if (actor.role !== 'Admin') {
+      const canManageRules = isPhase2Ready
+        ? actor.role === 'Admin' || actor.role === 'Manager' || actor.role === 'SUPER_ADMIN'
+        : actor.role === 'Admin';
+      if (!canManageRules) {
         throw new FallbackDispatchError(403, 'FORBIDDEN', 'Only Admins can perform this action.');
       }
     }
@@ -1002,8 +1022,8 @@ export async function dispatchInterviewAutomationFallback(params: {
         if (s.scheduleStatus === 'Cancelled') continue;
         if (excludeScheduleId && s.scheduleId === excludeScheduleId) continue;
         if (actor.role !== 'SUPER_ADMIN') {
-          const schedCompany = ((s as { companyId?: string }).companyId || 'COMP-DEFAULT').trim() || 'COMP-DEFAULT';
-          if (schedCompany !== actorCompanyId) continue;
+          const schedCompany = resolveRecordCompany(s as { companyId?: string });
+          if (!schedCompany || schedCompany !== actorCompanyId) continue;
         }
         const sStart = Date.parse(s.startTimeIso);
         const sEnd = Date.parse(s.endTimeIso);
@@ -1140,6 +1160,12 @@ export async function dispatchInterviewAutomationFallback(params: {
     if (action === 'tracker.schedule.list') {
       const submissionFilter = cleanSingleLine(body.submissionId, 80);
       let schedules = [...state.schedules];
+      if (actor.role !== 'SUPER_ADMIN') {
+        schedules = schedules.filter((s) => {
+          const schedComp = resolveRecordCompany(s as { companyId?: string });
+          return Boolean(schedComp) && schedComp === actorCompanyId;
+        });
+      }
       if (actor.role === 'Recruiter') {
         schedules = schedules.filter((s) => s.recruiterId === actor.userId);
       }
@@ -1204,6 +1230,12 @@ export async function dispatchInterviewAutomationFallback(params: {
         if (!existing) {
           throw new FallbackDispatchError(404, 'NOT_FOUND', 'Interview schedule not found.');
         }
+        if (actor.role !== 'SUPER_ADMIN') {
+          const existComp = resolveRecordCompany(existing as { companyId?: string });
+          if (!existComp || existComp !== actorCompanyId) {
+            throw new FallbackDispatchError(403, 'FORBIDDEN', 'Interview schedule belongs to another organization.');
+          }
+        }
         if (actor.role === 'Recruiter' && existing.recruiterId !== actor.userId) {
           throw new FallbackDispatchError(
             403,
@@ -1220,8 +1252,8 @@ export async function dispatchInterviewAutomationFallback(params: {
           if (s.scheduleStatus === 'Cancelled') continue;
           if (existing && s.scheduleId === existing.scheduleId) continue;
           if (actor.role !== 'SUPER_ADMIN') {
-            const schedCompany = ((s as { companyId?: string }).companyId || 'COMP-DEFAULT').trim() || 'COMP-DEFAULT';
-            if (schedCompany !== actorCompanyId) continue;
+            const schedCompany = resolveRecordCompany(s as { companyId?: string });
+            if (!schedCompany || schedCompany !== actorCompanyId) continue;
           }
           const os = Date.parse(s.startTimeIso);
           const oe = Date.parse(s.endTimeIso);
@@ -1357,6 +1389,18 @@ export async function dispatchInterviewAutomationFallback(params: {
         }
       }
 
+      const resolvedScheduleCompany =
+        String((existing as { companyId?: string } | undefined)?.companyId || '').trim() ||
+        String(profile.companyId || '').trim() ||
+        (actor.role !== 'SUPER_ADMIN' ? actorCompanyId : legacyCompanyFallback);
+      if (isPhase2Ready && !resolvedScheduleCompany) {
+        throw new FallbackDispatchError(
+          400,
+          'VALIDATION_ERROR',
+          'Candidate profile is missing a verified companyId.'
+        );
+      }
+
       const now = new Date().toISOString();
       const record: InterviewScheduleRecord = {
         scheduleId: existing ? existing.scheduleId : makeId('SCH'),
@@ -1390,7 +1434,8 @@ export async function dispatchInterviewAutomationFallback(params: {
         createdAt: existing?.createdAt || now,
         updatedAt: now,
         updatedBy: actorLabel,
-      };
+        companyId: resolvedScheduleCompany,
+      } as InterviewScheduleRecord;
 
       if (existing) {
         Object.assign(existing, record);
@@ -1422,6 +1467,12 @@ export async function dispatchInterviewAutomationFallback(params: {
       const target = state.schedules.find((s) => s.scheduleId === schedId);
       if (!target) {
         throw new FallbackDispatchError(404, 'NOT_FOUND', `Interview schedule not found: ${schedId}`);
+      }
+      if (actor.role !== 'SUPER_ADMIN') {
+        const targetComp = resolveRecordCompany(target as { companyId?: string });
+        if (!targetComp || targetComp !== actorCompanyId) {
+          throw new FallbackDispatchError(403, 'FORBIDDEN', 'Interview schedule belongs to another organization.');
+        }
       }
       if (actor.role === 'Recruiter' && target.recruiterId !== actor.userId) {
         throw new FallbackDispatchError(
@@ -1480,6 +1531,12 @@ export async function dispatchInterviewAutomationFallback(params: {
       if (!target) {
         throw new FallbackDispatchError(404, 'NOT_FOUND', 'Interview schedule not found.');
       }
+      if (actor.role !== 'SUPER_ADMIN') {
+        const targetComp = resolveRecordCompany(target as { companyId?: string });
+        if (!targetComp || targetComp !== actorCompanyId) {
+          throw new FallbackDispatchError(403, 'FORBIDDEN', 'Interview schedule belongs to another organization.');
+        }
+      }
       if (actor.role === 'Recruiter' && target.recruiterId !== actor.userId) {
         throw new FallbackDispatchError(
           403,
@@ -1495,11 +1552,19 @@ export async function dispatchInterviewAutomationFallback(params: {
     }
 
     if (action === 'tracker.followup.overview') {
+      let rules = [...state.rules];
       let consents = [...state.consents];
       let conversations = [...state.conversations];
       let logs = [...state.logs];
 
-      if (actor.role === 'Recruiter') {
+      if (actor.role !== 'SUPER_ADMIN') {
+        rules = rules.filter((r) => {
+          const ruleComp = resolveRecordCompany(r as { companyId?: string });
+          return Boolean(ruleComp) && ruleComp === actorCompanyId;
+        });
+      }
+
+      if (actor.role !== 'SUPER_ADMIN') {
         const profiles = await fetchProfilesForActor(appsScriptEndpoint, token, actor);
         const allowedSubIds = new Set(profiles.map((p) => p.submissionId));
         conversations = conversations.filter((c) => allowedSubIds.has(c.submissionId));
@@ -1519,7 +1584,7 @@ export async function dispatchInterviewAutomationFallback(params: {
       );
 
       const response: FollowupOverviewResponse = {
-        rules: state.rules,
+        rules,
         consents,
         conversations,
         logs: logs.slice(0, 300),
@@ -1533,9 +1598,55 @@ export async function dispatchInterviewAutomationFallback(params: {
       if (!ruleId) {
         throw new FallbackDispatchError(400, 'VALIDATION_ERROR', 'ruleId is required.');
       }
-      const target = state.rules.find((r) => r.ruleId === ruleId);
-      if (!target) {
+      const requestedCompanyId = cleanSingleLine(body.companyId, 80);
+      if (
+        actor.role !== 'SUPER_ADMIN' &&
+        requestedCompanyId &&
+        requestedCompanyId !== actorCompanyId
+      ) {
+        throw new FallbackDispatchError(
+          403,
+          'FORBIDDEN',
+          'You do not have permission to access another organization.'
+        );
+      }
+      const matchingRules = state.rules.filter((r) => r.ruleId === ruleId);
+      if (matchingRules.length === 0) {
         throw new FallbackDispatchError(404, 'NOT_FOUND', `Follow-up rule not found: ${ruleId}`);
+      }
+      let target: FollowupRule | undefined;
+      if (actor.role === 'SUPER_ADMIN') {
+        if (
+          requestedCompanyId &&
+          requestedCompanyId !== 'ALL' &&
+          requestedCompanyId !== 'PLATFORM'
+        ) {
+          target = matchingRules.find(
+            (r) => resolveRecordCompany(r as { companyId?: string }) === requestedCompanyId
+          );
+          if (!target) {
+            throw new FallbackDispatchError(
+              404,
+              'NOT_FOUND',
+              `Follow-up rule ${ruleId} not found for organization ${requestedCompanyId}.`
+            );
+          }
+        } else if (matchingRules.length > 1) {
+          throw new FallbackDispatchError(
+            400,
+            'VALIDATION_ERROR',
+            'companyId is required when updating a rule shared across multiple organizations.'
+          );
+        } else {
+          target = matchingRules[0];
+        }
+      } else {
+        target = matchingRules.find(
+          (r) => resolveRecordCompany(r as { companyId?: string }) === actorCompanyId
+        );
+        if (!target) {
+          throw new FallbackDispatchError(403, 'FORBIDDEN', 'Forbidden: follow-up rule belongs to another organization.');
+        }
       }
       const channel = cleanSingleLine(body.channel || target.channel, 20).toLowerCase();
       if (channel !== 'email' && channel !== 'whatsapp' && channel !== 'both') {
@@ -1683,9 +1794,14 @@ export async function dispatchInterviewAutomationFallback(params: {
 
       for (const rule of state.rules) {
         if (!rule.enabled) continue;
+        const ruleComp = resolveRecordCompany(rule as { companyId?: string });
+        if (!ruleComp) continue;
+        if (actor.role !== 'SUPER_ADMIN' && ruleComp !== actorCompanyId) continue;
         const delayMs = Math.max(0, Number(rule.delayMinutes || 0)) * 60_000;
 
         for (const p of profiles) {
+          const profComp = String(p.companyId || '').trim() || legacyCompanyFallback;
+          if (!profComp || profComp !== ruleComp) continue;
           let anchorId = '';
           let anchorMs = Number.NaN;
           let matchedSched: InterviewScheduleRecord | undefined;

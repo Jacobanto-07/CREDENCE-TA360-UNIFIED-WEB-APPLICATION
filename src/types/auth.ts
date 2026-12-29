@@ -11,6 +11,7 @@ export interface AuthUser {
   companyId?: string;
   companyName?: string;
   managerId?: string;
+  phase2Complete?: boolean;
 }
 
 export interface OtpChallengeInfo {
@@ -25,6 +26,7 @@ export interface AuthContextValue {
   expiresAt: number | null;
   isAuthenticated: boolean;
   isLoading: boolean;
+  phase2Complete: boolean;
   requestOtp: (email: string) => Promise<OtpChallengeInfo>;
   verifyOtp: (email: string, otp: string, rememberMe?: boolean) => Promise<AuthUser>;
   signOut: () => void;

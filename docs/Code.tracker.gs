@@ -1156,6 +1156,7 @@ function handleTrackerAuthVerifyOtp_(body) {
     return {
       token: issued.token,
       expiresAt: issued.expiresAt,
+      phase2Complete: isPhase2MigrationComplete_(),
       user: {
         id: matchedUser.userId,
         name: matchedUser.name,
@@ -1176,6 +1177,7 @@ function handleTrackerAuthMe_(body) {
   var auth = authorizeTracker_(body, ALL_TRACKER_ROLES);
   return {
     expiresAt: auth.expiresAt,
+    phase2Complete: isPhase2MigrationComplete_(),
     user: {
       id: auth.userId,
       name: auth.name,
@@ -1400,7 +1402,15 @@ function resolveEffectiveCompanyScope_(auth, requestedCompanyId) {
     }
     return reqId;
   }
-  var ownCompanyId = String(auth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  var ownCompanyId =
+    String(auth.companyId || '').trim() ||
+    (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
+  if (!ownCompanyId) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'Authenticated account is missing a verified organization assignment.'
+    );
+  }
   if (reqId && reqId !== ownCompanyId) {
     throw trackerError_(
       'FORBIDDEN',
@@ -1422,12 +1432,16 @@ function enforceRecordCompanyAccess_(auth, recordCompanyId, label) {
   if (isPlatformAdminRole_(auth.role)) {
     return true;
   }
-  var ownCompanyId = String(auth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
-  var targetCompanyId = String(recordCompanyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
-  if (targetCompanyId !== ownCompanyId) {
+  var ownCompanyId =
+    String(auth.companyId || '').trim() ||
+    (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
+  var targetCompanyId =
+    String(recordCompanyId || '').trim() ||
+    (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
+  if (!ownCompanyId || !targetCompanyId || targetCompanyId !== ownCompanyId) {
     throw trackerError_(
       'FORBIDDEN',
-      (label || 'Record') + ' belongs to another organization.'
+      (label || 'Record') + ' belongs to another organization or has no verified organization.'
     );
   }
   return true;
@@ -1567,7 +1581,8 @@ function handleTrackerUpsertUser_(input, auth) {
     }
     var callerRole = auth.role;
     var callerCompanyId =
-      auth.companyId ? String(auth.companyId).trim() : DEFAULT_COMPANY_ID;
+      (auth.companyId ? String(auth.companyId).trim() : '') ||
+      (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
     var targetCompanyId = '';
 
     if (existingUser && existingUser.role === TRACKER_ROLES.SUPER_ADMIN) {
@@ -1576,8 +1591,20 @@ function handleTrackerUpsertUser_(input, auth) {
       targetCompanyId =
         requestedCompanyId ||
         (existingUser ? existingUser.companyId : '') ||
-        DEFAULT_COMPANY_ID;
+        (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
+      if (!targetCompanyId) {
+        throw trackerError_(
+          'VALIDATION_ERROR',
+          'companyId is required when creating or updating a tenant user account.'
+        );
+      }
     } else {
+      if (!callerCompanyId) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Authenticated account is missing a verified organization assignment.'
+        );
+      }
       if (requestedCompanyId && requestedCompanyId !== callerCompanyId) {
         throw trackerError_(
           'FORBIDDEN',
@@ -1866,7 +1893,9 @@ function handleTrackerUpsertRequirement_(input, auth) {
           existingSkills = unescapeCell_(values[r][12]);
           existingJobDescription = unescapeCell_(values[r][13]);
           existingJdSource = normalizeJdSource_(values[r][14]);
-          existingCompanyId = String(values[r][15] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+          existingCompanyId =
+            String(values[r][15] || '').trim() ||
+            (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
           var rawExistingRecs = String(values[r][5] || '').trim();
           existingAssignedRecruiters = rawExistingRecs
             ? rawExistingRecs
@@ -2077,11 +2106,13 @@ function handleTrackerDeleteRequirement_(input, auth) {
 
     var values = sheet.getDataRange().getValues();
     var targetRowIndex = -1;
-    var rowCompanyId = DEFAULT_COMPANY_ID;
+    var rowCompanyId = isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID;
     for (var r = 1; r < values.length; r++) {
       if (String(values[r][0] || '').trim() === reqId) {
         targetRowIndex = r + 1;
-        rowCompanyId = String(values[r][15] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+        rowCompanyId =
+          String(values[r][15] || '').trim() ||
+          (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
         break;
       }
     }
@@ -3391,7 +3422,15 @@ function resolveWriteCompanyId_(auth, requestedCompanyId, fallbackCompanyId) {
     }
     return chosen;
   }
-  var callerComp = String(auth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  var callerComp =
+    String(auth.companyId || '').trim() ||
+    (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
+  if (!callerComp) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'Authenticated account is missing a verified organization assignment.'
+    );
+  }
   if (requestedCompanyId && requestedCompanyId !== callerComp) {
     throw trackerError_(
       'FORBIDDEN',
@@ -3434,7 +3473,13 @@ function normalizeCompatAuth_(auth) {
       name: auth.user.name,
       email: auth.user.email,
       role: auth.user.role,
-      companyId: auth.user.companyId || DEFAULT_COMPANY_ID,
+      companyId:
+        auth.user.companyId ||
+        (auth.user.role === TRACKER_ROLES.SUPER_ADMIN
+          ? PLATFORM_COMPANY_ID
+          : isPhase2MigrationComplete_()
+            ? ''
+            : DEFAULT_COMPANY_ID),
       managerId: auth.user.managerId || '',
     };
   }
@@ -3482,7 +3527,15 @@ function scopeTrackerStateForAuth_(fullState, auth, requestedCompanyId) {
     };
   }
 
-  var companyId = String(effectiveAuth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  var companyId =
+    String(effectiveAuth.companyId || '').trim() ||
+    (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
+  if (!companyId) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'Authenticated account is missing a verified organization assignment.'
+    );
+  }
   if (requestedCompanyId && requestedCompanyId !== companyId) {
     throw trackerError_(
       'FORBIDDEN',
@@ -3571,10 +3624,11 @@ function scopeTrackerStateForAuth_(fullState, auth, requestedCompanyId) {
 }
 
 function scopeStateForRecruiter_(fullState, recruiterId, companyId) {
-  var filterComp = companyId || DEFAULT_COMPANY_ID;
+  var legacyFallback = isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID;
+  var filterComp = companyId || legacyFallback;
   var assignedReqIds = {};
   var scopedRequirements = fullState.requirements.filter(function (req) {
-    if ((req.companyId || DEFAULT_COMPANY_ID) !== filterComp) return false;
+    if (!filterComp || (req.companyId || legacyFallback) !== filterComp) return false;
     var assigned = req.assignedRecruiterIds.indexOf(recruiterId) !== -1;
     if (assigned) {
       assignedReqIds[req.requirementId] = true;
@@ -3584,7 +3638,11 @@ function scopeStateForRecruiter_(fullState, recruiterId, companyId) {
 
   return {
     users: fullState.users.filter(function (u) {
-      return u.userId === recruiterId && (u.companyId || DEFAULT_COMPANY_ID) === filterComp;
+      return (
+        u.userId === recruiterId &&
+        Boolean(filterComp) &&
+        (u.companyId || legacyFallback) === filterComp
+      );
     }),
     requirements: scopedRequirements,
     targets: fullState.targets.filter(function (t) {
@@ -3599,7 +3657,8 @@ function scopeStateForRecruiter_(fullState, recruiterId, companyId) {
     }),
     submissions: fullState.submissions.filter(function (s) {
       return (
-        (s.companyId || DEFAULT_COMPANY_ID) === filterComp &&
+        Boolean(filterComp) &&
+        (s.companyId || legacyFallback) === filterComp &&
         s.recruiterId === recruiterId &&
         assignedReqIds[s.requirementId]
       );
@@ -3657,7 +3716,12 @@ function readUsersRows_(sheet) {
     var role = String(values[r][3] || 'Recruiter').trim();
     var rawCompanyId = String(values[r][6] || '').trim();
     var companyId =
-      rawCompanyId || (role === TRACKER_ROLES.SUPER_ADMIN ? '' : DEFAULT_COMPANY_ID);
+      rawCompanyId ||
+      (role === TRACKER_ROLES.SUPER_ADMIN
+        ? ''
+        : isPhase2MigrationComplete_()
+          ? ''
+          : DEFAULT_COMPANY_ID);
     out.push({
       userId: userId,
       name: unescapeCell_(values[r][1]),
@@ -3708,7 +3772,9 @@ function readRequirementsRows_(sheet) {
       skills: unescapeCell_(values[r][12]),
       jobDescription: unescapeCell_(values[r][13]),
       jdSource: normalizeJdSource_(values[r][14]),
-      companyId: String(values[r][15] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID,
+      companyId:
+        String(values[r][15] || '').trim() ||
+        (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID),
     });
   }
   return out;
@@ -3729,7 +3795,9 @@ function readTargetsRows_(sheet) {
       dailyTarget: Math.max(0, parseInt(values[r][4], 10) || 0),
       updatedBy: unescapeCell_(values[r][5]),
       updatedAt: normalizeTimestamp_(values[r][6]),
-      companyId: String(values[r][7] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID,
+      companyId:
+        String(values[r][7] || '').trim() ||
+        (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID),
     });
   }
   return out;

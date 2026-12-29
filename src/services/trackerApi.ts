@@ -142,6 +142,7 @@ export interface VerifyOtpResult {
   token: string;
   expiresAt: number;
   user: AuthUser;
+  phase2Complete?: boolean;
 }
 
 const TRACKER_REQUEST_TIMEOUT_MS = 45000;
@@ -356,13 +357,19 @@ export async function verifyTrackerOtp(
   });
 }
 
+export interface TrackerSessionVerifyResult {
+  expiresAt: number;
+  user: AuthUser;
+  phase2Complete?: boolean;
+}
+
 export async function fetchTrackerSession(
   token: string
-): Promise<{ expiresAt: number; user: AuthUser }> {
+): Promise<TrackerSessionVerifyResult> {
   if (!token) {
     throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
   }
-  return postAppsScriptTracker<{ expiresAt: number; user: AuthUser }>(
+  return postAppsScriptTracker<TrackerSessionVerifyResult>(
     'tracker.authMe',
     { token }
   );

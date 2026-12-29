@@ -484,13 +484,17 @@ test('Frontend scheduler and page enforce timezone-safe parsing and truthful inv
   assert.ok(pageSrc.includes('email invitations could NOT be sent'));
 });
 
-test('Audit fixes: 2 MB resume limits, zero duplicate GAS functions, retry action names, and OAuth callback route', () => {
+test('Audit fixes: 1 MB resume limits, zero duplicate GAS functions, retry action names, and OAuth callback route', () => {
   const regSchema = fs.readFileSync(
     path.resolve(process.cwd(), 'src/config/registrationSchema.ts'),
     'utf8'
   );
   const fileVal = fs.readFileSync(
     path.resolve(process.cwd(), 'src/utils/fileValidation.ts'),
+    'utf8'
+  );
+  const codeGs = fs.readFileSync(
+    path.resolve(process.cwd(), 'docs/Code.gs'),
     'utf8'
   );
   const profileGs = fs.readFileSync(
@@ -510,17 +514,20 @@ test('Audit fixes: 2 MB resume limits, zero duplicate GAS functions, retry actio
     'utf8'
   );
 
-  // 1. 2 MB limit everywhere
-  assert.match(regSchema, /maxSizeBytes:\s*2\s*\*\s*1024\s*\*\s*1024/);
-  assert.match(regSchema, /maxSizeLabel:\s*'2 MB'/);
-  assert.match(fileVal, /maxSizeBytes:\s*2\s*\*\s*1024\s*\*\s*1024/);
-  assert.match(fileVal, /maxSizeLabel:\s*'2 MB'/);
-  assert.match(profileGs, /PROFILE_RESUME_MAX_BYTES\s*=\s*2\s*\*\s*1024\s*\*\s*1024/);
-  assert.doesNotMatch(profileGs, /exceeds the 1 MB limit|up to 1 MB/);
+  // 1. 1 MB resume limit everywhere
+  assert.match(regSchema, /maxSizeBytes:\s*1\s*\*\s*1024\s*\*\s*1024/);
+  assert.match(regSchema, /maxSizeLabel:\s*'1 MB'/);
+  assert.match(fileVal, /maxSizeBytes:\s*1\s*\*\s*1024\s*\*\s*1024/);
+  assert.match(fileVal, /maxSizeLabel:\s*'1 MB'/);
+  assert.match(codeGs, /MAX_RESUME_BYTES\s*=\s*1\s*\*\s*1024\s*\*\s*1024/);
+  assert.doesNotMatch(codeGs, /2 MB/);
+  assert.match(profileGs, /PROFILE_RESUME_MAX_BYTES\s*=\s*1\s*\*\s*1024\s*\*\s*1024/);
+  assert.doesNotMatch(profileGs, /exceeds the 2 MB limit|up to 2 MB/);
 
-  // 2. Zero duplicate top-level functions across all 4 .gs files
+  // 2. Zero duplicate top-level functions across all 5 .gs files
   const seen = new Map<string, string>();
   const files: Array<[string, string]> = [
+    ['Code.gs', codeGs],
     ['Code.tracker.gs', trackerGs],
     ['Code.profileSubmissions.gs', profileGs],
     ['Code.offersOnboarding.gs', ooGs],

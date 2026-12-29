@@ -337,10 +337,10 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
   var userSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
 
   var allProfiles = readProfileSubmissionRows_(profileSheet).filter(function (p) {
-    return !companyScope || (p.companyId || DEFAULT_COMPANY_ID) === companyScope;
+    return !companyScope || (p.companyId || ooLegacyCompanyFallback_()) === companyScope;
   });
   var requirements = readRequirementsRows_(reqSheet).filter(function (r) {
-    return !companyScope || (r.companyId || DEFAULT_COMPANY_ID) === companyScope;
+    return !companyScope || (r.companyId || ooLegacyCompanyFallback_()) === companyScope;
   });
   var users = readUsersRows_(userSheet).filter(function (u) {
     return !companyScope || u.companyId === companyScope;
@@ -356,12 +356,12 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
   }
 
   var interviews = readOoInterviewRows_(ss.getSheetByName(OO_SHEET_NAMES.INTERVIEWS)).filter(function (item) {
-    if (companyScope && (item.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
+    if (companyScope && (item.companyId || ooLegacyCompanyFallback_()) !== companyScope) return false;
     return isAdmin || Boolean(allowedSubmissionIds[item.submissionId]);
   });
 
   var rawOffers = readOoOfferRows_(ss.getSheetByName(OO_SHEET_NAMES.OFFERS)).filter(function (item) {
-    if (companyScope && (item.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
+    if (companyScope && (item.companyId || ooLegacyCompanyFallback_()) !== companyScope) return false;
     return isAdmin || Boolean(allowedSubmissionIds[item.submissionId]);
   });
 
@@ -399,24 +399,24 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
           createdAt: offer.createdAt,
           updatedAt: offer.updatedAt,
           updatedBy: '',
-          companyId: offer.companyId || DEFAULT_COMPANY_ID,
+          companyId: offer.companyId || ooLegacyCompanyFallback_(),
         };
       });
 
   var documents = readOoDocumentRows_(ss.getSheetByName(OO_SHEET_NAMES.DOCUMENTS)).filter(function (doc) {
-    if (companyScope && (doc.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
+    if (companyScope && (doc.companyId || ooLegacyCompanyFallback_()) !== companyScope) return false;
     return isAdmin || Boolean(allowedSubmissionIds[doc.submissionId]);
   });
 
   var onboarding = isAdmin
     ? readOoOnboardingRows_(ss.getSheetByName(OO_SHEET_NAMES.ONBOARDING)).filter(function (row) {
-        return !companyScope || (row.companyId || DEFAULT_COMPANY_ID) === companyScope;
+        return !companyScope || (row.companyId || ooLegacyCompanyFallback_()) === companyScope;
       })
     : [];
 
   var auditHistory = isAdmin
     ? readOoAuditRows_(ss.getSheetByName(OO_SHEET_NAMES.OFFER_AUDIT)).filter(function (row) {
-        return !companyScope || (row.companyId || DEFAULT_COMPANY_ID) === companyScope;
+        return !companyScope || (row.companyId || ooLegacyCompanyFallback_()) === companyScope;
       })
     : [];
 
@@ -449,7 +449,7 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
       updatedAt: p.updatedAt,
       updatedBy: p.updatedBy,
       location: p.location || '',
-      companyId: p.companyId || DEFAULT_COMPANY_ID,
+      companyId: p.companyId || ooLegacyCompanyFallback_(),
     };
   });
 
@@ -457,7 +457,7 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
     return { userId: u.userId, name: u.name, role: u.role, status: u.status, companyId: u.companyId };
   });
 
-  var companyInfo = getOoCompanyBranding_();
+  var companyInfo = getOoCompanyBranding_(ss, companyScope);
 
   return {
     candidates: candidates,
@@ -520,7 +520,10 @@ function handleOoUpsertInterview_(input, auth) {
       throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
     }
     var profile = profiles[pIdx];
-    var profileCompanyId = String(profile.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+    var profileCompanyId = String(profile.companyId || '').trim() || ooLegacyCompanyFallback_();
+    if (isOoPhase2Active_() && !profileCompanyId) {
+      throw trackerError_('VALIDATION_ERROR', 'Candidate profile is missing a verified companyId.');
+    }
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, profileCompanyId, 'Candidate profile');
     }
@@ -645,7 +648,10 @@ function handleOoSaveOffer_(input, auth) {
       throw trackerError_('NOT_FOUND', 'Candidate not found in Profile Submissions: ' + submissionId);
     }
     var profile = profiles[pIdx];
-    var profileCompanyId = String(profile.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+    var profileCompanyId = String(profile.companyId || '').trim() || ooLegacyCompanyFallback_();
+    if (isOoPhase2Active_() && !profileCompanyId) {
+      throw trackerError_('VALIDATION_ERROR', 'Candidate profile is missing a verified companyId.');
+    }
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, profileCompanyId, 'Candidate profile');
     }
@@ -709,7 +715,7 @@ function handleOoSaveOffer_(input, auth) {
 
     var record = {
       offerId: current ? current.offerId : generateTrackerId_('OFR'),
-      offerNumber: current ? current.offerNumber : generateOfferNumber_(existingOffers),
+      offerNumber: current ? current.offerNumber : generateOfferNumber_(existingOffers, profileCompanyId),
       submissionId: profile.submissionId,
       requirementId: profile.requirementId,
       recruiterId: profile.recruiterId,
@@ -873,7 +879,7 @@ function handleOoGenerateOfferPdf_(body, auth) {
       );
     }
 
-    var branding = getOoCompanyBranding_();
+    var branding = getOoCompanyBranding_(ss, offer.companyId);
     var html = buildOfferLetterHtml_(offer, branding);
     var safeCandidate = String(offer.candidateName || 'Candidate').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40);
     var fileName = 'Offer_Letter_' + safeCandidate + '_v' + offer.offerVersion + '.pdf';
@@ -1173,7 +1179,7 @@ function handleOoUpsertDocument_(input, auth) {
       uploadedAt: fileMeta.uploadedAt,
       updatedAt: now,
       updatedBy: actor,
-      companyId: offer.companyId || DEFAULT_COMPANY_ID,
+      companyId: offer.companyId || ooLegacyCompanyFallback_(),
     };
 
     if (existing) {
@@ -1252,8 +1258,11 @@ function handleOoUpsertOnboarding_(input, auth) {
     }
 
     if (employeeId) {
+      var targetCompanyScope = String(offer.companyId || '').trim() || ooLegacyCompanyFallback_();
       for (var j = 0; j < rows.length; j++) {
         if (existing && rows[j].onboardingId === existing.onboardingId) continue;
+        var rowCompanyScope = String(rows[j].companyId || '').trim() || ooLegacyCompanyFallback_();
+        if (!targetCompanyScope || !rowCompanyScope || rowCompanyScope !== targetCompanyScope) continue;
         if (rows[j].employeeId && rows[j].employeeId.toLowerCase() === employeeId.toLowerCase()) {
           throw trackerError_('DUPLICATE_EMPLOYEE_ID', 'Employee ID "' + employeeId + '" is already assigned to another employee.');
         }
@@ -1279,7 +1288,7 @@ function handleOoUpsertOnboarding_(input, auth) {
       createdAt: existing ? existing.createdAt : now,
       updatedAt: now,
       updatedBy: actor,
-      companyId: offer.companyId || DEFAULT_COMPANY_ID,
+      companyId: offer.companyId || ooLegacyCompanyFallback_(),
     };
 
     if (existing) {
@@ -1316,10 +1325,48 @@ function handleOoUpsertOnboarding_(input, auth) {
 /*                       Offer Letter HTML / PDF Builder                      */
 /* -------------------------------------------------------------------------- */
 
-function getOoCompanyBranding_() {
+function getOoCompanyBranding_(optSpreadsheet, optCompanyId) {
   var props = PropertiesService.getScriptProperties();
+  var targetCompanyId = String(optCompanyId || '').trim();
+  var platformCompId = typeof PLATFORM_COMPANY_ID !== 'undefined' ? PLATFORM_COMPANY_ID : 'PLATFORM';
+  var resolvedCompanyName = '';
+
+  if (
+    optSpreadsheet &&
+    targetCompanyId &&
+    targetCompanyId !== 'ALL' &&
+    targetCompanyId !== platformCompId &&
+    typeof readCompaniesRows_ === 'function' &&
+    typeof TRACKER_SHEET_NAMES !== 'undefined' &&
+    TRACKER_SHEET_NAMES.COMPANIES
+  ) {
+    try {
+      var compSheet = optSpreadsheet.getSheetByName(TRACKER_SHEET_NAMES.COMPANIES);
+      if (compSheet) {
+        var companies = readCompaniesRows_(compSheet);
+        for (var i = 0; i < companies.length; i++) {
+          if (companies[i].companyId === targetCompanyId) {
+            resolvedCompanyName = String(companies[i].companyName || '').trim();
+            break;
+          }
+        }
+      }
+    } catch (ignore) {}
+  }
+
+  var isDefaultTenant = !targetCompanyId || targetCompanyId === DEFAULT_COMPANY_ID;
+  if (!isDefaultTenant) {
+    return {
+      companyName: resolvedCompanyName || 'Credence TA360',
+      companyAddress: '',
+      companyEmail: '',
+      signatoryName: 'Talent Acquisition & HR',
+      signatoryTitle: 'Human Resources',
+    };
+  }
+
   return {
-    companyName: props.getProperty('COMPANY_NAME') || 'Credence Bright Labs',
+    companyName: resolvedCompanyName || props.getProperty('COMPANY_NAME') || 'Credence Bright Labs',
     companyAddress: props.getProperty('COMPANY_ADDRESS') || '',
     companyEmail: props.getProperty('COMPANY_EMAIL') || '',
     signatoryName: props.getProperty('OFFER_SIGNATORY_NAME') || 'Talent Acquisition & HR',
@@ -1524,6 +1571,7 @@ function syncProfileStageFromWorkflow_(ss, profile, updates, auth) {
     updatedAt: now,
     updatedBy: actor,
     location: profile.location || '',
+    companyId: profile.companyId || '',
   };
 
   var fields = ['interviewStatus', 'selectionStatus', 'offerStatus', 'doj'];
@@ -1552,6 +1600,7 @@ function syncProfileStageFromWorkflow_(ss, profile, updates, auth) {
       now,
       sanitizeCell_(actor),
       sanitizeCell_(updates.notes || ''),
+      profile.companyId || '',
     ]);
   }
 }
@@ -1570,7 +1619,7 @@ function appendOoAudit_(ss, offer, field, prevVal, newVal, actor, notes) {
     new Date().toISOString(),
     sanitizeCell_(actor),
     sanitizeCell_(notes || ''),
-    offer.companyId || DEFAULT_COMPANY_ID,
+    offer.companyId || ooLegacyCompanyFallback_(),
   ]);
 }
 
@@ -1585,6 +1634,14 @@ function readOoAuditRowsForOffer_(ss, offerId) {
 /* -------------------------------------------------------------------------- */
 /*                         Sheet Serialization Helpers                        */
 /* -------------------------------------------------------------------------- */
+
+function isOoPhase2Active_() {
+  return typeof isPhase2MigrationComplete_ === 'function' && isPhase2MigrationComplete_();
+}
+
+function ooLegacyCompanyFallback_() {
+  return isOoPhase2Active_() ? '' : DEFAULT_COMPANY_ID;
+}
 
 function readOoInterviewRows_(sheet) {
   if (!sheet) return [];
@@ -1609,7 +1666,7 @@ function readOoInterviewRows_(sheet) {
       updatedAt: normalizeTimestamp_(row[11]),
       updatedBy: unescapeCell_(row[12]),
       companyId:
-        (row.length > 13 ? String(row[13] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (row.length > 13 ? String(row[13] || '').trim() : '') || ooLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -1630,7 +1687,7 @@ function ooInterviewToRow_(rec) {
     rec.createdAt,
     rec.updatedAt,
     sanitizeCell_(rec.updatedBy),
-    rec.companyId || DEFAULT_COMPANY_ID,
+    rec.companyId || ooLegacyCompanyFallback_(),
   ];
 }
 
@@ -1673,7 +1730,7 @@ function readOoOfferRows_(sheet) {
       updatedAt: normalizeTimestamp_(row[27]),
       updatedBy: unescapeCell_(row[28]),
       companyId:
-        (row.length > 29 ? String(row[29] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (row.length > 29 ? String(row[29] || '').trim() : '') || ooLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -1710,7 +1767,7 @@ function ooOfferToRow_(rec) {
     rec.createdAt,
     rec.updatedAt,
     sanitizeCell_(rec.updatedBy),
-    rec.companyId || DEFAULT_COMPANY_ID,
+    rec.companyId || ooLegacyCompanyFallback_(),
   ];
 }
 
@@ -1734,7 +1791,7 @@ function readOoAuditRows_(sheet) {
       changedBy: unescapeCell_(row[8]),
       notes: unescapeCell_(row[9]),
       companyId:
-        (row.length > 10 ? String(row[10] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (row.length > 10 ? String(row[10] || '').trim() : '') || ooLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -1767,7 +1824,7 @@ function readOoDocumentRows_(sheet) {
       updatedAt: normalizeTimestamp_(row[15]),
       updatedBy: unescapeCell_(row[16]),
       companyId:
-        (row.length > 17 ? String(row[17] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (row.length > 17 ? String(row[17] || '').trim() : '') || ooLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -1792,7 +1849,7 @@ function ooDocumentToRow_(rec) {
     rec.uploadedAt,
     rec.updatedAt,
     sanitizeCell_(rec.updatedBy),
-    rec.companyId || DEFAULT_COMPANY_ID,
+    rec.companyId || ooLegacyCompanyFallback_(),
   ];
 }
 
@@ -1822,7 +1879,7 @@ function readOoOnboardingRows_(sheet) {
       updatedAt: normalizeTimestamp_(row[14]),
       updatedBy: unescapeCell_(row[15]),
       companyId:
-        (row.length > 16 ? String(row[16] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (row.length > 16 ? String(row[16] || '').trim() : '') || ooLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -1846,7 +1903,7 @@ function ooOnboardingToRow_(rec) {
     rec.createdAt,
     rec.updatedAt,
     sanitizeCell_(rec.updatedBy),
-    rec.companyId || DEFAULT_COMPANY_ID,
+    rec.companyId || ooLegacyCompanyFallback_(),
   ];
 }
 
@@ -1866,11 +1923,27 @@ function findOoRowNumberById_(sheet, idValue) {
   return -1;
 }
 
-function generateOfferNumber_(existingOffers) {
+function generateOfferNumber_(existingOffers, optCompanyId) {
   var year = new Date().getFullYear();
-  var seq = existingOffers.length + 1;
+  var targetCompanyId = String(optCompanyId || '').trim();
+  var scopedOffers = (existingOffers || []).filter(function (o) {
+    if (!targetCompanyId) return true;
+    return (String(o.companyId || '').trim() || ooLegacyCompanyFallback_()) === targetCompanyId;
+  });
+  var maxSuffix = 0;
+  var yearPrefix = 'CT360/OFR/' + year + '/';
+  for (var i = 0; i < scopedOffers.length; i++) {
+    var numStr = String(scopedOffers[i].offerNumber || '').trim();
+    if (numStr.indexOf(yearPrefix) === 0) {
+      var parsed = parseInt(numStr.slice(yearPrefix.length), 10);
+      if (isFinite(parsed) && parsed > maxSuffix) {
+        maxSuffix = parsed;
+      }
+    }
+  }
+  var seq = Math.max(scopedOffers.length, maxSuffix) + 1;
   var padded = ('000' + seq).slice(-3);
-  return 'CT360/OFR/' + year + '/' + padded;
+  return yearPrefix + padded;
 }
 
 function ooCleanText_(val, maxLen) {

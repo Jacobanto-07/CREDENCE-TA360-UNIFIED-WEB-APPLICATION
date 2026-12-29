@@ -534,6 +534,7 @@ export async function updateFollowupRule(
     enabled: boolean;
     subjectTemplate: string;
     templateText: string;
+    companyId?: string;
   }
 ): Promise<FollowupRule> {
   requireToken(token);

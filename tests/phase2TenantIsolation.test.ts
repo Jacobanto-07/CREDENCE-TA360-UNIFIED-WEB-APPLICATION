@@ -1055,9 +1055,9 @@ test('Phase 2 audit: all 3 modules resolve reliably, preserve existing data/coun
       ['SCH-ORPH', 'SUB-MISSING', '', '', 'Orphan', '', '', 'R1', 1, '', '', 'Asia/Kolkata', 'ics_email', '', '', '', '', '', '', '', '', 'Scheduled', '', '', 0, '', '', '', '', ''],
     ]);
     h.sheets.set('Followup_Schedules', [
-      h.sandbox.IA_HEADERS.FOLLOWUP_RULES.slice(0, 9),
-      ['RULE-PROFILE-SUB', 'Profile Submission', 0, 'email', 'true', 'Sub', 'Body', '', 'System Default'],
-      ['RULE-CUSTOM-99', 'Offer', 0, 'email', 'true', 'Custom', 'Body', '', 'Admin'],
+      h.sandbox.IA_HEADERS.FOLLOWUP_RULES,
+      ['RULE-PROFILE-SUB', 'Profile Submission', 0, 'email', 'true', 'Sub', 'Body', '', 'System Default', 'COMP-A'],
+      ['RULE-CUSTOM-99', 'Offer', 0, 'email', 'true', 'Custom', 'Body', '', 'Admin', ''],
     ]);
     h.sheets.set('Candidate_Consents', [
       h.sandbox.IA_HEADERS.CONSENTS.slice(0, 9),
@@ -1093,7 +1093,7 @@ test('Phase 2 audit: all 3 modules resolve reliably, preserve existing data/coun
     assert.equal(h.sheets.get('Calendar_Connections_Meta')![2][11] || '', '');
     assert.equal(h.sheets.get('Interview_Schedules')![1][30], 'COMP-A');
     assert.equal(h.sheets.get('Interview_Schedules')![2][30] || '', '');
-    assert.equal(h.sheets.get('Followup_Schedules')![1][9], 'COMP-DEFAULT');
+    assert.equal(h.sheets.get('Followup_Schedules')![1][9], 'COMP-A');
     assert.equal(h.sheets.get('Followup_Schedules')![2][9] || '', '');
     assert.equal(h.sheets.get('Candidate_Consents')![1][9], 'COMP-A');
     assert.equal(h.sheets.get('Followup_Conversations')![1][16], 'COMP-A');

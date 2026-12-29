@@ -15,6 +15,7 @@ export interface TrackerAuthMePayload {
   code?: string;
   message?: string;
   data?: {
+    phase2Complete?: boolean;
     user?: {
       id?: string;
       name?: string;
@@ -41,6 +42,7 @@ export interface TrackerSessionResult {
   companyId?: string;
   companyName?: string;
   managerId?: string;
+  phase2Complete?: boolean;
 }
 
 export interface Phase1TenantGateResult {
@@ -162,13 +164,22 @@ export async function verifyTrackerSessionWithEndpoint(
       String(user.companyName || '').trim() ||
       (companyId === PLATFORM_COMPANY_ID ? 'Platform Owner' : 'Default Organization'),
     managerId: String(user.managerId || '').trim(),
+    phase2Complete: Boolean(parsed.data?.phase2Complete),
   };
 }
 
 export function checkPhase1ExpressTenantGate(
-  auth: { role?: TrackerRole; companyId?: string },
+  auth: { role?: TrackerRole; companyId?: string; phase2Complete?: boolean },
   moduleLabel = 'This module'
 ): Phase1TenantGateResult {
+  if (auth.phase2Complete === true) {
+    return {
+      ok: true,
+      status: 200,
+      code: 'OK',
+      message: '',
+    };
+  }
   const companyId = String(auth.companyId || '').trim();
   const isLegacyRole = auth.role === 'Admin' || auth.role === 'Recruiter';
   if (!companyId || companyId !== DEFAULT_COMPANY_ID || !isLegacyRole) {

@@ -88,7 +88,7 @@ var PROFILE_STAGE_ENUMS = {
   offerStatus: ['Pending', 'Offered', 'Not Offered'],
 };
 
-var PROFILE_RESUME_MAX_BYTES = 2 * 1024 * 1024; // 2 MB (matches public registration rule)
+var PROFILE_RESUME_MAX_BYTES = 1 * 1024 * 1024; // 1 MB (matches public registration rule)
 
 /**
  * Called by `dispatchTrackerAction_` in `Tracker.gs`.
@@ -259,7 +259,13 @@ function handleProfileCreate_(input, auth) {
       throw trackerError_('NOT_FOUND', 'Requirement not found: ' + requirementId);
     }
 
-    var reqCompanyId = String(requirement.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+    var reqCompanyId = String(requirement.companyId || '').trim() || profileLegacyCompanyFallback_();
+    if (isProfilePhase2Active_() && !reqCompanyId) {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'Requirement ' + requirementId + ' is missing a verified companyId.'
+      );
+    }
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, reqCompanyId, 'Requirement ' + requirementId);
     }
@@ -298,9 +304,11 @@ function handleProfileCreate_(input, auth) {
       if (!recruiterObj) {
         throw trackerError_('VALIDATION_ERROR', 'Selected recruiter account not found.');
       }
+      var recruiterCompanyId =
+        String(recruiterObj.companyId || '').trim() || profileLegacyCompanyFallback_();
       if (
         !(typeof isPlatformAdminRole_ === 'function' && isPlatformAdminRole_(auth.role)) &&
-        String(recruiterObj.companyId || DEFAULT_COMPANY_ID) !== reqCompanyId
+        (!recruiterCompanyId || recruiterCompanyId !== reqCompanyId)
       ) {
         throw trackerError_(
           'FORBIDDEN',
@@ -452,7 +460,7 @@ function handleProfileUpdate_(input, auth) {
       updatedAt: now,
       updatedBy: formatActorLabel_(auth),
       location: fields.location,
-      companyId: current.companyId || DEFAULT_COMPANY_ID,
+      companyId: current.companyId || '',
     };
 
     var rowNumber = findProfileSheetRowNumber_(profileSheet, current.submissionId);
@@ -671,7 +679,7 @@ function handleProfileUpdateStage_(input, auth) {
       updatedAt: now,
       updatedBy: actor,
       location: current.location,
-      companyId: current.companyId || DEFAULT_COMPANY_ID,
+      companyId: current.companyId || '',
     };
 
     var stageKeys = ['shortlistStatus', 'interviewStatus', 'selectionStatus', 'offerStatus'];
@@ -761,7 +769,7 @@ function handleProfileUpdateStage_(input, auth) {
         entry.changedAt,
         sanitizeCell_(entry.changedBy),
         sanitizeCell_(entry.notes),
-        updated.companyId || DEFAULT_COMPANY_ID,
+        updated.companyId || '',
       ]);
     }
 
@@ -1045,7 +1053,7 @@ function saveProfileResumeToDrive_(resumeObj, candidateName, requirementId) {
     throw trackerError_('VALIDATION_ERROR', 'Resume file appears to be empty or corrupted.');
   }
   if (decodedBytes.length > PROFILE_RESUME_MAX_BYTES) {
-    throw trackerError_('VALIDATION_ERROR', 'Resume file exceeds the 2 MB limit.');
+    throw trackerError_('VALIDATION_ERROR', 'Resume file exceeds the 1 MB limit.');
   }
 
   var targetMime = 'application/pdf';
@@ -1140,6 +1148,14 @@ function getOrCreateProfileResumesFolder_() {
 /*                           Sheet Read / Write Helpers                       */
 /* -------------------------------------------------------------------------- */
 
+function isProfilePhase2Active_() {
+  return typeof isPhase2MigrationComplete_ === 'function' && isPhase2MigrationComplete_();
+}
+
+function profileLegacyCompanyFallback_() {
+  return isProfilePhase2Active_() ? '' : DEFAULT_COMPANY_ID;
+}
+
 function readProfileSubmissionRows_(sheet) {
   var values = sheet.getDataRange().getValues();
   var out = [];
@@ -1174,7 +1190,7 @@ function readProfileSubmissionRows_(sheet) {
       updatedBy: unescapeCell_(row[23]),
       location: row.length > 24 ? unescapeCell_(row[24]) : '',
       companyId:
-        (row.length > 25 ? String(row[25] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (row.length > 25 ? String(row[25] || '').trim() : '') || profileLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -1199,7 +1215,7 @@ function readStageHistoryRows_(sheet) {
       changedBy: unescapeCell_(row[8]),
       notes: unescapeCell_(row[9]),
       companyId:
-        (row.length > 10 ? String(row[10] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (row.length > 10 ? String(row[10] || '').trim() : '') || profileLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -1232,7 +1248,7 @@ function profileRecordToRow_(record) {
     record.updatedAt,
     sanitizeCell_(record.updatedBy),
     sanitizeCell_(record.location || ''),
-    record.companyId || DEFAULT_COMPANY_ID,
+    record.companyId || profileLegacyCompanyFallback_(),
   ];
 }
 
@@ -1257,7 +1273,7 @@ function filterProfiles_(profiles, filters, auth) {
   var search = String((filters && filters.search) || '').trim().toLowerCase();
 
   return profiles.filter(function (p) {
-    if (companyScope && (p.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
+    if (companyScope && (p.companyId || profileLegacyCompanyFallback_()) !== companyScope) return false;
     if (recruiterFilter && p.recruiterId !== recruiterFilter) return false;
     if (reqFilter && p.requirementId !== reqFilter) return false;
     if (locationFilter && String(p.location || '').toLowerCase().indexOf(locationFilter) === -1) {
@@ -1389,7 +1405,7 @@ function handleProfileGetResumeCorpus_(body, auth) {
       ? isRecruiterRole_(auth && auth.role)
       : Boolean(auth && (auth.role === 'Recruiter' || auth.role === 'RECRUITER'));
   var rbacProfiles = allProfiles.filter(function (p) {
-    if (corpusCompanyScope && (p.companyId || DEFAULT_COMPANY_ID) !== corpusCompanyScope) return false;
+    if (corpusCompanyScope && (p.companyId || profileLegacyCompanyFallback_()) !== corpusCompanyScope) return false;
     if (isCorpusRecruiter && p.recruiterId !== auth.userId) return false;
     return true;
   });
@@ -1514,6 +1530,7 @@ function readResumeTextCache_(sheet) {
         extractionStatus: String(row[6] || '').trim(),
         extractionMessage: unescapeCell_(row[7]),
         extractedAt: normalizeTimestamp_(row[8]),
+        companyId: row.length > 9 ? String(row[9] || '').trim() : '',
       },
     };
   }
@@ -1531,6 +1548,7 @@ function resumeCacheRecordToRow_(rec) {
     rec.extractionStatus,
     sanitizeCell_(rec.extractionMessage),
     rec.extractedAt,
+    String(rec.companyId || '').trim(),
   ];
 }
 
@@ -1605,15 +1623,31 @@ function extractAndCacheResumeText_(profile, cacheState, refreshCache) {
     cachedEntry.record.fileSizeBytes === fileSizeBytes &&
     cachedEntry.record.extractionStatus === 'ok'
   ) {
+    var profileCompanyId = String(profile.companyId || '').trim();
+    var needsCompanyBackfill = !cachedEntry.record.companyId && Boolean(profileCompanyId);
+    var hitRecord = needsCompanyBackfill
+      ? {
+          resumeFileId: cachedEntry.record.resumeFileId,
+          resumeFileName: cachedEntry.record.resumeFileName,
+          mimeType: cachedEntry.record.mimeType,
+          fileUpdatedAt: cachedEntry.record.fileUpdatedAt,
+          fileSizeBytes: cachedEntry.record.fileSizeBytes,
+          extractedText: cachedEntry.record.extractedText,
+          extractionStatus: cachedEntry.record.extractionStatus,
+          extractionMessage: cachedEntry.record.extractionMessage,
+          extractedAt: cachedEntry.record.extractedAt,
+          companyId: profileCompanyId,
+        }
+      : null;
     return {
       text: cachedEntry.record.extractedText,
       status: 'ok',
       message: cachedEntry.record.extractionMessage || '',
       cacheHit: true,
       reprocessed: false,
-      shouldPersist: false,
+      shouldPersist: needsCompanyBackfill,
       existingRowNumber: cachedEntry.rowNumber,
-      cacheRecord: null,
+      cacheRecord: hitRecord,
     };
   }
 
@@ -1674,6 +1708,7 @@ function extractAndCacheResumeText_(profile, cacheState, refreshCache) {
     extractionStatus: result.status,
     extractionMessage: String(result.message || '').slice(0, 240),
     extractedAt: new Date().toISOString(),
+    companyId: String(profile.companyId || '').trim(),
   };
 
   return {
@@ -2080,7 +2115,7 @@ function handleProfileParseResume_(resumeObj, _auth) {
   }
 
   if (!decodedBytes || decodedBytes.length === 0 || decodedBytes.length > PROFILE_RESUME_MAX_BYTES) {
-    throw trackerError_('VALIDATION_ERROR', 'Resume must be a non-empty file up to 2 MB.');
+    throw trackerError_('VALIDATION_ERROR', 'Resume must be a non-empty file up to 1 MB.');
   }
 
   var props = PropertiesService.getScriptProperties();

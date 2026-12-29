@@ -26,6 +26,7 @@ interface ActiveSession {
   user: AuthUser;
   token: string;
   expiresAt: number;
+  phase2Complete: boolean;
 }
 
 /**
@@ -181,6 +182,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           user: verified.user,
           token: persisted.record.token,
           expiresAt: verified.expiresAt,
+          phase2Complete: Boolean(verified.phase2Complete),
         });
       })
       .catch((err) => {
@@ -262,6 +264,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user: result.user,
         token: result.token,
         expiresAt: result.expiresAt,
+        phase2Complete: Boolean(result.phase2Complete),
       });
       setIsLoading(false);
       return result.user;
@@ -324,6 +327,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       expiresAt: session?.expiresAt ?? null,
       isAuthenticated: Boolean(session?.user && session?.token),
       isLoading,
+      phase2Complete: Boolean(session?.phase2Complete),
       requestOtp,
       verifyOtp,
       signOut,

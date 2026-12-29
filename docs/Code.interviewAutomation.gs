@@ -484,6 +484,14 @@ function getCalendarOAuthCapabilities_() {
   };
 }
 
+function isIaPhase2Active_() {
+  return typeof isPhase2MigrationComplete_ === 'function' && isPhase2MigrationComplete_();
+}
+
+function iaLegacyCompanyFallback_() {
+  return isIaPhase2Active_() ? '' : DEFAULT_COMPANY_ID;
+}
+
 function readCalendarMetaRows_(sheet) {
   var values = sheet.getDataRange().getValues();
   var out = [];
@@ -503,7 +511,7 @@ function readCalendarMetaRows_(sheet) {
       connectedAt: normalizeTimestamp_(values[r][9]),
       updatedAt: normalizeTimestamp_(values[r][10]),
       companyId:
-        (values[r].length > 11 ? String(values[r][11] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (values[r].length > 11 ? String(values[r][11] || '').trim() : '') || iaLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -522,7 +530,7 @@ function calendarMetaToRow_(m) {
     m.tokenExpiresAt,
     m.connectedAt,
     m.updatedAt,
-    m.companyId || DEFAULT_COMPANY_ID,
+    m.companyId || iaLegacyCompanyFallback_(),
   ];
 }
 
@@ -888,7 +896,9 @@ function handleIaSaveCalendarConnection_(body, auth) {
       tokenExpiresAt: tokenExpiresAt,
       connectedAt: existingSame && existingSame.connectedAt ? existingSame.connectedAt : now,
       updatedAt: now,
-      companyId: auth.companyId || (existingSame && existingSame.companyId) || DEFAULT_COMPANY_ID,
+      companyId:
+        String((auth && auth.companyId) || (existingSame && existingSame.companyId) || '').trim() ||
+        iaLegacyCompanyFallback_(),
     };
 
     if (existingSame) {
@@ -1061,7 +1071,7 @@ function handleIaCheckAvailability_(body, auth) {
   var internalConflicts = [];
   for (var i = 0; i < schedules.length; i++) {
     var s = schedules[i];
-    if (availCompanyScope && (s.companyId || DEFAULT_COMPANY_ID) !== availCompanyScope) continue;
+    if (availCompanyScope && (s.companyId || iaLegacyCompanyFallback_()) !== availCompanyScope) continue;
     if (s.scheduleStatus === 'Cancelled') continue;
     if (excludeScheduleId && s.scheduleId === excludeScheduleId) continue;
     var sStart = Date.parse(s.startTimeIso);
@@ -1230,7 +1240,7 @@ function handleIaListSchedules_(body, auth) {
       : auth.role === 'Recruiter' || auth.role === 'RECRUITER';
 
   schedules = schedules.filter(function (s) {
-    if (companyScope && (s.companyId || DEFAULT_COMPANY_ID) !== companyScope) return false;
+    if (companyScope && (s.companyId || iaLegacyCompanyFallback_()) !== companyScope) return false;
     if (isRecruiter && s.recruiterId !== auth.userId) return false;
     return true;
   });
@@ -1372,7 +1382,10 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
     }
     var profile = profiles[pIdx];
-    var profileCompanyId = String(profile.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+    var profileCompanyId = String(profile.companyId || '').trim() || iaLegacyCompanyFallback_();
+    if (isIaPhase2Active_() && !profileCompanyId) {
+      throw trackerError_('VALIDATION_ERROR', 'Candidate profile is missing a verified companyId.');
+    }
     if (typeof enforceRecordCompanyAccess_ === 'function') {
       enforceRecordCompanyAccess_(auth, profileCompanyId, 'Candidate profile');
     }
@@ -1391,7 +1404,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     var reqs = readRequirementsRows_(reqSheet);
     var reqObj = findRequirementById_(reqs, profile.requirementId);
     var jobTitle = reqObj ? reqObj.jobTitle : profile.requirementId;
-    var companyName = (reqObj && reqObj.companyName) || getIaCompanyName_();
+    var companyName = (reqObj && reqObj.companyName) || getIaCompanyName_(ss, profileCompanyId);
 
     // Check internal conflicts unless explicitly overridden
     if (!ignoreConflicts) {
@@ -1532,9 +1545,6 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       companyId: existing ? existing.companyId || profileCompanyId : profileCompanyId,
     };
 
-    // Sync summary row in Interviews sheet cleanly without altering OO_HEADERS
-    record.linkedInterviewId = syncScheduleToOoInterviews_(ss, profile, record, auth);
-
   // Dispatch invite email outside the global ScriptLock
   var inviteDelivery = null;
   if (sendInvites) {
@@ -1548,6 +1558,9 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
   var writeLock = LockService.getScriptLock();
   writeLock.waitLock(15000);
   try {
+    // Sync summary row in Interviews sheet cleanly inside lock without altering OO_HEADERS
+    record.linkedInterviewId = syncScheduleToOoInterviews_(ss, profile, record, auth);
+
     if (sendInvites && inviteDelivery) {
       logInterviewInviteDelivery_(ss, profile, record, inviteDelivery, 'REQUEST', actor);
     }
@@ -1666,7 +1679,7 @@ function handleIaCancelSchedule_(body, auth) {
     var reqs = readRequirementsRows_(reqSheet);
     var reqObj = findRequirementById_(reqs, target.requirementId);
     var jobTitle = reqObj ? reqObj.jobTitle : target.requirementId;
-    var companyName = (reqObj && reqObj.companyName) || getIaCompanyName_();
+    var companyName = (reqObj && reqObj.companyName) || getIaCompanyName_(ss, target.companyId);
     var allAttendees = dedupeEmails_(
       [target.candidateEmail, target.interviewerEmail].concat(parseEmailList_(target.attendeeEmails))
     );
@@ -1935,6 +1948,7 @@ function syncScheduleToOoInterviews_(ss, profile, scheduleRecord, auth) {
       createdAt: existing ? existing.createdAt : now,
       updatedAt: now,
       updatedBy: formatActorLabel_(auth),
+      companyId: scheduleRecord.companyId || profile.companyId || '',
     };
     if (existing) {
       var rowNum = findOoRowNumberById_(ooSheet, rec.interviewId);
@@ -2182,7 +2196,7 @@ function logInterviewInviteDelivery_(ss, profile, schedule, deliveryResult, meth
       externalMessageId: schedule.externalEventId || '',
       errorMessage: deliveryResult.error || '',
       createdAt: new Date().toISOString(),
-      companyId: profile.companyId || DEFAULT_COMPANY_ID,
+      companyId: (schedule && schedule.companyId) || profile.companyId || iaLegacyCompanyFallback_(),
     });
   } catch (err) {
     // Non-blocking audit log write
@@ -2213,7 +2227,7 @@ function handleIaFollowupOverview_(body, auth) {
 
   if (companyScope) {
     rules = rules.filter(function (r) {
-      return (r.companyId || DEFAULT_COMPANY_ID) === companyScope;
+      return (r.companyId || iaLegacyCompanyFallback_()) === companyScope;
     });
   }
 
@@ -2222,7 +2236,7 @@ function handleIaFollowupOverview_(body, auth) {
     var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
     var profiles = readProfileSubmissionRows_(profileSheet);
     for (var i = 0; i < profiles.length; i++) {
-      var pComp = profiles[i].companyId || DEFAULT_COMPANY_ID;
+      var pComp = profiles[i].companyId || iaLegacyCompanyFallback_();
       if (companyScope && pComp !== companyScope) continue;
       if (isOverviewRecruiter && profiles[i].recruiterId !== auth.userId) continue;
       allowedSubIds[profiles[i].submissionId] = true;
@@ -2258,24 +2272,80 @@ function handleIaUpdateFollowupRule_(body, auth) {
   var ruleId = String((body && body.ruleId) || '').trim();
   if (!ruleId) throw trackerError_('VALIDATION_ERROR', 'ruleId is required.');
 
+  var requestedCompanyId = String((body && body.companyId) || '').trim();
+  var companyScope =
+    typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(auth, requestedCompanyId)
+      : '';
+  var isPlatform =
+    typeof isPlatformAdminRole_ === 'function' && isPlatformAdminRole_(auth && auth.role);
+
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
     var ss = getTrackerSpreadsheet_();
     setupInterviewAutomationSheets_(ss);
     var sheet = ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES);
-    var rules = readIaFollowupRulesRows_(sheet);
-    var target = null;
-    for (var i = 0; i < rules.length; i++) {
-      if (rules[i].ruleId === ruleId) {
-        target = rules[i];
-        break;
+    var rawValues = sheet.getDataRange().getValues();
+    var matchedRows = [];
+    for (var r = 1; r < rawValues.length; r++) {
+      var rowRuleId = String(rawValues[r][0] || '').trim();
+      if (rowRuleId !== ruleId) continue;
+      var rawRowComp = rawValues[r].length > 9 ? String(rawValues[r][9] || '').trim() : '';
+      var rowCompanyId = rawRowComp || iaLegacyCompanyFallback_();
+      matchedRows.push({
+        rowNum: r + 1,
+        row: rawValues[r],
+        companyId: rowCompanyId,
+      });
+    }
+
+    if (matchedRows.length === 0) {
+      throw trackerError_('NOT_FOUND', 'Follow-up rule not found: ' + ruleId);
+    }
+
+    var selected = null;
+    if (companyScope) {
+      for (var m = 0; m < matchedRows.length; m++) {
+        if (matchedRows[m].companyId === companyScope) {
+          selected = matchedRows[m];
+          break;
+        }
       }
+      if (!selected) {
+        if (!isPlatform) {
+          throw trackerError_('FORBIDDEN', 'Forbidden: follow-up rule belongs to another organization.');
+        }
+        throw trackerError_(
+          'NOT_FOUND',
+          'Follow-up rule ' + ruleId + ' not found for organization ' + companyScope + '.'
+        );
+      }
+    } else if (matchedRows.length > 1) {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'companyId is required when updating a follow-up rule that exists in multiple organizations.'
+      );
+    } else {
+      selected = matchedRows[0];
     }
-    if (!target) throw trackerError_('NOT_FOUND', 'Follow-up rule not found: ' + ruleId);
+
     if (typeof enforceRecordCompanyAccess_ === 'function') {
-      enforceRecordCompanyAccess_(auth, target.companyId, 'Follow-up rule');
+      enforceRecordCompanyAccess_(auth, selected.companyId, 'Follow-up rule');
     }
+
+    var target = {
+      ruleId: String(selected.row[0] || '').trim(),
+      stage: String(selected.row[1] || '').trim(),
+      delayMinutes: Math.max(0, parseInt(selected.row[2], 10) || 0),
+      channel: String(selected.row[3] || 'email').trim(),
+      enabled: String(selected.row[4]).toLowerCase() === 'true' || selected.row[4] === true,
+      subjectTemplate: unescapeCell_(selected.row[5]),
+      templateText: unescapeCell_(selected.row[6]),
+      updatedAt: normalizeTimestamp_(selected.row[7]),
+      updatedBy: unescapeCell_(selected.row[8]),
+      companyId: selected.companyId,
+    };
 
     var channel = String(body.channel || target.channel).trim().toLowerCase();
     if (channel !== 'email' && channel !== 'whatsapp' && channel !== 'both') {
@@ -2294,10 +2364,7 @@ function handleIaUpdateFollowupRule_(body, auth) {
     target.updatedAt = new Date().toISOString();
     target.updatedBy = formatActorLabel_(auth);
 
-    var rowNum = findIaRowById_(sheet, target.ruleId);
-    if (rowNum !== -1) {
-      sheet.getRange(rowNum, 1, 1, IA_HEADERS.FOLLOWUP_RULES.length).setValues([iaRuleToRow_(target)]);
-    }
+    sheet.getRange(selected.rowNum, 1, 1, IA_HEADERS.FOLLOWUP_RULES.length).setValues([iaRuleToRow_(target)]);
 
     return { rule: target };
   } finally {
@@ -2341,7 +2408,7 @@ function handleIaSetConsent_(body, auth) {
       optOutReason: iaCleanText_(body.optOutReason, 300),
       source: iaCleanText_(body.source, 100) || formatActorLabel_(auth),
       updatedAt: now,
-      companyId: profile.companyId || DEFAULT_COMPANY_ID,
+      companyId: profile.companyId || iaLegacyCompanyFallback_(),
     };
 
     if (existing) {
@@ -2500,7 +2567,7 @@ function handleIaRecordInboundCandidateMessage_(body, auth) {
     externalMessageId: iaCleanText_(body.externalMessageId, 120),
     errorMessage: '',
     createdAt: now,
-    companyId: profile.companyId || DEFAULT_COMPANY_ID,
+    companyId: profile.companyId || conv.companyId || iaLegacyCompanyFallback_(),
   });
 
   conv.lastInboundAt = now;
@@ -2556,6 +2623,7 @@ function handleIaChatbotAsk_(body, auth) {
     externalMessageId: '',
     errorMessage: '',
     createdAt: now,
+    companyId: profile.companyId || conv.companyId || '',
   });
   conv.lastInboundAt = now;
   conv.lastChannel = channel;
@@ -2586,7 +2654,7 @@ function handleIaChatbotAsk_(body, auth) {
       externalMessageId: '',
       errorMessage: '',
       createdAt: new Date().toISOString(),
-      companyId: profile.companyId || DEFAULT_COMPANY_ID,
+      companyId: profile.companyId || conv.companyId || iaLegacyCompanyFallback_(),
     });
     saveConversationRecord_(ss, conv);
     return { reply: optMsg, escalated: false, blockedByPause: false, conversation: conv };
@@ -2649,6 +2717,7 @@ function handleIaChatbotAsk_(body, auth) {
       externalMessageId: '',
       errorMessage: '',
       createdAt: new Date().toISOString(),
+      companyId: profile.companyId || conv.companyId || '',
     });
   }
 
@@ -2670,7 +2739,7 @@ function buildCandidateGroundedContext_(ss, profile) {
   var reqs = readRequirementsRows_(reqSheet);
   var reqObj = findRequirementById_(reqs, profile.requirementId);
   var jobTitle = reqObj ? reqObj.jobTitle : profile.requirementId;
-  var companyName = (reqObj && reqObj.companyName) || getIaCompanyName_();
+  var companyName = (reqObj && reqObj.companyName) || getIaCompanyName_(ss, profile.companyId);
 
   var schedSheet = ensureTrackerSheet_(ss, IA_SHEET_NAMES.SCHEDULES, IA_HEADERS.SCHEDULES);
   var schedules = readIaScheduleRows_(schedSheet).filter(function (s) {
@@ -2856,23 +2925,19 @@ function triggerInterviewAutomationStageHook_(optSpreadsheet, submissionId, stag
     var profiles = readProfileSubmissionRows_(profileSheet);
     var pIdx = findProfileIndexById_(profiles, submissionId);
     if (pIdx === -1) return;
-    var targetCompanyId = String(profiles[pIdx].companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+    var targetCompanyId = String(profiles[pIdx].companyId || '').trim() || iaLegacyCompanyFallback_();
+    if (!targetCompanyId) return;
 
     var rules = readIaFollowupRulesRows_(ss.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES));
     var rule = null;
-    var fallbackDefaultRule = null;
     for (var i = 0; i < rules.length; i++) {
       if (rules[i].stage !== stage) continue;
-      var ruleCompanyId = String(rules[i].companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
-      if (ruleCompanyId === targetCompanyId) {
+      var ruleCompanyId = String(rules[i].companyId || '').trim() || iaLegacyCompanyFallback_();
+      if (ruleCompanyId && ruleCompanyId === targetCompanyId) {
         rule = rules[i];
         break;
       }
-      if (ruleCompanyId === DEFAULT_COMPANY_ID && !fallbackDefaultRule) {
-        fallbackDefaultRule = rules[i];
-      }
     }
-    if (!rule) rule = fallbackDefaultRule;
     if (!rule || !rule.enabled || Number(rule.delayMinutes || 0) > 0) {
       return;
     }
@@ -2907,10 +2972,13 @@ function runScheduledFollowUpsInternal_(actorLabel) {
   for (var i = 0; i < rules.length; i++) {
     var rule = rules[i];
     if (!rule.enabled) continue;
+    var ruleComp = String(rule.companyId || '').trim() || iaLegacyCompanyFallback_();
+    if (!ruleComp) continue;
     var delayMs = Math.max(0, Number(rule.delayMinutes || 0)) * 60000;
 
     for (var j = 0; j < profiles.length; j++) {
-      if ((profiles[j].companyId || DEFAULT_COMPANY_ID) !== (rule.companyId || DEFAULT_COMPANY_ID)) {
+      var profComp = String(profiles[j].companyId || '').trim() || iaLegacyCompanyFallback_();
+      if (!profComp || profComp !== ruleComp) {
         continue;
       }
       var p = profiles[j];
@@ -3018,7 +3086,7 @@ function dispatchFollowupForRule_(ss, profile, rule, anchorId, actorLabel, extra
         externalMessageId: '',
         errorMessage: ch === 'whatsapp' ? 'WhatsApp consent not enabled' : 'Email opted out',
         createdAt: new Date().toISOString(),
-        companyId: profile.companyId || DEFAULT_COMPANY_ID,
+        companyId: profile.companyId || conv.companyId || iaLegacyCompanyFallback_(),
       });
       continue;
     }
@@ -3110,7 +3178,7 @@ function dispatchOutboundFollowupMessage_(ss, profile, conv, opts) {
     externalMessageId: externalId,
     errorMessage: errorMsg,
     createdAt: now,
-    companyId: profile.companyId || DEFAULT_COMPANY_ID,
+    companyId: profile.companyId || conv.companyId || iaLegacyCompanyFallback_(),
   });
 
   conv.lastChannel = opts.channel;
@@ -3214,6 +3282,7 @@ function getOrDefaultConsent_(ss, profile) {
     optOutReason: '',
     source: 'Default',
     updatedAt: '',
+    companyId: profile.companyId || '',
   };
 }
 
@@ -3248,7 +3317,7 @@ function ensureConversationForProfile_(ss, profile, stage) {
     lastInboundAt: '',
     lastOutboundAt: '',
     updatedAt: now,
-    companyId: profile.companyId || DEFAULT_COMPANY_ID,
+    companyId: profile.companyId || iaLegacyCompanyFallback_(),
   };
   sheet.appendRow(iaConversationToRow_(conv));
   return conv;
@@ -3283,7 +3352,7 @@ function appendCommLog_(ss, entry) {
     externalMessageId: entry.externalMessageId || '',
     errorMessage: entry.errorMessage || '',
     createdAt: entry.createdAt || new Date().toISOString(),
-    companyId: entry.companyId || DEFAULT_COMPANY_ID,
+    companyId: entry.companyId || iaLegacyCompanyFallback_(),
   };
   sheet.appendRow(iaCommLogToRow_(record));
   return record;
@@ -3352,7 +3421,7 @@ function readIaScheduleRows_(sheet) {
       updatedAt: normalizeTimestamp_(values[r][28]),
       updatedBy: unescapeCell_(values[r][29]),
       companyId:
-        (values[r].length > 30 ? String(values[r][30] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (values[r].length > 30 ? String(values[r][30] || '').trim() : '') || iaLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -3390,7 +3459,7 @@ function iaScheduleToRow_(s) {
     s.createdAt,
     s.updatedAt,
     sanitizeCell_(s.updatedBy),
-    s.companyId || DEFAULT_COMPANY_ID,
+    s.companyId || iaLegacyCompanyFallback_(),
   ];
 }
 
@@ -3411,7 +3480,7 @@ function readIaFollowupRulesRows_(sheet) {
       updatedAt: normalizeTimestamp_(values[r][7]),
       updatedBy: unescapeCell_(values[r][8]),
       companyId:
-        (values[r].length > 9 ? String(values[r][9] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (values[r].length > 9 ? String(values[r][9] || '').trim() : '') || iaLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -3428,7 +3497,7 @@ function iaRuleToRow_(r) {
     sanitizeCell_(r.templateText),
     r.updatedAt,
     sanitizeCell_(r.updatedBy),
-    r.companyId || DEFAULT_COMPANY_ID,
+    r.companyId || iaLegacyCompanyFallback_(),
   ];
 }
 
@@ -3449,7 +3518,7 @@ function readIaConsentRows_(sheet) {
       source: unescapeCell_(values[r][7]),
       updatedAt: normalizeTimestamp_(values[r][8]),
       companyId:
-        (values[r].length > 9 ? String(values[r][9] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (values[r].length > 9 ? String(values[r][9] || '').trim() : '') || iaLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -3466,7 +3535,7 @@ function iaConsentToRow_(c) {
     sanitizeCell_(c.optOutReason),
     sanitizeCell_(c.source),
     c.updatedAt,
-    c.companyId || DEFAULT_COMPANY_ID,
+    c.companyId || iaLegacyCompanyFallback_(),
   ];
 }
 
@@ -3494,7 +3563,7 @@ function readIaConversationRows_(sheet) {
       lastOutboundAt: normalizeTimestamp_(values[r][14]),
       updatedAt: normalizeTimestamp_(values[r][15]),
       companyId:
-        (values[r].length > 16 ? String(values[r][16] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (values[r].length > 16 ? String(values[r][16] || '').trim() : '') || iaLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -3518,7 +3587,7 @@ function iaConversationToRow_(c) {
     c.lastInboundAt,
     c.lastOutboundAt,
     c.updatedAt,
-    c.companyId || DEFAULT_COMPANY_ID,
+    c.companyId || iaLegacyCompanyFallback_(),
   ];
 }
 
@@ -3546,7 +3615,7 @@ function readIaCommLogRows_(sheet) {
       errorMessage: unescapeCell_(values[r][14]),
       createdAt: normalizeTimestamp_(values[r][15]),
       companyId:
-        (values[r].length > 16 ? String(values[r][16] || '').trim() : '') || DEFAULT_COMPANY_ID,
+        (values[r].length > 16 ? String(values[r][16] || '').trim() : '') || iaLegacyCompanyFallback_(),
     });
   }
   return out;
@@ -3570,7 +3639,7 @@ function iaCommLogToRow_(l) {
     l.externalMessageId,
     sanitizeCell_(l.errorMessage),
     l.createdAt,
-    l.companyId || DEFAULT_COMPANY_ID,
+    l.companyId || iaLegacyCompanyFallback_(),
   ];
 }
 
@@ -3773,8 +3842,35 @@ function iaEscapeHtml_(val) {
     .replace(/"/g, '&quot;');
 }
 
-function getIaCompanyName_() {
-  return PropertiesService.getScriptProperties().getProperty('COMPANY_NAME') || 'Credence Bright Labs';
+function getIaCompanyName_(optSpreadsheet, optCompanyId) {
+  var targetCompanyId = String(optCompanyId || '').trim();
+  var platformCompId = typeof PLATFORM_COMPANY_ID !== 'undefined' ? PLATFORM_COMPANY_ID : 'PLATFORM';
+  if (
+    optSpreadsheet &&
+    targetCompanyId &&
+    targetCompanyId !== 'ALL' &&
+    targetCompanyId !== platformCompId &&
+    typeof readCompaniesRows_ === 'function' &&
+    typeof TRACKER_SHEET_NAMES !== 'undefined' &&
+    TRACKER_SHEET_NAMES.COMPANIES
+  ) {
+    try {
+      var compSheet = optSpreadsheet.getSheetByName(TRACKER_SHEET_NAMES.COMPANIES);
+      if (compSheet) {
+        var companies = readCompaniesRows_(compSheet);
+        for (var i = 0; i < companies.length; i++) {
+          if (companies[i].companyId === targetCompanyId) {
+            var resolved = String(companies[i].companyName || '').trim();
+            if (resolved) return resolved;
+          }
+        }
+      }
+    } catch (ignore) {}
+  }
+  if (!targetCompanyId || targetCompanyId === DEFAULT_COMPANY_ID) {
+    return PropertiesService.getScriptProperties().getProperty('COMPANY_NAME') || 'Credence Bright Labs';
+  }
+  return 'Credence TA360';
 }
 
 /* -------------------------------------------------------------------------- */
@@ -3809,9 +3905,23 @@ function appendIaLookupSignal_(signals, label, map, key) {
 
 function buildIaPhase2Resolver_(spreadsheet) {
   var maps = readRawPhase2CompanyMaps_(spreadsheet);
-  var defaultRuleIdMap = {};
-  for (var d = 0; d < IA_DEFAULT_RULES.length; d++) {
-    defaultRuleIdMap[IA_DEFAULT_RULES[d].ruleId] = true;
+  var ruleMetaById = {};
+  var ruleSheet = spreadsheet.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES);
+  if (ruleSheet && ruleSheet.getLastRow() > 1) {
+    var ruleVals = ruleSheet.getDataRange().getValues();
+    for (var rIdx = 1; rIdx < ruleVals.length; rIdx++) {
+      var rRow = ruleVals[rIdx];
+      var rId = String(rRow[0] || '').trim();
+      if (!rId) continue;
+      if (!ruleMetaById[rId]) {
+        ruleMetaById[rId] = { count: 0, companyIds: [] };
+      }
+      ruleMetaById[rId].count += 1;
+      var rComp = rRow.length > 9 ? String(rRow[9] || '').trim() : '';
+      if (rComp && ruleMetaById[rId].companyIds.indexOf(rComp) === -1) {
+        ruleMetaById[rId].companyIds.push(rComp);
+      }
+    }
   }
 
   var convById = {};
@@ -3877,13 +3987,16 @@ function buildIaPhase2Resolver_(spreadsheet) {
     }
     if (sheetName === IA_SHEET_NAMES.FOLLOWUP_RULES) {
       var ruleId = String(row[0] || '').trim();
-      var updatedBy = String(row[8] || '').trim();
-      if (defaultRuleIdMap[ruleId] && (updatedBy === 'System Default' || !updatedBy)) {
+      var meta = ruleId ? ruleMetaById[ruleId] : null;
+      if (meta && (meta.count > 1 || meta.companyIds.length > 1)) {
         return {
-          companyId: DEFAULT_COMPANY_ID,
-          status: 'resolved',
-          reason: 'Known seeded system default rule ' + ruleId,
-          candidates: [DEFAULT_COMPANY_ID],
+          companyId: '',
+          status: 'ambiguous',
+          reason:
+            'Follow-up rule ' +
+            ruleId +
+            ' appears in multiple rows or conflicting company scopes without an explicit verified companyId',
+          candidates: meta.companyIds.slice(),
         };
       }
       return {
@@ -3892,7 +4005,8 @@ function buildIaPhase2Resolver_(spreadsheet) {
         reason:
           'Follow-up rule ' +
           (ruleId || '(blank)') +
-          ' is not a seeded system default and has no verified companyId',
+          ' has no explicit verified companyId and cannot be guessed or defaulted to ' +
+          DEFAULT_COMPANY_ID,
         candidates: [],
       };
     }
