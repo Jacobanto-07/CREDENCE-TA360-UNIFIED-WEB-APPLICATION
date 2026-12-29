@@ -1491,6 +1491,8 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
           timezone: timezone,
           attendees: allAttendees,
           requestId: calendarRequestId,
+          hasMeet: Boolean(existing && existing.meetUrl),
+          requestConference: isReschedule && !(existing && existing.meetUrl),
         }
       );
       externalEventId = gEvent.eventId || externalEventId;
@@ -1498,6 +1500,9 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       if (gEvent.meetUrl) {
         meetUrl = gEvent.meetUrl;
         meetingProvider = 'google_meet';
+      } else if (existing && existing.meetUrl && isReschedule) {
+        meetUrl = existing.meetUrl;
+        meetingProvider = existing.meetingProvider || 'google_meet';
       }
     } else if (activeConn.provider === 'microsoft') {
       calendarProvider = 'microsoft';
@@ -1842,10 +1847,10 @@ function upsertGoogleCalendarEvent_(accessToken, existingEventId, details) {
     }),
   };
 
-  if (!isPatch) {
+  if (!isPatch || details.requestConference || !details.hasMeet) {
     payload.conferenceData = {
       createRequest: {
-        requestId: details.requestId,
+        requestId: details.requestId || ('req-' + Date.now()),
         conferenceSolutionKey: { type: 'hangoutsMeet' },
       },
     };
@@ -1869,10 +1874,16 @@ function upsertGoogleCalendarEvent_(accessToken, existingEventId, details) {
   var meetUrl = ev.hangoutLink || '';
   if (!meetUrl && ev.conferenceData && Array.isArray(ev.conferenceData.entryPoints)) {
     for (var i = 0; i < ev.conferenceData.entryPoints.length; i++) {
-      if (ev.conferenceData.entryPoints[i].entryPointType === 'video' && ev.conferenceData.entryPoints[i].uri) {
-        meetUrl = ev.conferenceData.entryPoints[i].uri;
+      var ep = ev.conferenceData.entryPoints[i];
+      if (ep && (ep.entryPointType === 'video' || ep.entryPointType === 'more') && ep.uri) {
+        meetUrl = ep.uri;
         break;
       }
+    }
+  }
+  if (!meetUrl && ev.conferenceData && ev.conferenceData.createStatus && ev.conferenceData.createStatus.statusCode === 'success') {
+    if (ev.conferenceData.entryPoints && ev.conferenceData.entryPoints.length > 0) {
+      meetUrl = ev.conferenceData.entryPoints[0].uri || '';
     }
   }
 
