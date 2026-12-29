@@ -41,7 +41,7 @@
 | :--- | :--- | :--- |
 | `docs/PHASE1_MIGRATION_RUNBOOK.md` | Referenced nonexistent `tracker.platformSetting.*` action; treated Render/Express as permanent; omitted staging guide link; did not flag missing `Code.gs` | Updated to actual `tracker.settings.get` / `tracker.settings.upsert`; noted missing `Code.gs`; marked Render/Express interim; linked `docs/PHASE1_STAGING_PREPARATION.md` |
 | `docs/APPS_SCRIPT_TRACKER.md` | Still documented legacy 5-tab single-tenant schema, `CacheService`-only revocation, `Admin`/`Recruiter`-only RBAC, and included Section 6 for Job Distribution | Updated to Phase 1 7-tab schema, durable `rev_jti_*` revocation in `PropertiesService`, 4-role RBAC + bootstrap actions, retired-targets note, and removed Job Distribution from TA360 scope |
-| `docs/CLOUDFLARE_DEPLOYMENT.md` | Still listed removed `VITE_JOB_DISTRIBUTION_API_URL` / `src/config/jobDistributionConfig.ts` / `/sitemap.xml`; treated Render/Express as permanent | Removed Job Distribution row; clarified `VITE_DEFAULT_COMPANY_ID` vs `COMP-DEFAULT`; marked `EXPRESS_BACKEND_URL` & `APP_URL` as interim |
+| `docs/CLOUDFLARE_DEPLOYMENT.md` | Still listed removed Job Distribution config and `/sitemap.xml`; treated Render/Express as permanent | Removed obsolete Job Distribution and Express/Render entries; clarified `VITE_DEFAULT_COMPANY_ID` vs `COMP-DEFAULT` |
 | `docs/APPS_SCRIPT_ADDITIONS.md` | Section 3 still referenced Netlify deployment instead of Cloudflare Workers | Updated to Cloudflare Workers Build variables and noted `netlify.toml` is legacy |
 | `docs/Code.tracker.gs` (header comment only) | Lines 10–21 still described `CacheService`-only revocation and `Admin`/`Recruiter`-only RBAC | Updated header comment to match actual code; **zero executable logic modified** |
 
@@ -71,8 +71,8 @@
 | Render URL (`https://credence-ta360-api.onrender.com`) | `docs/PHASE1_MIGRATION_RUNBOOK.md:91` | Interim Phase 1 backend | Remove after Express/Render retirement migration |
 | Legacy `netlify.toml` | `/netlify.toml` | Stale hosting config with hardcoded prod URL & legacy company ID | Delete once you confirm no active Netlify site is serving traffic |
 | `render.yaml` | `/render.yaml` | Active interim Render Blueprint | Retain during Phase 1; remove when Express/Render is decommissioned |
-| `wrangler.jsonc` | `/wrangler.jsonc` | Active Cloudflare Worker config (`credence-ta360-unified-web-application`, `keep_vars: true`) | Retain; simplify `run_worker_first` & remove `__ta360_worker_env.json` hack after Render removal |
-| `vite.config.ts` | `/vite.config.ts` | Writes `dist/__ta360_worker_env.json` fallback for `EXPRESS_BACKEND_URL` | Retain until Render removal, then delete plugin block |
+| `wrangler.jsonc` | `/wrangler.jsonc` | Active Cloudflare Worker config (`credence-ta360-unified-web-application`, `keep_vars: true`) | Clean; static assets + `src/worker.ts` only |
+| `vite.config.ts` | `/vite.config.ts` | Clean SPA build config (only copies `src/assets` into `dist/src/assets`) | Legacy worker-env fallback plugin already removed |
 
 ---
 
