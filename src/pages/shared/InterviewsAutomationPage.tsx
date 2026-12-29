@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   AlertCircle,
-  Bot,
   Calendar,
   CalendarPlus,
   CheckCircle2,
@@ -50,7 +49,7 @@ interface InterviewsAutomationPageProps {
   mode: 'admin' | 'recruiter';
 }
 
-type ActiveTab = 'schedule' | 'chatbot' | 'rules';
+type ActiveTab = 'schedule' | 'rules';
 
 function formatDateTimeRange(startIso: string, endIso: string, tz: string): string {
   return formatDateTimeRangeInTimeZone(startIso, endIso, tz);
@@ -116,7 +115,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
   const [completing, setCompleting] = useState(false);
 
   useEffect(() => {
-    document.title = `Interviews & AI Follow-up — ${portalLabel} | Credence TA360`;
+    document.title = `Interviews & Follow-up — ${portalLabel} | Credence TA360`;
   }, [portalLabel]);
 
   const loadWorkspace = useCallback(async () => {
@@ -317,7 +316,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
             {isAdmin ? 'Team Interview & Automation Hub' : 'My Interviews & Follow-up Automation'}
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
-            Interviews &amp; AI Follow-up
+            Interviews &amp; Follow-up Automation
           </h1>
         </div>
 
@@ -363,19 +362,6 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
 
         <button
           type="button"
-          onClick={() => setActiveTab('chatbot')}
-          className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 ${
-            activeTab === 'chatbot'
-              ? 'border-blue-700 text-blue-700'
-              : 'border-transparent text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>AI Candidate Follow-up Chatbot</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => setActiveTab('rules')}
           className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 ${
             activeTab === 'rules'
@@ -384,7 +370,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
           }`}
         >
           <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Follow-up Rules &amp; History</span>
+          <span>Follow-up Rules, Consent &amp; History</span>
         </button>
       </div>
 
@@ -607,22 +593,12 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
             )}
           </div>
         </div>
-      ) : activeTab === 'chatbot' && token ? (
-        <FollowupAutomationPanel
-          token={token}
-          isAdmin={isAdmin}
-          candidates={candidates}
-          overview={followupOverview}
-          initialView="inbox"
-          onRefreshOverview={loadWorkspace}
-        />
       ) : token ? (
         <FollowupAutomationPanel
           token={token}
           isAdmin={isAdmin}
           candidates={candidates}
           overview={followupOverview}
-          initialView="rules"
           onRefreshOverview={loadWorkspace}
         />
       ) : null}

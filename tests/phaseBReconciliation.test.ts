@@ -4,14 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import {
-  dispatchInterviewAutomationFallback,
-  FallbackDispatchError,
-} from '../src/server/interviewAutomationFallback';
-import {
-  checkPhase1ExpressTenantGate,
-  verifyTrackerSessionWithEndpoint,
-} from '../src/server/trackerSession';
 
 function createSheetStoreHarness(options?: {
   scriptProperties?: Record<string, string>;
@@ -641,24 +633,22 @@ test('Code.interviewAutomation.gs: syncScheduleToOoInterviews_ sets companyId in
   const ooInterviews = h.sheets.get('Interviews')!;
   assert.equal(ooInterviews[1][13], 'COMP-B');
 
-  // Default consent carries companyId
+  // Default consent & manual follow-up logs carry companyId
   const consent = h.sandbox.getOrDefaultConsent_(h.ss, { submissionId: 'PROF-B-1', email: 'riya@beta.example', mobile: '9876543210', companyId: 'COMP-B' });
   assert.equal(consent.companyId, 'COMP-B');
 
-  // Chatbot logs inbound and outbound records with companyId
-  h.sandbox.handleIaChatbotAsk_(
+  h.sandbox.handleIaSendManualFollowup_(
     {
       submissionId: 'PROF-B-1',
-      question: 'When is my next interview?',
-      aiReplyOverride: 'Your interview is on 2026-07-02.',
+      channel: 'email',
+      subject: 'Interview update',
+      message: 'Please join 5 minutes early.',
     },
     authB
   );
   const commLogs = h.sheets.get('Communication_Logs')!;
-  const chatIn = commLogs.find((r) => String(r[4] || '').startsWith('CHAT-IN::'));
-  const chatOut = commLogs.find((r) => String(r[4] || '').startsWith('CHAT-OUT::'));
-  assert.equal(chatIn?.[16], 'COMP-B');
-  assert.equal(chatOut?.[16], 'COMP-B');
+  const manualLog = commLogs.find((r) => String(r[4] || '').startsWith('MANUAL::'));
+  assert.equal(manualLog?.[16], 'COMP-B');
 
   // Strict follow-up rule isolation: COMP-DEFAULT rule must NOT fire for COMP-B candidate when COMP-B has no rule
   const logCountBeforeHook = h.sheets.get('Communication_Logs')!.length;
@@ -713,172 +703,6 @@ test('Code.tracker.gs & server phase2Complete flag unlock Phase 2 tenant-isolate
     ).token,
   });
   assert.equal(p2Res.phase2Complete, true);
-
-  // Express verifyTrackerSessionWithEndpoint & checkPhase1ExpressTenantGate
-  const verifiedPhase2 = await verifyTrackerSessionWithEndpoint(
-    'https://script.google.com/macros/s/fake/exec',
-    'tok-b',
-    ['Manager'],
-    async () =>
-      new Response(
-        JSON.stringify({
-          success: true,
-          data: {
-            phase2Complete: true,
-            user: { id: 'MGR-B', name: 'Mgr B', email: 'mgr@b.com', role: 'Manager', companyId: 'COMP-B' },
-          },
-        }),
-        { status: 200 }
-      )
-  );
-  assert.equal(verifiedPhase2.ok, true);
-  assert.equal(verifiedPhase2.phase2Complete, true);
-  assert.equal(checkPhase1ExpressTenantGate(verifiedPhase2, 'Interviews').ok, true);
-  assert.equal(
-    checkPhase1ExpressTenantGate({ role: 'Manager', companyId: 'COMP-B', phase2Complete: false }, 'Interviews').code,
-    'PHASE2_MIGRATION_PENDING'
-  );
-
-  // Express Interview Automation Fallback isolates schedules & rules per company when phase2Complete: true
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta360-p2-fallback-'));
-  try {
-    await fs.promises.writeFile(
-      path.join(tmpDir, 'interview-automation-state.json'),
-      JSON.stringify({
-        calendarMeta: [],
-        schedules: [
-          {
-            scheduleId: 'SCH-A-1',
-            submissionId: 'SUB-A-1',
-            requirementId: 'REQ-A-1',
-            recruiterId: 'REC-A-1',
-            candidateName: 'Alpha Cand',
-            candidateEmail: 'a@cand.test',
-            candidatePhone: '9000000001',
-            roundName: 'R1',
-            roundNumber: 1,
-            startTimeIso: '2026-07-01T10:00:00.000Z',
-            endTimeIso: '2026-07-01T10:30:00.000Z',
-            timezone: 'Asia/Kolkata',
-            calendarProvider: 'ics_email',
-            organizerEmail: 'hr@a.test',
-            interviewerName: 'Int A',
-            interviewerEmail: 'int@a.test',
-            attendeeEmails: '',
-            externalEventId: '',
-            calendarEventLink: '',
-            meetingProvider: 'none',
-            meetUrl: '',
-            scheduleStatus: 'Scheduled',
-            inviteSentAt: '',
-            icsUid: 'ics-a-1',
-            icsSequence: 0,
-            notes: '',
-            linkedInterviewId: '',
-            createdAt: '2026-06-01T00:00:00.000Z',
-            updatedAt: '2026-06-01T00:00:00.000Z',
-            updatedBy: 'Admin A',
-            companyId: 'COMP-A',
-          },
-          {
-            scheduleId: 'SCH-B-1',
-            submissionId: 'SUB-B-1',
-            requirementId: 'REQ-B-1',
-            recruiterId: 'REC-B-1',
-            candidateName: 'Beta Cand',
-            candidateEmail: 'b@cand.test',
-            candidatePhone: '9000000002',
-            roundName: 'R1',
-            roundNumber: 1,
-            startTimeIso: '2026-07-01T11:00:00.000Z',
-            endTimeIso: '2026-07-01T11:30:00.000Z',
-            timezone: 'Asia/Kolkata',
-            calendarProvider: 'ics_email',
-            organizerEmail: 'hr@b.test',
-            interviewerName: 'Int B',
-            interviewerEmail: 'int@b.test',
-            attendeeEmails: '',
-            externalEventId: '',
-            calendarEventLink: '',
-            meetingProvider: 'none',
-            meetUrl: '',
-            scheduleStatus: 'Scheduled',
-            inviteSentAt: '',
-            icsUid: 'ics-b-1',
-            icsSequence: 0,
-            notes: '',
-            linkedInterviewId: '',
-            createdAt: '2026-06-01T00:00:00.000Z',
-            updatedAt: '2026-06-01T00:00:00.000Z',
-            updatedBy: 'Admin B',
-            companyId: 'COMP-B',
-          },
-        ],
-        rules: [
-          {
-            ruleId: 'RULE-A-1',
-            stage: 'Offer',
-            delayMinutes: 0,
-            channel: 'email',
-            enabled: true,
-            subjectTemplate: 'Alpha Offer',
-            templateText: 'Alpha Body',
-            updatedAt: '2026-06-01T00:00:00.000Z',
-            updatedBy: 'Admin A',
-            companyId: 'COMP-A',
-          },
-        ],
-        consents: [],
-        conversations: [],
-        logs: [],
-      }),
-      'utf8'
-    );
-
-    const listB = (await dispatchInterviewAutomationFallback({
-      action: 'tracker.schedule.list',
-      body: {},
-      token: 'tok-b',
-      actor: {
-        userId: 'MGR-B',
-        name: 'Mgr B',
-        email: 'mgr@b.com',
-        role: 'Manager',
-        companyId: 'COMP-B',
-        phase2Complete: true,
-      },
-      appsScriptEndpoint: 'https://example.invalid/exec',
-      ai: null,
-      dataDir: tmpDir,
-    })) as { schedules: Array<{ scheduleId: string }> };
-    assert.deepEqual(
-      listB.schedules.map((s) => s.scheduleId),
-      ['SCH-B-1']
-    );
-
-    await assert.rejects(
-      () =>
-        dispatchInterviewAutomationFallback({
-          action: 'tracker.followup.updateRule',
-          body: { ruleId: 'RULE-A-1', enabled: false },
-          token: 'tok-b',
-          actor: {
-            userId: 'MGR-B',
-            name: 'Mgr B',
-            email: 'mgr@b.com',
-            role: 'Manager',
-            companyId: 'COMP-B',
-            phase2Complete: true,
-          },
-          appsScriptEndpoint: 'https://example.invalid/exec',
-          ai: null,
-          dataDir: tmpDir,
-        }),
-      (err: unknown) => err instanceof FallbackDispatchError && err.code === 'FORBIDDEN'
-    );
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
 });
 
 test('Phase 2 exclusion & preservation check: Daily_Submissions preserved, Daily/Monthly Targets & Job Distribution excluded', () => {
@@ -1012,101 +836,6 @@ test('Phase B remediation: handleIaUpdateFollowupRule_ and server fallback isola
   assert.equal(rows[1][3], 'whatsapp');
   assert.equal(rows[1][5], 'Updated by Super for A');
   assert.equal(rows[2][3], 'both'); // COMP-B untouched
-
-  // 2. Express Fallback dispatchInterviewAutomationFallback test with identical rule IDs
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta360-rule-test-'));
-  try {
-    const stateFile = path.join(tmpDir, 'interview-automation-state.json');
-    fs.writeFileSync(
-      stateFile,
-      JSON.stringify({
-        phase2Ready: true,
-        rules: [
-          { ruleId: 'RULE-COMM', stage: 'Offer', offsetDays: 0, channel: 'email', enabled: true, companyId: 'COMP-A' },
-          { ruleId: 'RULE-COMM', stage: 'Offer', offsetDays: 0, channel: 'whatsapp', enabled: true, companyId: 'COMP-B' },
-          { ruleId: 'RULE-ONLY-A', stage: 'Offer', offsetDays: 0, channel: 'email', enabled: true, companyId: 'COMP-A' },
-        ],
-        schedules: [],
-        conversations: [],
-        commLogs: [],
-        consents: [],
-        calendarMeta: [],
-      })
-    );
-
-    // Actor COMP-B updates RULE-COMM
-    const fbResB = (await dispatchInterviewAutomationFallback({
-      action: 'tracker.followup.updateRule',
-      body: { ruleId: 'RULE-COMM', channel: 'both', enabled: false },
-      token: 'tok-b',
-      actor: {
-        userId: 'USR-MGR-B',
-        name: 'Mgr B',
-        email: 'mgr@b.com',
-        role: 'Manager',
-        companyId: 'COMP-B',
-        phase2Complete: true,
-      },
-      appsScriptEndpoint: 'https://example.invalid/exec',
-      ai: null,
-      dataDir: tmpDir,
-    })) as { rule: { companyId: string; channel: string; enabled: boolean } };
-
-    assert.equal(fbResB.rule.companyId, 'COMP-B');
-    assert.equal(fbResB.rule.channel, 'both');
-    assert.equal(fbResB.rule.enabled, false);
-
-    const savedState = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    const compARule = savedState.rules.find((r: any) => r.ruleId === 'RULE-COMM' && r.companyId === 'COMP-A');
-    const compBRule = savedState.rules.find((r: any) => r.ruleId === 'RULE-COMM' && r.companyId === 'COMP-B');
-    assert.equal(compARule.channel, 'email'); // unchanged
-    assert.equal(compBRule.channel, 'both');   // changed
-
-    // Actor COMP-B attempts to update RULE-ONLY-A -> 403 FORBIDDEN
-    await assert.rejects(
-      () =>
-        dispatchInterviewAutomationFallback({
-          action: 'tracker.followup.updateRule',
-          body: { ruleId: 'RULE-ONLY-A', enabled: false },
-          token: 'tok-b',
-          actor: {
-            userId: 'USR-MGR-B',
-            name: 'Mgr B',
-            email: 'mgr@b.com',
-            role: 'Manager',
-            companyId: 'COMP-B',
-            phase2Complete: true,
-          },
-          appsScriptEndpoint: 'https://example.invalid/exec',
-          ai: null,
-          dataDir: tmpDir,
-        }),
-      (err: unknown) => err instanceof FallbackDispatchError && err.code === 'FORBIDDEN'
-    );
-
-    // SUPER_ADMIN without companyId for ambiguous rule -> 400 VALIDATION_ERROR
-    await assert.rejects(
-      () =>
-        dispatchInterviewAutomationFallback({
-          action: 'tracker.followup.updateRule',
-          body: { ruleId: 'RULE-COMM', enabled: false },
-          token: 'tok-super',
-          actor: {
-            userId: 'USR-SUPER',
-            name: 'Super',
-            email: 'super@credence.com',
-            role: 'SUPER_ADMIN',
-            phase2Complete: true,
-          },
-          appsScriptEndpoint: 'https://example.invalid/exec',
-          ai: null,
-          dataDir: tmpDir,
-        }),
-      (err: unknown) => err instanceof FallbackDispatchError && err.code === 'VALIDATION_ERROR'
-    );
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
 });
 
 test('Phase B remediation: Phase 2 fail-closed verification on tracker user upsert, scope resolution, and AuthContext/trackerApi wiring', () => {

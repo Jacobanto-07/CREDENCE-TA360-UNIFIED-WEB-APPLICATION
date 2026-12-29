@@ -1,6 +1,6 @@
 /**
  * Credence TA360 — Interview Scheduling (Multi-Provider Calendar + Meet/Teams + ICS)
- * & AI Candidate Follow-up Chatbot (WhatsApp Business API + Email)
+ * & Automated Candidate Follow-up (WhatsApp Business API + Email)
  *
  * Security & Privacy Guarantees:
  * - Provider-independent emails: Admin/Recruiter login and candidate/interviewer invitations
@@ -13,10 +13,8 @@
  *   and their own personal calendar connection.
  * - Deduplication: Automated stage follow-ups enforce unique `triggerKey` checks against
  *   `Communication_Logs` so duplicate follow-ups are never sent.
- * - Consent & Takeover: Opted-out channels and paused/taken-over conversations are respected
- *   on both automated stage triggers and inbound AI chatbot replies.
- * - Anti-hallucination: Chatbot replies rely exclusively on verified TA360 Sheet records and
- *   never fabricate interview results, feedback, or unapproved/unsent offer updates.
+ * - Consent & Opt-Out: Opted-out channels are respected on both automated stage triggers
+ *   and direct Email/WhatsApp follow-up messages.
  */
 
 var IA_SHEET_NAMES = {
@@ -242,8 +240,7 @@ function dispatchInterviewAutomationAction_(action, body) {
   if (
     action.indexOf('tracker.calendar.') !== 0 &&
     action.indexOf('tracker.schedule.') !== 0 &&
-    action.indexOf('tracker.followup.') !== 0 &&
-    action.indexOf('tracker.chatbot.') !== 0
+    action.indexOf('tracker.followup.') !== 0
   ) {
     return null;
   }
@@ -382,31 +379,6 @@ function dispatchInterviewAutomationAction_(action, body) {
       return trackerJsonResponse_({
         success: true,
         data: runScheduledFollowUpsInternal_(formatActorLabel_(requireIaAdmin_())),
-      });
-    }
-
-    if (action === 'tracker.chatbot.getContext') {
-      return trackerJsonResponse_({
-        success: true,
-        data: handleIaGetChatbotContext_(body, iaAuth),
-      });
-    }
-    if (action === 'tracker.chatbot.ask') {
-      return trackerJsonResponse_({
-        success: true,
-        data: handleIaChatbotAsk_(body, iaAuth),
-      });
-    }
-    if (action === 'tracker.chatbot.control') {
-      return trackerJsonResponse_({
-        success: true,
-        data: handleIaChatbotControl_(body, iaAuth),
-      });
-    }
-    if (action === 'tracker.chatbot.inboundWebhook') {
-      return trackerJsonResponse_({
-        success: true,
-        data: handleIaRecordInboundCandidateMessage_(body, iaAuth),
       });
     }
 
@@ -2204,7 +2176,7 @@ function logInterviewInviteDelivery_(ss, profile, schedule, deliveryResult, meth
 }
 
 /* -------------------------------------------------------------------------- */
-/*                  AI Follow-up Automation, Consent & Chatbot                */
+/*                  Follow-up Automation & Candidate Consent                  */
 /* -------------------------------------------------------------------------- */
 
 function handleIaFollowupOverview_(body, auth) {
@@ -2472,268 +2444,6 @@ function handleIaSendManualFollowup_(body, auth) {
   }
 }
 
-function handleIaGetChatbotContext_(body, auth) {
-  var submissionId = String((body && body.submissionId) || '').trim();
-  if (!submissionId) throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
-
-  var ss = getTrackerSpreadsheet_();
-  setupInterviewAutomationSheets_(ss);
-  var profile = findAuthorizedProfile_(ss, submissionId, auth);
-  var context = buildCandidateGroundedContext_(ss, profile);
-  var conv = ensureConversationForProfile_(ss, profile, context.currentStage);
-  var consent = getOrDefaultConsent_(ss, profile);
-  var logs = readIaCommLogRows_(ss.getSheetByName(IA_SHEET_NAMES.COMM_LOGS)).filter(function (l) {
-    return l.submissionId === submissionId;
-  });
-  logs.sort(function (a, b) {
-    return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
-  });
-
-  return {
-    context: context,
-    conversation: conv,
-    consent: consent,
-    messages: logs,
-  };
-}
-
-function handleIaChatbotControl_(body, auth) {
-  var submissionId = String((body && body.submissionId) || '').trim();
-  var actionType = String((body && body.controlAction) || '').trim();
-  if (!submissionId) throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
-
-  var lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
-    var ss = getTrackerSpreadsheet_();
-    setupInterviewAutomationSheets_(ss);
-    var profile = findAuthorizedProfile_(ss, submissionId, auth);
-    var conv = ensureConversationForProfile_(ss, profile, '');
-    var actor = formatActorLabel_(auth);
-
-    if (actionType === 'pause') {
-      conv.aiPaused = true;
-    } else if (actionType === 'resume') {
-      conv.aiPaused = false;
-      conv.takenOverBy = '';
-    } else if (actionType === 'takeover') {
-      conv.aiPaused = true;
-      conv.takenOverBy = actor;
-    } else if (actionType === 'escalate') {
-      conv.escalated = true;
-      conv.escalationReason = iaCleanText_(body.reason, 300) || 'Escalated for recruiter review';
-    } else if (actionType === 'resolve_escalation') {
-      conv.escalated = false;
-      conv.escalationReason = '';
-    } else {
-      throw trackerError_('VALIDATION_ERROR', 'Unsupported controlAction: ' + actionType);
-    }
-
-    conv.updatedAt = new Date().toISOString();
-    saveConversationRecord_(ss, conv);
-    return { conversation: conv };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function handleIaRecordInboundCandidateMessage_(body, auth) {
-  var submissionId = String((body && body.submissionId) || '').trim();
-  var message = iaCleanMultiline_(body && body.message, 2000);
-  var channel = String((body && body.channel) || 'chatbot').trim().toLowerCase();
-  if (!submissionId || !message) {
-    throw trackerError_('VALIDATION_ERROR', 'submissionId and message are required.');
-  }
-
-  var ss = getTrackerSpreadsheet_();
-  setupInterviewAutomationSheets_(ss);
-  var profile = findAuthorizedProfile_(ss, submissionId, auth);
-  var conv = ensureConversationForProfile_(ss, profile, '');
-
-  var now = new Date().toISOString();
-  var logEntry = appendCommLog_(ss, {
-    conversationId: conv.conversationId,
-    submissionId: profile.submissionId,
-    stage: conv.currentStage || 'General',
-    triggerKey: 'INBOUND::' + profile.submissionId + '::' + generateTrackerId_('INB'),
-    direction: 'inbound',
-    channel: channel,
-    senderType: 'candidate',
-    senderLabel: profile.candidateName,
-    recipientAddress: 'TA360',
-    subject: '',
-    body: message,
-    deliveryStatus: 'delivered',
-    externalMessageId: iaCleanText_(body.externalMessageId, 120),
-    errorMessage: '',
-    createdAt: now,
-    companyId: profile.companyId || conv.companyId || iaLegacyCompanyFallback_(),
-  });
-
-  conv.lastInboundAt = now;
-  conv.lastChannel = channel;
-  conv.updatedAt = now;
-  saveConversationRecord_(ss, conv);
-
-  // Respect STOP / opt-out immediately
-  if (/^\s*(stop|unsubscribe|opt\s*out|cancel\s+messages)\s*$/i.test(message)) {
-    handleIaSetConsent_({
-      submissionId: submissionId,
-      emailConsent: channel === 'email' ? false : undefined,
-      whatsappConsent: channel === 'whatsapp' ? false : undefined,
-      optOutReason: 'Candidate replied STOP via ' + channel,
-      source: 'Candidate Opt-Out',
-    }, auth);
-  }
-
-  return { log: logEntry, conversation: conv };
-}
-
-function handleIaChatbotAsk_(body, auth) {
-  var submissionId = String((body && body.submissionId) || '').trim();
-  var question = iaCleanMultiline_(body && body.question, 1500);
-  var channel = String((body && body.channel) || 'chatbot').trim().toLowerCase();
-  var precomputedReply = iaCleanMultiline_(body && body.aiReplyOverride, 2500);
-  var sendToCandidate = Boolean(body && body.sendToCandidate);
-
-  if (!submissionId) throw trackerError_('VALIDATION_ERROR', 'submissionId is required.');
-  if (!question) throw trackerError_('VALIDATION_ERROR', 'Candidate question is required.');
-
-  var ss = getTrackerSpreadsheet_();
-  setupInterviewAutomationSheets_(ss);
-  var profile = findAuthorizedProfile_(ss, submissionId, auth);
-  var context = buildCandidateGroundedContext_(ss, profile);
-  var conv = ensureConversationForProfile_(ss, profile, context.currentStage);
-  var now = new Date().toISOString();
-
-  // Log inbound question
-  appendCommLog_(ss, {
-    conversationId: conv.conversationId,
-    submissionId: profile.submissionId,
-    stage: context.currentStage,
-    triggerKey: 'CHAT-IN::' + profile.submissionId + '::' + generateTrackerId_('Q'),
-    direction: 'inbound',
-    channel: channel,
-    senderType: 'candidate',
-    senderLabel: profile.candidateName,
-    recipientAddress: 'TA360 AI Chatbot',
-    subject: '',
-    body: question,
-    deliveryStatus: 'delivered',
-    externalMessageId: '',
-    errorMessage: '',
-    createdAt: now,
-    companyId: profile.companyId || conv.companyId || '',
-  });
-  conv.lastInboundAt = now;
-  conv.lastChannel = channel;
-
-  // Handle explicit opt-out keyword
-  if (/^\s*(stop|unsubscribe|opt\s*out)\s*$/i.test(question)) {
-    handleIaSetConsent_({
-      submissionId: submissionId,
-      emailConsent: false,
-      whatsappConsent: false,
-      optOutReason: 'Candidate requested opt-out in chat',
-      source: 'Candidate Chat',
-    }, auth);
-    var optMsg = 'You have been opted out from automated follow-up notifications. You can contact your recruiter directly anytime.';
-    appendCommLog_(ss, {
-      conversationId: conv.conversationId,
-      submissionId: profile.submissionId,
-      stage: context.currentStage,
-      triggerKey: 'CHAT-OPT::' + generateTrackerId_('A'),
-      direction: 'outbound',
-      channel: 'chatbot',
-      senderType: 'system',
-      senderLabel: 'TA360 Consent Guard',
-      recipientAddress: profile.email,
-      subject: '',
-      body: optMsg,
-      deliveryStatus: 'delivered',
-      externalMessageId: '',
-      errorMessage: '',
-      createdAt: new Date().toISOString(),
-      companyId: profile.companyId || conv.companyId || iaLegacyCompanyFallback_(),
-    });
-    saveConversationRecord_(ss, conv);
-    return { reply: optMsg, escalated: false, blockedByPause: false, conversation: conv };
-  }
-
-  // Respect Recruiter Takeover / Paused AI
-  if (conv.aiPaused || conv.takenOverBy) {
-    conv.updatedAt = now;
-    saveConversationRecord_(ss, conv);
-    return {
-      reply: '',
-      escalated: conv.escalated,
-      blockedByPause: true,
-      message: 'AI automation is paused' + (conv.takenOverBy ? ' (taken over by ' + conv.takenOverBy + ')' : '') + '. Message logged for manual recruiter reply.',
-      conversation: conv,
-    };
-  }
-
-  // Escalation detection for negotiation, complaints, or explicit human request
-  var shouldEscalate = /\b(human|recruiter|manager|salary|ctc|negotiate|complaint|escalate|urgent)\b/i.test(question);
-  if (shouldEscalate) {
-    conv.escalated = true;
-    conv.escalationReason = 'Candidate query requires recruiter follow-up: "' + question.slice(0, 140) + '"';
-  }
-
-  var replyText = precomputedReply;
-  if (!replyText) {
-    replyText = generateGroundedChatbotReplyInGas_(context, question, shouldEscalate);
-  }
-
-  // Safety guard: reject any hallucinated status if profile isn't actually selected/offered
-  replyText = enforceAntiHallucinationGuard_(replyText, context);
-
-  var deliveryChannel = sendToCandidate && (channel === 'email' || channel === 'whatsapp') ? channel : 'chatbot';
-  var outLog;
-  if (deliveryChannel === 'email' || deliveryChannel === 'whatsapp') {
-    outLog = dispatchOutboundFollowupMessage_(ss, profile, conv, {
-      stage: context.currentStage,
-      triggerKey: 'CHAT-OUT::' + profile.submissionId + '::' + generateTrackerId_('R'),
-      channel: deliveryChannel,
-      senderType: 'ai',
-      senderLabel: 'Credence TA360 AI',
-      subject: 'Re: Your Application — ' + context.jobTitle,
-      body: replyText,
-    });
-  } else {
-    outLog = appendCommLog_(ss, {
-      conversationId: conv.conversationId,
-      submissionId: profile.submissionId,
-      stage: context.currentStage,
-      triggerKey: 'CHAT-OUT::' + profile.submissionId + '::' + generateTrackerId_('R'),
-      direction: 'outbound',
-      channel: 'chatbot',
-      senderType: 'ai',
-      senderLabel: 'Credence TA360 AI',
-      recipientAddress: profile.email,
-      subject: '',
-      body: replyText,
-      deliveryStatus: 'delivered',
-      externalMessageId: '',
-      errorMessage: '',
-      createdAt: new Date().toISOString(),
-      companyId: profile.companyId || conv.companyId || '',
-    });
-  }
-
-  conv.lastOutboundAt = new Date().toISOString();
-  conv.updatedAt = conv.lastOutboundAt;
-  saveConversationRecord_(ss, conv);
-
-  return {
-    reply: replyText,
-    escalated: conv.escalated,
-    blockedByPause: false,
-    log: outLog,
-    conversation: conv,
-  };
-}
-
 function buildCandidateGroundedContext_(ss, profile) {
   var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
   var reqs = readRequirementsRows_(reqSheet);
@@ -2823,87 +2533,6 @@ function buildCandidateGroundedContext_(ss, profile) {
       }),
     completedRoundsCount: schedules.filter(function (s) { return s.scheduleStatus === 'Completed'; }).length,
   };
-}
-
-function generateGroundedChatbotReplyInGas_(context, question, isEscalated) {
-  var apiKey = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
-  if (apiKey) {
-    try {
-      var model = PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
-      var prompt = [
-        'You are the Credence TA360 candidate recruitment assistant.',
-        'RULES (CRITICAL):',
-        '1. Answer ONLY using the VERIFIED RECORD JSON below.',
-        '2. NEVER invent, guess, or promise interview results, selection decisions, feedback, dates, or offer details.',
-        '3. If the answer is not in the VERIFIED RECORD (or if selectionStatus is Pending), state clearly that it is currently under review and will be shared by the recruiter once finalized.',
-        '4. Keep the reply polite, concise (2-4 sentences), and plain text.',
-        '',
-        'VERIFIED RECORD:',
-        JSON.stringify(context),
-        '',
-        'CANDIDATE QUESTION:',
-        question,
-      ].join('\n');
-
-      var resp = UrlFetchApp.fetch(
-        'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey),
-        {
-          method: 'post',
-          contentType: 'application/json',
-          muteHttpExceptions: true,
-          payload: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.1, maxOutputTokens: 280 },
-          }),
-        }
-      );
-      if (resp.getResponseCode() >= 200 && resp.getResponseCode() < 300) {
-        var json = JSON.parse(resp.getContentText());
-        var text = json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0] && json.candidates[0].content.parts[0].text;
-        if (text && String(text).trim()) {
-          return String(text).trim();
-        }
-      }
-    } catch (err) {
-      // Fallback below
-    }
-  }
-
-  // Deterministic zero-hallucination fallback using verified TA360 fields only
-  var parts = ['Hi ' + context.candidateName + ', here is your verified status for ' + context.jobTitle + ' at ' + context.companyName + ':'];
-  if (context.upcomingSchedules.length > 0) {
-    var next = context.upcomingSchedules[0];
-    parts.push('Next interview: ' + next.roundName + ' on ' + iaFormatReadableDateTimeRange_(next.startTimeIso, next.endTimeIso, next.timezone) + (next.meetUrl ? ' — Join link: ' + next.meetUrl : '') + '.');
-  } else {
-    parts.push('Current stage: ' + context.currentStage + ' (Shortlist: ' + context.shortlistStatus + ', Interview: ' + context.interviewStatus + ').');
-  }
-  if (context.publicOfferStatus === 'Sent' || context.publicOfferStatus === 'Accepted') {
-    parts.push('Offer status: ' + context.publicOfferStatus + (context.joiningDate ? ' (Joining date: ' + context.joiningDate + ')' : '') + '.');
-  } else {
-    parts.push('Selection/offer updates are currently pending official confirmation from the hiring team.');
-  }
-  if (isEscalated) {
-    parts.push('I have also flagged your question for your recruiter to follow up directly.');
-  }
-  return parts.join(' ');
-}
-
-function enforceAntiHallucinationGuard_(replyText, context) {
-  var safe = String(replyText || '').trim();
-  if (!safe) {
-    return 'Thank you for reaching out. Your application for ' + context.jobTitle + ' is currently in the ' + context.currentStage + ' stage, and your recruiter will share verified updates directly.';
-  }
-  // Never falsely claim "offer is extended/sent" if publicOfferStatus is None or In Review
-  if (context.publicOfferStatus !== 'Sent' && context.publicOfferStatus !== 'Accepted') {
-    if (/\b(offer letter (has been|is) (sent|issued|extended)|congratulations on your offer)\b/i.test(safe)) {
-      return 'Your application for ' + context.jobTitle + ' is currently at the ' + context.currentStage + ' stage. No finalized offer update has been issued yet; your recruiter will notify you once an update is available.';
-    }
-  }
-  // Never falsely claim Selected if selectionStatus is Pending
-  if (context.selectionStatus === 'Pending' && /\b(you (have been|are) selected|passed the interview)\b/i.test(safe)) {
-    return 'Your interview feedback for ' + context.jobTitle + ' is still under review and pending an official decision. Your recruiter will share verified results as soon as they are finalized.';
-  }
-  return safe;
 }
 
 /* -------------------------------------------------------------------------- */

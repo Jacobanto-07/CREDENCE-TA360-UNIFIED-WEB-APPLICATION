@@ -15,10 +15,8 @@ import type {
  * RBAC is enforced server-side: Admins search all resumes; Recruiters search
  * only resumes from candidates submitted under their own account.
  *
- * Attempts the server-side Express proxy (`/api/tracker/match-candidates`, using
- * `@google/genai` `gemini-helium`) first, then falls back cleanly to Apps Script
- * `tracker.profile.matchCandidates` when running on a static host or when the
- * server proxy has no local `GEMINI_API_KEY`.
+ * Calls Google Apps Script `tracker.profile.matchCandidates` (backed by
+ * `GEMINI_API_KEY` in Script Properties) on the active `VITE_APPS_SCRIPT_URL` backend.
  */
 export async function matchCandidates(
   token: string,
@@ -43,48 +41,6 @@ export async function matchCandidates(
         ? 'Provide a Job Description to search matching candidates.'
         : 'Enter skills, experience, education, location, or company keywords to search resumes.'
     );
-  }
-
-  try {
-    const response = await fetch('/api/tracker/match-candidates', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-    });
-
-    const contentType = response.headers.get('content-type') || '';
-    const isStaticSpaFallback =
-      response.status === 404 ||
-      response.status === 405 ||
-      !contentType.toLowerCase().includes('application/json');
-
-    if (!isStaticSpaFallback) {
-      const parsed = (await response.json()) as {
-        success?: boolean;
-        code?: string;
-        message?: string;
-        data?: CandidateMatchResponse;
-      };
-
-      if (parsed.code === 'GEMINI_KEY_MISSING') {
-        // Fall through to Apps Script backend matching handler if configured there
-      } else if (!response.ok || parsed.success !== true || !parsed.data) {
-        throw new TrackerApiError(
-          parsed.code || 'AI_MATCH_FAILED',
-          parsed.message || 'Unable to run AI candidate matching.'
-        );
-      } else {
-        return normalizeMatchResponse(parsed.data, payload);
-      }
-    }
-  } catch (err) {
-    if (err instanceof TrackerApiError) {
-      throw err;
-    }
-    // Network error reaching local Express proxy — continue to Apps Script fallback
   }
 
   const remote = await postAppsScriptTracker<CandidateMatchResponse>(

@@ -297,9 +297,6 @@ function loadWorkspaceContextFromFolder_(folder) {
     const raw = file.getBlob().getDataAsString();
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (folder.getName() !== CREDENCE_FOLDER_NAME) {
-        try { folder.setName(CREDENCE_FOLDER_NAME); } catch (ignore) {}
-      }
       return {
         rootFolder: folder,
         companies: parsed.companies || []
@@ -310,14 +307,90 @@ function loadWorkspaceContextFromFolder_(folder) {
 }
 
 function loadWorkspaceContext_() {
-  const folderNames = [CREDENCE_FOLDER_NAME, LEGACY_FOLDER_NAME];
-  for (let n = 0; n < folderNames.length; n++) {
-    const folders = DriveApp.getFoldersByName(folderNames[n]);
-    while (folders.hasNext()) {
-      const ctx = loadWorkspaceContextFromFolder_(folders.next());
-      if (ctx) return ctx;
+  const props = PropertiesService.getScriptProperties();
+  let fallbackRootFolder = null;
+
+  const folderId =
+    props.getProperty('WORKSPACE_FOLDER_ID') ||
+    props.getProperty('PARENT_FOLDER_ID');
+
+  if (folderId && String(folderId).trim()) {
+    try {
+      const folder = DriveApp.getFolderById(String(folderId).trim());
+      fallbackRootFolder = folder;
+      const ctx = loadWorkspaceContextFromFolder_(folder);
+      if (ctx && Array.isArray(ctx.companies) && ctx.companies.length > 0) {
+        return ctx;
+      }
+    } catch (err) {
+      // Folder inaccessible by ID, continue to folder-name discovery and tracker sheet
     }
   }
+
+  // Restore existing Drive workspace discovery ('Credence TA360' / legacy 'HireSheet')
+  const folderNames = [CREDENCE_FOLDER_NAME, LEGACY_FOLDER_NAME];
+  for (let n = 0; n < folderNames.length; n++) {
+    try {
+      const folders = DriveApp.getFoldersByName(folderNames[n]);
+      while (folders.hasNext()) {
+        const candidateFolder = folders.next();
+        if (!fallbackRootFolder) {
+          fallbackRootFolder = candidateFolder;
+        }
+        const ctx = loadWorkspaceContextFromFolder_(candidateFolder);
+        if (ctx) {
+          return ctx;
+        }
+      }
+    } catch (err) {
+      // Continue to fallback below
+    }
+  }
+
+  // Fallback: read active companies directly from TRACKER_SHEET_ID -> Tracker_Companies
+  const trackerSheetId = props.getProperty('TRACKER_SHEET_ID');
+  if (trackerSheetId && String(trackerSheetId).trim()) {
+    try {
+      const ss = SpreadsheetApp.openById(String(trackerSheetId).trim());
+      const compSheet = ss.getSheetByName('Tracker_Companies');
+      if (compSheet && compSheet.getLastRow() > 1) {
+        const rows = compSheet.getDataRange().getValues();
+        const companies = [];
+        for (let r = 1; r < rows.length; r++) {
+          const cid = String(rows[r][0] || '').trim();
+          const cname = String(rows[r][1] || '').trim();
+          const status = String(rows[r][2] || '').trim();
+          if (cid && status !== 'Inactive') {
+            companies.push({
+              id: cid,
+              name: cname || cid,
+              spreadsheetId: String(trackerSheetId).trim(),
+              resumesFolderId:
+                props.getProperty('RESUME_FOLDER_ID') ||
+                props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
+                ''
+            });
+          }
+        }
+        if (companies.length > 0) {
+          return {
+            rootFolder: fallbackRootFolder,
+            companies: companies
+          };
+        }
+      }
+    } catch (err) {
+      // Continue
+    }
+  }
+
+  if (fallbackRootFolder) {
+    return {
+      rootFolder: fallbackRootFolder,
+      companies: []
+    };
+  }
+
   throw new Error('Credence TA360 workspace registry was not found.');
 }
 
@@ -330,12 +403,43 @@ function findCompanyById_(companyId) {
       }
     }
   } catch (err) {
+    // Check fallback below
+  }
+
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const trackerSheetId = props.getProperty('TRACKER_SHEET_ID');
+    if (trackerSheetId && String(trackerSheetId).trim()) {
+      const ss = SpreadsheetApp.openById(String(trackerSheetId).trim());
+      const compSheet = ss.getSheetByName('Tracker_Companies');
+      if (compSheet && compSheet.getLastRow() > 1) {
+        const rows = compSheet.getDataRange().getValues();
+        for (let r = 1; r < rows.length; r++) {
+          const cid = String(rows[r][0] || '').trim();
+          if (cid === companyId) {
+            return {
+              id: cid,
+              name: String(rows[r][1] || cid).trim(),
+              spreadsheetId: String(trackerSheetId).trim(),
+              resumesFolderId:
+                props.getProperty('RESUME_FOLDER_ID') ||
+                props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
+                ''
+            };
+          }
+        }
+      }
+    }
+  } catch (e) {
     return null;
   }
   return null;
 }
 
 function loadOrSeedCentralRegistry_(rootFolder, companies) {
+  if (!rootFolder) {
+    return { file: null, entries: [] };
+  }
   let existingFiles = rootFolder.getFilesByName(CENTRAL_REGISTRY_FILE);
   if (!existingFiles.hasNext()) {
     existingFiles = rootFolder.getFilesByName(LEGACY_CENTRAL_REGISTRY_FILE);
@@ -392,7 +496,7 @@ function saveCentralRegistry_(rootFolder, existingFile, entries) {
   const json = JSON.stringify({ candidates: entries }, null, 2);
   if (existingFile) {
     existingFile.setContent(json);
-  } else {
+  } else if (rootFolder) {
     rootFolder.createFile(CENTRAL_REGISTRY_FILE, json, MimeType.PLAIN_TEXT);
   }
 }
@@ -410,29 +514,34 @@ function checkGlobalDuplicate_(entries, normalizedPhone, normalizedEmail) {
 }
 
 function ensureCompanyResumesFolder_(rootFolder, company) {
-  if (company.resumesFolderId) {
+  if (company && company.resumesFolderId) {
     try {
       return DriveApp.getFolderById(company.resumesFolderId);
     } catch (ignore) {}
   }
-  let rootIter = rootFolder.getFoldersByName(RESUMES_ROOT_FOLDER_NAME);
-  if (!rootIter.hasNext()) {
-    rootIter = rootFolder.getFoldersByName(LEGACY_RESUMES_ROOT_FOLDER_NAME);
+  const props = PropertiesService.getScriptProperties();
+  const configuredResumeFolder =
+    props.getProperty('RESUME_FOLDER_ID') ||
+    props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID');
+  if (configuredResumeFolder && String(configuredResumeFolder).trim()) {
+    try {
+      return DriveApp.getFolderById(String(configuredResumeFolder).trim());
+    } catch (ignore) {}
   }
-  let resumesRoot;
-  if (rootIter.hasNext()) {
-    resumesRoot = rootIter.next();
-    if (resumesRoot.getName() !== RESUMES_ROOT_FOLDER_NAME) {
-      try { resumesRoot.setName(RESUMES_ROOT_FOLDER_NAME); } catch (ignore) {}
+  if (rootFolder) {
+    let rootIter = rootFolder.getFoldersByName(RESUMES_ROOT_FOLDER_NAME);
+    if (!rootIter.hasNext()) {
+      rootIter = rootFolder.getFoldersByName(LEGACY_RESUMES_ROOT_FOLDER_NAME);
     }
-  } else {
-    resumesRoot = rootFolder.createFolder(RESUMES_ROOT_FOLDER_NAME);
+    const resumesRoot = rootIter.hasNext()
+      ? rootIter.next()
+      : rootFolder.createFolder(RESUMES_ROOT_FOLDER_NAME);
+    const safeCompany = String((company && company.name) || 'Company').replace(/[^a-zA-Z0-9_\- ]/g, '').trim() || 'Company';
+    const folderName = safeCompany + ' - Resumes';
+    const compIter = resumesRoot.getFoldersByName(folderName);
+    return compIter.hasNext() ? compIter.next() : resumesRoot.createFolder(folderName);
   }
-
-  const safeCompany = String(company.name || 'Company').replace(/[^a-zA-Z0-9_\- ]/g, '').trim() || 'Company';
-  const folderName = safeCompany + ' - Resumes';
-  const compIter = resumesRoot.getFoldersByName(folderName);
-  return compIter.hasNext() ? compIter.next() : resumesRoot.createFolder(folderName);
+  throw new Error('Resumes Drive folder is not configured (RESUME_FOLDER_ID).');
 }
 
 function savePrivateResumeToFolder_(folder, candidateName, originalFileName, mimeType, bytes) {

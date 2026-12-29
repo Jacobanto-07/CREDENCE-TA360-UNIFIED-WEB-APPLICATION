@@ -319,7 +319,7 @@ test('ProfileFormModal parses PDF/DOC/DOCX resumes automatically while keeping f
   assert.match(gsSource, /forbiddenPattern = \/\(ctc\|salary/);
 });
 
-test('parseResumeForRegistration falls back to Apps Script tracker.profile.parseResume when /api/registration/parse-resume returns 404 API route not found', async () => {
+test('parseResumeForRegistration calls Apps Script tracker.profile.parseResume directly without hitting /api/registration/parse-resume', async () => {
   const originalFetch = globalThis.fetch;
   const calls: Array<{ url: string; body: string }> = [];
 
@@ -327,17 +327,6 @@ test('parseResumeForRegistration falls back to Apps Script tracker.profile.parse
     const url = String(input);
     const body = typeof init?.body === 'string' ? init.body : '';
     calls.push({ url, body });
-
-    if (url === '/api/registration/parse-resume') {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          code: 'NOT_FOUND',
-          message: 'API route not found.',
-        }),
-        { status: 404, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
 
     return new Response(
       JSON.stringify({
@@ -375,9 +364,9 @@ test('parseResumeForRegistration falls back to Apps Script tracker.profile.parse
       'session-token-123'
     );
 
-    assert.equal(calls.length, 2);
-    assert.equal(calls[0].url, '/api/registration/parse-resume');
-    const gasPayload = JSON.parse(calls[1].body) as {
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].url.includes('script.google.com'));
+    const gasPayload = JSON.parse(calls[0].body) as {
       action: string;
       token: string;
       resume: { fileName: string };
@@ -400,35 +389,36 @@ test('parseResumeForRegistration falls back to Apps Script tracker.profile.parse
     assert.equal('currentCtc' in result.fields, false);
     assert.equal('expectedCtc' in result.fields, false);
     assert.equal('noticePeriod' in result.fields, false);
+
+    // Without an active session token (public registration), fails cleanly without hitting /api/*
+    await assert.rejects(
+      () =>
+        parseResumeForRegistration({
+          fileName: 'meera.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1200,
+          base64Content: 'JVBERi0xLjQK',
+        }),
+      /active recruiter session/i
+    );
+    assert.equal(calls.length, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('parseResumeForRegistration returns actionable message instead of raw API route not found when Apps Script lacks handler', async () => {
+test('parseResumeForRegistration returns actionable message instead of raw error when Apps Script lacks handler', async () => {
   const originalFetch = globalThis.fetch;
 
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url === '/api/registration/parse-resume') {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          code: 'NOT_FOUND',
-          message: 'API route not found.',
-        }),
-        { status: 404, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-    return new Response(
+  globalThis.fetch = (async () =>
+    new Response(
       JSON.stringify({
         success: false,
         code: 'UNKNOWN_ACTION',
         message: 'Unsupported profile submission action: tracker.profile.parseResume',
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
-    );
-  }) as typeof fetch;
+    )) as typeof fetch;
 
   try {
     await assert.rejects(
@@ -449,6 +439,7 @@ test('parseResumeForRegistration returns actionable message instead of raw API r
     globalThis.fetch = originalFetch;
   }
 });
+
 
 
 

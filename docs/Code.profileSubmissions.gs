@@ -15,7 +15,7 @@
  * Optional Script Properties:
  * - `PROFILE_RESUMES_DRIVE_FOLDER_ID` (or reuses existing `RESUME_FOLDER_ID` if present;
  *   otherwise creates a dedicated `Credence_TA360_Profile_Resumes` folder once and saves its ID).
- * - `GEMINI_API_KEY` (optional fallback for static SPA prod when `/api/tracker/match-candidates` is unavailable).
+ * - `GEMINI_API_KEY` (required for `tracker.profile.matchCandidates` and `tracker.profile.parseResume`).
  * - `GEMINI_MODEL` (optional; defaults to `gemini-2.5-flash`).
  */
 
@@ -1127,21 +1127,34 @@ function getOrCreateProfileResumesFolder_() {
   var props = PropertiesService.getScriptProperties();
   var existingId =
     props.getProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID') ||
-    props.getProperty('RESUME_FOLDER_ID');
+    props.getProperty('RESUME_FOLDER_ID') ||
+    props.getProperty('RESUMES_DRIVE_FOLDER_ID');
 
   if (existingId && String(existingId).trim()) {
     try {
       return DriveApp.getFolderById(String(existingId).trim());
     } catch (err) {
-      // Fall through to create dedicated folder if ID is inaccessible
+      // Fall through to check workspace parent if ID is inaccessible
     }
   }
 
-  var folderName = 'Credence_TA360_Profile_Resumes';
-  var matches = DriveApp.getFoldersByName(folderName);
-  var folder = matches.hasNext() ? matches.next() : DriveApp.createFolder(folderName);
-  props.setProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID', folder.getId());
-  return folder;
+  // Check configured workspace parent folder if RESUME_FOLDER_ID is not set
+  var parentId = props.getProperty('WORKSPACE_FOLDER_ID') || props.getProperty('PARENT_FOLDER_ID');
+  if (parentId && String(parentId).trim()) {
+    try {
+      var parent = DriveApp.getFolderById(String(parentId).trim());
+      var subMatches = parent.getFoldersByName('Resumes');
+      var folder = subMatches.hasNext() ? subMatches.next() : parent.createFolder('Resumes');
+      props.setProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID', folder.getId());
+      return folder;
+    } catch (e) {
+      // Fall through
+    }
+  }
+
+  var created = DriveApp.createFolder('Credence_TA360_Profile_Resumes');
+  props.setProperty('PROFILE_RESUMES_DRIVE_FOLDER_ID', created.getId());
+  return created;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1891,7 +1904,7 @@ function handleProfileMatchCandidates_(body, auth) {
   if (!apiKey || !String(apiKey).trim()) {
     throw trackerError_(
       'GEMINI_NOT_CONFIGURED',
-      'AI Resume Search is not configured. Add GEMINI_API_KEY on the server or in Apps Script Script Properties.'
+      'AI Resume Search is not configured. Add GEMINI_API_KEY in Google Apps Script Script Properties.'
     );
   }
 

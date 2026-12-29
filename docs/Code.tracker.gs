@@ -346,6 +346,7 @@ function dispatchTrackerAction_(body) {
 /**
  * One-time manual helper to create tracker tabs, seed COMP-DEFAULT + initial Admin user
  * (never auto-seeding SUPER_ADMIN), and initialize AUTH_HMAC_SECRET in Script Properties.
+ * Preserves legacy Phase 1 sheets if present, never recreating retired target tabs on fresh setups.
  */
 function setupPhase1TrackerSheets_(ss) {
   var spreadsheet = ss || getTrackerSpreadsheet_();
@@ -357,30 +358,111 @@ function setupPhase1TrackerSheets_(ss) {
   );
   ensureTrackerSheet_(spreadsheet, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
   ensureTrackerSheet_(spreadsheet, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
-  ensureTrackerSheet_(spreadsheet, TRACKER_SHEET_NAMES.TARGETS, TRACKER_HEADERS.TARGETS);
-  ensureTrackerSheet_(
-    spreadsheet,
-    TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
-    TRACKER_HEADERS.MONTHLY_TARGETS
-  );
+  if (spreadsheet.getSheetByName(TRACKER_SHEET_NAMES.TARGETS)) {
+    ensureTrackerSheet_(spreadsheet, TRACKER_SHEET_NAMES.TARGETS, TRACKER_HEADERS.TARGETS);
+  }
+  if (spreadsheet.getSheetByName(TRACKER_SHEET_NAMES.MONTHLY_TARGETS)) {
+    ensureTrackerSheet_(
+      spreadsheet,
+      TRACKER_SHEET_NAMES.MONTHLY_TARGETS,
+      TRACKER_HEADERS.MONTHLY_TARGETS
+    );
+  }
   ensureTrackerSheet_(spreadsheet, TRACKER_SHEET_NAMES.SUBMISSIONS, TRACKER_HEADERS.SUBMISSIONS);
   ensureDefaultCompanySeed_(spreadsheet);
   ensureDefaultAdminSeed_(spreadsheet);
   getAuthHmacSecret_();
 }
 
-function setupTrackerSheets() {
-  var ss = getTrackerSpreadsheet_();
-  setupPhase1TrackerSheets_(ss);
+/**
+ * Idempotently ensures all 20 active operational sheets with exact schema definitions.
+ * Candidates columns A–N are strictly preserved. Retired target sheets are NOT created.
+ */
+function setupAll20OperationalSheets_(ss) {
+  var spreadsheet = ss || getTrackerSpreadsheet_();
+  var sheets = [
+    { name: TRACKER_SHEET_NAMES.COMPANIES, headers: TRACKER_HEADERS.COMPANIES },
+    { name: TRACKER_SHEET_NAMES.PLATFORM_SETTINGS, headers: TRACKER_HEADERS.PLATFORM_SETTINGS },
+    { name: TRACKER_SHEET_NAMES.USERS, headers: TRACKER_HEADERS.USERS },
+    { name: TRACKER_SHEET_NAMES.REQUIREMENTS, headers: TRACKER_HEADERS.REQUIREMENTS },
+    { name: TRACKER_SHEET_NAMES.SUBMISSIONS, headers: TRACKER_HEADERS.SUBMISSIONS },
+    {
+      name: 'Candidates',
+      headers: [
+        'Date',
+        'Time',
+        'Candidate Name',
+        'Contact Number',
+        'Email ID',
+        'Total Experience',
+        'Applied Role',
+        'Current Company',
+        'Current CTC',
+        'Expected CTC',
+        'Notice Period',
+        'Source',
+        'Resume Filename',
+        'Resume URL',
+      ],
+    },
+  ];
+
+  for (var i = 0; i < sheets.length; i++) {
+    ensureTrackerSheet_(spreadsheet, sheets[i].name, sheets[i].headers);
+  }
   if (typeof setupProfileSubmissionSheets_ === 'function') {
-    setupProfileSubmissionSheets_(ss);
+    setupProfileSubmissionSheets_(spreadsheet);
   }
   if (typeof setupOffersOnboardingSheets_ === 'function') {
-    setupOffersOnboardingSheets_(ss);
+    setupOffersOnboardingSheets_(spreadsheet);
   }
   if (typeof setupInterviewAutomationSheets_ === 'function') {
-    setupInterviewAutomationSheets_(ss);
+    setupInterviewAutomationSheets_(spreadsheet);
   }
+
+  try {
+    var defaultSheet = spreadsheet.getSheetByName('Sheet1');
+    if (defaultSheet && spreadsheet.getSheets().length > 1 && defaultSheet.getLastRow() === 0) {
+      spreadsheet.deleteSheet(defaultSheet);
+    }
+  } catch (ignore) {}
+
+  return [
+    'Tracker_Companies',
+    'Platform_Settings',
+    'Tracker_Users',
+    'Requirements',
+    'Daily_Submissions',
+    'Candidates',
+    'Profile_Submissions',
+    'Profile_Stage_History',
+    'Resume_Text_Cache',
+    'Interviews',
+    'Offers',
+    'Offer_Audit_History',
+    'Onboarding_Documents',
+    'Employee_Onboarding',
+    'Calendar_Connections_Meta',
+    'Interview_Schedules',
+    'Followup_Schedules',
+    'Candidate_Consents',
+    'Followup_Conversations',
+    'Communication_Logs',
+  ];
+}
+
+function setupTrackerSheets() {
+  var ss = getTrackerSpreadsheet_();
+  setupAll20OperationalSheets_(ss);
+  if (ss.getSheetByName(TRACKER_SHEET_NAMES.TARGETS)) {
+    ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.TARGETS, TRACKER_HEADERS.TARGETS);
+  }
+  if (ss.getSheetByName(TRACKER_SHEET_NAMES.MONTHLY_TARGETS)) {
+    ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.MONTHLY_TARGETS, TRACKER_HEADERS.MONTHLY_TARGETS);
+  }
+  ensureDefaultCompanySeed_(ss);
+  ensureDefaultAdminSeed_(ss);
+  getAuthHmacSecret_();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2184,7 +2266,7 @@ function handleTrackerGenerateJd_(input) {
   if (!apiKey || !String(apiKey).trim()) {
     throw trackerError_(
       'GEMINI_NOT_CONFIGURED',
-      'AI JD generation is not configured on Apps Script. Run via the server API or add GEMINI_API_KEY to Apps Script Script Properties.'
+      'AI JD generation is not configured on Apps Script. Add GEMINI_API_KEY to Apps Script Script Properties.'
     );
   }
 
@@ -4097,7 +4179,35 @@ function createPreMigrationSheetBackup_(options) {
   var sourceFile = DriveApp.getFileById(fileId);
   var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'UTC', 'yyyyMMdd_HHmmss');
   var backupName = sourceFile.getName() + ' — Phase1_Backup_' + stamp;
-  var backupFile = sourceFile.makeCopy(backupName);
+  var props = PropertiesService.getScriptProperties();
+  var backupFolderId =
+    props.getProperty('BACKUP_DRIVE_FOLDER_ID') ||
+    props.getProperty('BACKUPS_FOLDER_ID');
+  var backupFile;
+  if (backupFolderId && String(backupFolderId).trim()) {
+    try {
+      var targetFolder = DriveApp.getFolderById(String(backupFolderId).trim());
+      backupFile = sourceFile.makeCopy(backupName, targetFolder);
+    } catch (e) {
+      backupFile = sourceFile.makeCopy(backupName);
+    }
+  } else {
+    var parentId = props.getProperty('WORKSPACE_FOLDER_ID') || props.getProperty('PARENT_FOLDER_ID');
+    if (parentId && String(parentId).trim()) {
+      try {
+        var parent = DriveApp.getFolderById(String(parentId).trim());
+        var bIter = parent.getFoldersByName('Backups');
+        var bFolder = bIter.hasNext() ? bIter.next() : parent.createFolder('Backups');
+        props.setProperty('BACKUP_DRIVE_FOLDER_ID', bFolder.getId());
+        backupFile = sourceFile.makeCopy(backupName, bFolder);
+      } catch (err) {
+        backupFile = sourceFile.makeCopy(backupName);
+      }
+    } else {
+      backupFile = sourceFile.makeCopy(backupName);
+    }
+  }
+
   var result = {
     sourceSpreadsheetId: fileId,
     backupFileId: backupFile.getId(),
@@ -4106,7 +4216,6 @@ function createPreMigrationSheetBackup_(options) {
     createdAt: new Date().toISOString(),
   };
   if (options && options.recordInProperties === true) {
-    var props = PropertiesService.getScriptProperties();
     props.setProperty('LAST_PHASE1_BACKUP_FILE_ID', result.backupFileId);
     props.setProperty('LAST_PHASE1_BACKUP_AT', result.createdAt);
   }

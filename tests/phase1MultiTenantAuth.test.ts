@@ -5,15 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import {
-  dispatchInterviewAutomationFallback,
-  FallbackDispatchError,
-} from '../src/server/interviewAutomationFallback';
-import {
-  ALL_TRACKER_ROLES,
-  checkPhase1ExpressTenantGate,
-  verifyTrackerSessionWithEndpoint,
-} from '../src/server/trackerSession';
 
 function createPhase1Harness(options?: { seedLegacyRows?: boolean; extraProperties?: Record<string, string> }) {
   const sheets = new Map<string, any[][]>();
@@ -986,94 +977,6 @@ test('Phase 1 Safety Gate: unmigrated Apps Script modules & Express fallback pro
     h.callAction('tracker.schedule.list', { token: mgrToken }).code,
     'PHASE2_MIGRATION_PENDING'
   );
-
-  // 4) Express session helper + fallback gate
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta360-p1-gate-'));
-  try {
-    await assert.rejects(
-      () =>
-        dispatchInterviewAutomationFallback({
-          action: 'tracker.schedule.list',
-          body: {},
-          token: betaAdminToken,
-          actor: {
-            userId: 'USR-CA-BETA',
-            name: 'Beta Admin',
-            email: 'admin@betacorp.com',
-            role: 'Admin',
-            companyId: 'COMP-B',
-          },
-          appsScriptEndpoint: 'https://unused.example/exec',
-          ai: null,
-          dataDir: tmpDir,
-        }),
-      (err: unknown) =>
-        err instanceof FallbackDispatchError &&
-        err.status === 403 &&
-        err.code === 'PHASE2_MIGRATION_PENDING'
-    );
-
-    const defOk = await dispatchInterviewAutomationFallback({
-      action: 'tracker.calendar.getStatus',
-      body: {},
-      token: defAdminToken,
-      actor: {
-        userId: 'USR-CA-DEF',
-        name: 'Default Admin',
-        email: 'admin@default.com',
-        role: 'Admin',
-        companyId: 'COMP-DEFAULT',
-      },
-      appsScriptEndpoint: 'https://unused.example/exec',
-      ai: null,
-      dataDir: tmpDir,
-    });
-    assert.ok(defOk);
-
-    assert.equal(
-      checkPhase1ExpressTenantGate({ role: 'Admin', companyId: 'COMP-DEFAULT' }).ok,
-      true
-    );
-    assert.equal(
-      checkPhase1ExpressTenantGate({ role: 'Admin', companyId: 'COMP-B' }).code,
-      'PHASE2_MIGRATION_PENDING'
-    );
-    assert.equal(
-      checkPhase1ExpressTenantGate({ role: 'Manager', companyId: 'COMP-DEFAULT' }).code,
-      'PHASE2_MIGRATION_PENDING'
-    );
-
-    const mockFetch: typeof fetch = async (_url, init) => {
-      const bodyObj = JSON.parse(String(init?.body || '{}'));
-      const res = h.callAction(bodyObj.action, bodyObj);
-      return new Response(JSON.stringify(res), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    };
-
-    const saSession = await verifyTrackerSessionWithEndpoint(
-      'https://mock.example/exec',
-      superToken,
-      ALL_TRACKER_ROLES,
-      mockFetch
-    );
-    assert.equal(saSession.ok, true);
-    assert.equal(saSession.role, 'SUPER_ADMIN');
-    assert.equal(saSession.companyId, 'PLATFORM');
-
-    const jdCheckForManager = await verifyTrackerSessionWithEndpoint(
-      'https://mock.example/exec',
-      mgrToken,
-      ['SUPER_ADMIN', 'Admin', 'Manager'],
-      mockFetch
-    );
-    assert.equal(jdCheckForManager.ok, true);
-    assert.equal(jdCheckForManager.role, 'Manager');
-    assert.equal(jdCheckForManager.companyId, 'COMP-DEFAULT');
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
 });
 
 test('Audit Remediation: migration aborts on header mismatch and duplicate user emails', () => {
@@ -1228,25 +1131,6 @@ test('Audit Remediation: per-JTI durable revocation, fail-closed store error, ro
     },
   });
   assert.equal(h.callAction('tracker.authMe', { token: prePromoteToken }).code, 'SESSION_REVOKED');
-
-  // Express fails closed when non-SUPER_ADMIN response omits companyId
-  const missingCidFetch: typeof fetch = async () =>
-    new Response(
-      JSON.stringify({
-        success: true,
-        data: { user: { id: 'U1', name: 'NoComp', email: 'nocomp@x.com', role: 'Admin' } },
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } }
-    );
-  const missingCidRes = await verifyTrackerSessionWithEndpoint(
-    'https://mock.example/exec',
-    'tok',
-    ALL_TRACKER_ROLES,
-    missingCidFetch
-  );
-  assert.equal(missingCidRes.ok, false);
-  assert.equal(missingCidRes.code, 'AUTH_COMPANY_MISSING');
-  assert.equal(checkPhase1ExpressTenantGate({ role: 'Admin' }).code, 'PHASE2_MIGRATION_PENDING');
 });
 
 test('Audit Remediation: duplicate email collision, sole-Admin move, Manager orphan, COMP-DEFAULT guard, submission checks, performance enumeration, and single auth call', () => {

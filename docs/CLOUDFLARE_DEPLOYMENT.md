@@ -1,84 +1,47 @@
 # Cloudflare Workers Static Assets Deployment Guide — Credence TA360
 
-This project runs as a **React + TypeScript + Vite SPA** on **Cloudflare Workers with Static Assets**, backed by your existing **Google Apps Script (`/exec`)**, **Google Sheets**, and **Google Drive** backend.
+This project runs as a **React + TypeScript + Vite SPA** on **Cloudflare Workers with Static Assets**, backed directly by **Google Apps Script (`/exec`)**, **Google Sheets**, and **Google Drive** (no Express/Render backend).
 
 ---
 
-## 1. Environment Variables Matrix
+## 1. Environment Variables & Secrets Matrix
 
 | Variable | Scope | Where to Configure | Used By | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `APPS_SCRIPT_URL` | Server-side only | Local/Express `.env` (not needed for static-only Workers) | `server.ts` | Fallback when `VITE_APPS_SCRIPT_URL` is unset in `server.ts`. Value: `https://script.google.com/macros/s/AKfycbxXvuqMmpMlAhP-O9aExip-CBJyAfeu3L0edTyl1ICqd00cxLDIIM3PYyvEUOopuN9v8w/exec` |
-| `VITE_APPS_SCRIPT_URL` | Frontend build-time | Cloudflare Dashboard → **Settings → Builds → Build variables** | `src/config/registrationSchema.ts`, `src/services/appsScriptApi.ts`, `src/services/trackerApi.ts`, `server.ts` | Primary `/exec` URL for candidate registration, OTP auth, tracker CRUD, and `tracker.generateJd` fallback. Value: `https://script.google.com/macros/s/AKfycbxXvuqMmpMlAhP-O9aExip-CBJyAfeu3L0edTyl1ICqd00cxLDIIM3PYyvEUOopuN9v8w/exec` |
-| `VITE_COMPANY_DETAILS_URL` | Frontend build-time (optional) | Cloudflare Dashboard → **Settings → Builds → Build variables** | `src/config/registrationSchema.ts`, `src/services/appsScriptApi.ts` | Verified live (`GET ?action=companyDetails&companyId=...` returns `success`, `companyName`, `recruiterName`, `recruiterRole`, `logoDataUri`). Falls back to `VITE_APPS_SCRIPT_URL` when omitted, so setting it to the same `/exec` URL is safe and explicit. |
-| `VITE_DEFAULT_COMPANY_ID` | Frontend build-time | Cloudflare Dashboard → **Settings → Builds → Build variables** | `src/config/registrationSchema.ts`, `src/pages/PublicRegistrationPage.tsx`, `src/pages/LoginPage.tsx`, `src/utils/url.ts` | Legacy registration UUID value: `6ceb9f13-e0a2-441c-928a-4adb21ad7b60` (note: differs from Phase 1 tracker default `COMP-DEFAULT`; see `docs/PHASE0_BASELINE_AUDIT.md`) |
-| `EXPRESS_BACKEND_URL` | Worker runtime variable *(interim — slated for removal)* | Cloudflare Dashboard → **Settings → Variables and Secrets** *(or **Settings → Builds → Build variables**)* | `src/worker.ts`, `vite.config.ts` | Public `https://` origin of the interim Express backend (`server.ts`). Required only while `/api/calendar/*` and `/api/interview-automation/*` still proxy through Render; planned for removal after safe migration to Apps Script + Cloudflare. `wrangler.jsonc` sets `"keep_vars": true` so Dashboard variables survive deploys, and `vite.config.ts` also emits a protected `__ta360_worker_env.json` fallback if set in Build variables. |
-| `APP_URL` | Server-side (Express `server.ts`, interim) | Express runtime environment *(and optional Worker fallback)* | `server.ts` | Public base URL used by `server.ts` to construct OAuth `redirect_uri` (`${APP_URL}/api/calendar/oauth/callback`). |
-| `GEMINI_API_KEY` | **Secret (server-side only)** | **Google Apps Script → Project Settings → Script Properties** *(and local/AI Studio server secrets if running `server.ts`)* | `docs/Code.tracker.gs` (`tracker.generateJd`), `server.ts` (`/api/tracker/generate-jd`) | **Never** prefix with `VITE_` and never place in `wrangler.jsonc` `vars` or frontend code. On Cloudflare Workers Static Assets hosting without `EXPRESS_BACKEND_URL`, `/api/tracker/generate-jd` returns 404 JSON, and `trackerApi.ts` automatically falls back to `tracker.generateJd` on Apps Script. |
+| `VITE_APPS_SCRIPT_URL` | Frontend build-time | Cloudflare Dashboard → **Settings → Builds → Build variables** | `src/config/registrationSchema.ts`, `src/services/appsScriptApi.ts`, `src/services/trackerApi.ts` | Primary `/exec` URL for candidate registration, OTP auth, tracker CRUD, AI JD creation (`tracker.generateJd`), AI Resume Search (`tracker.profile.matchCandidates`), Offers & Onboarding, and Interview Scheduling/Follow-ups. |
+| `VITE_COMPANY_DETAILS_URL` | Frontend build-time (optional) | Cloudflare Dashboard → **Settings → Builds → Build variables** | `src/config/registrationSchema.ts`, `src/services/appsScriptApi.ts` | Receives `GET ?action=companyDetails&companyId=...`. Falls back to `VITE_APPS_SCRIPT_URL` when omitted. |
+| `VITE_DEFAULT_COMPANY_ID` | Frontend build-time | Cloudflare Dashboard → **Settings → Builds → Build variables** | `src/config/registrationSchema.ts`, `src/pages/PublicRegistrationPage.tsx`, `src/pages/LoginPage.tsx`, `src/utils/url.ts` | Default company UUID used when no `companyId` query param is supplied. |
+| `GEMINI_API_KEY` | **Secret (Apps Script only)** | **Google Apps Script → Project Settings → Script Properties** | `docs/Code.tracker.gs` (`tracker.generateJd`), `docs/Code.profileSubmissions.gs` (`tracker.profile.matchCandidates`, `tracker.profile.parseResume`) | **Never** prefix with `VITE_` and never place in `wrangler.jsonc` or frontend bundles. |
+| `AUTH_HMAC_SECRET` | **Secret (Apps Script only)** | **Google Apps Script → Project Settings → Script Properties** | `docs/Code.tracker.gs` | Signs and verifies recruiter/admin/manager session tokens. |
+| `GOOGLE_CALENDAR_CLIENT_ID` / `GOOGLE_CALENDAR_CLIENT_SECRET`, `MICROSOFT_OAUTH_CLIENT_ID` / `MICROSOFT_OAUTH_CLIENT_SECRET`, `OAUTH_STATE_SECRET` | **Secrets (Apps Script only)** | **Google Apps Script → Project Settings → Script Properties** | `docs/Code.interviewAutomation.gs` (`tracker.calendar.getAuthorizeUrl`, `tracker.calendar.exchangeCode`) | Calendar OAuth popups redirect to `https://<your-domain>/oauth/calendar/callback`, which forwards `{ code, state, returnOrigin }` to Apps Script via `tracker.calendar.exchangeCode`. |
+| `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` | **Secrets (Apps Script only)** | **Google Apps Script → Project Settings → Script Properties** | `docs/Code.interviewAutomation.gs` | Enables WhatsApp Business Cloud API delivery for automated stage and direct recruiter follow-ups. |
 
 ---
 
 ## 2. Cloudflare Workers Configuration Checklist
 
-- **Build command:** `bun run build`
+- **Build command:** `npm run build` *(or `bun run build`)*
 - **Build output directory:** `dist`
 - **Worker entrypoint & SPA routing (`wrangler.jsonc`):**
-  - `"name": "credence-ta360-unified-web-application"` *(must match the deployed Worker in Cloudflare Dashboard so variables/secrets are bound to the active Worker)*
+  - `"name": "credence-ta360-unified-web-application"`
   - `"main": "./src/worker.ts"`
-  - `"keep_vars": true` *(prevents Wrangler deploys from clearing Dashboard runtime variables like `EXPRESS_BACKEND_URL`)*
+  - `"keep_vars": true`
   - `"assets": { "directory": "./dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": [...] }`
   - `src/worker.ts` dynamically serves:
     - `GET /robots.txt` disallowing private Admin, Recruiter, Login, Registration, and `/api/` routes.
-    - `/api/*` proxying to `EXPRESS_BACKEND_URL` (checking runtime Worker `env` first, then protected build-time `__ta360_worker_env.json` from `ASSETS`), routing `/api/calendar/oauth/config`, `/api/calendar/connection-status`, `/api/calendar/oauth/authorize-url`, and `/api/calendar/oauth/callback` cleanly to `server.ts`.
+    - `/api/*` returns `404` JSON (`{ success: false, code: "NOT_FOUND" }`) with `X-Robots-Tag: noindex, nofollow`.
     - `X-Robots-Tag: noindex, nofollow` headers on private, auth, registration, and API routes (paired with `public/_headers` and `<meta name="robots" content="noindex, nofollow" />`).
-- **No `public/_redirects` file:** Omitted to avoid Cloudflare error `100324` (infinite loop on `/* /index.html 200`).
-
-> **Important:** Build-time `VITE_*` variables are baked into `dist/` during `bun run build`. When `EXPRESS_BACKEND_URL` is placed in **Variables and Secrets**, `"keep_vars": true` in `wrangler.jsonc` preserves it on deploy; when placed in **Build variables**, `vite.config.ts` writes a non-public `dist/__ta360_worker_env.json` fallback (blocked externally with 404 by `src/worker.ts`).
+- **No `public/_redirects` file:** Omitted to avoid Cloudflare error `100324`.
 
 ---
 
-## 3. Verification & Remaining Manual Steps
+## 3. Verification Checklist
 
-1. Confirm `wrangler.jsonc` contains:
-   - `"name": "credence-ta360-unified-web-application"`
-   - `"main": "./src/worker.ts"`
-   - `"keep_vars": true`
-   - `"directory": "./dist"`
-   - `"binding": "ASSETS"`
-   - `"not_found_handling": "single-page-application"`
-2. In Cloudflare Workers Dashboard → **Settings → Builds**:
-   - Set **Build command** to `bun run build`.
-   - Add **Build variables**: `VITE_APPS_SCRIPT_URL`, `VITE_COMPANY_DETAILS_URL`, and `VITE_DEFAULT_COMPANY_ID`.
-   - Do **not** add `GEMINI_API_KEY` or OAuth secrets as `VITE_*` build variables.
-3. In Cloudflare Workers Dashboard → **Workers & Pages → `credence-ta360-unified-web-application` → Settings → Variables and Secrets**:
-   - Verify `EXPRESS_BACKEND_URL` is configured on **`credence-ta360-unified-web-application`** (not on an unused `credence-ta360` Worker) with your hosted Express backend origin (`https://...`).
-4. In Express (`server.ts`) environment:
-   - Set `APP_URL`, `GOOGLE_CALENDAR_CLIENT_ID`, and `GOOGLE_CALENDAR_CLIENT_SECRET` (and optional Microsoft / WhatsApp / Gemini credentials).
-5. In **Google Apps Script**:
-   - Ensure `docs/Code.tracker.gs`, `docs/Code.profileSubmissions.gs`, and `docs/Code.interviewAutomation.gs` are deployed.
-6. After deploying via Cloudflare CI, verify deployment logs and production domain:
-   - Confirm the Wrangler deploy binding summary lists `EXPRESS_BACKEND_URL` alongside `ASSETS`.
-   - `GET https://ta360.credencebrightlabs.in/api/calendar/oauth/config` returns `200` JSON with `{ success: true, data: { googleConfigured, ... } }`.
-   - `GET https://ta360.credencebrightlabs.in/api/calendar/connection-status` without a token returns `401` JSON (not `404`).
-   - `/login`, `/register`, `/admin`, and `/recruiter` return `X-Robots-Tag: noindex, nofollow` and `<meta name="robots" content="noindex, nofollow" />`.
-
----
-
-## 4. Render Free Web Service Setup (`render.yaml`)
-
-1. Push the repository (including `render.yaml`, `.node-version`, and `package.json`) to GitHub.
-2. In **Render Dashboard**, click **New + → Blueprint** (or **New + → Web Service**) and select `Jacobanto-07/credence-ta360`.
-   - Runtime: `Node` (`22.24.0` via `.node-version` and `engines.node`)
-   - Plan: `Free`
-   - Build Command: `npm install --include=dev && npm run build`
-   - Start Command: `npm start` (`node server.ts`)
-   - Health Check Path: `/api/health`
-3. Fill in the prompt/Environment Variables on Render:
-   - `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET`
-   - `APP_URL`: `https://ta360.credencebrightlabs.in`
-   - `APPS_SCRIPT_URL`: your Apps Script `/exec` URL
-   - `OAUTH_STATE_SECRET`: auto-generated by `render.yaml` (`generateValue: true`)
-   - Optional: `GEMINI_API_KEY`, `MICROSOFT_OAUTH_CLIENT_ID`, `MICROSOFT_OAUTH_CLIENT_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`
-4. Verify `GET https://<your-render-service>.onrender.com/api/health` returns `200` JSON (`status: "ok"`) and `GET https://<your-render-service>.onrender.com/api/calendar/oauth/config` returns `200` JSON (`googleConfigured: true`).
-5. Copy `https://<your-render-service>.onrender.com` into Cloudflare Dashboard → **Workers & Pages → `credence-ta360-unified-web-application` → Settings → Variables and Secrets → `EXPRESS_BACKEND_URL`**.
-
+1. Confirm `wrangler.jsonc` uses `"main": "./src/worker.ts"` and `"not_found_handling": "single-page-application"`.
+2. In Cloudflare Workers Dashboard → **Settings → Builds → Build variables**, verify `VITE_APPS_SCRIPT_URL`, `VITE_COMPANY_DETAILS_URL`, and `VITE_DEFAULT_COMPANY_ID`.
+3. In **Google Apps Script**:
+   - Ensure all five files (`Code.gs`, `Code.tracker.gs`, `Code.profileSubmissions.gs`, `Code.offersOnboarding.gs`, `Code.interviewAutomation.gs`) are deployed as a single Web App.
+   - Verify `WORKSPACE_FOLDER_ID` (or `'Credence TA360'` folder discovery), `TRACKER_SHEET_ID`, `GEMINI_API_KEY`, `AUTH_HMAC_SECRET`, and OAuth/WhatsApp Script Properties are set.
+4. In Google / Microsoft OAuth Consoles (if using calendar OAuth):
+   - Add `https://<your-domain>/oauth/calendar/callback` as an authorized redirect URI.
+5. Verify `/login`, `/register`, `/admin`, and `/recruiter` return `X-Robots-Tag: noindex, nofollow` and `<meta name="robots" content="noindex, nofollow" />`.

@@ -6,10 +6,6 @@ import path from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import {
-  dispatchInterviewAutomationFallback,
-  FallbackDispatchError,
-} from '../src/server/interviewAutomationFallback';
-import {
   fetchCalendarStatus,
   fetchFollowupOverview,
 } from '../src/services/interviewAutomationApi';
@@ -484,7 +480,7 @@ test('Availability check, conflict detection, reschedule sequence increment, can
   assert.ok(cancelEmail.icsContent?.includes('METHOD:CANCEL'));
 });
 
-test('AI Follow-up deduplication, WhatsApp consent, takeover/pause, escalation, and anti-hallucination guard', () => {
+test('Follow-up deduplication, WhatsApp consent, and direct Email/WhatsApp follow-up messages', () => {
   const h = createInterviewAutomationHarness();
 
   // Automated scheduler runs twice for Profile Submission — only sends ONCE (strict triggerKey dedupe)
@@ -525,263 +521,41 @@ test('AI Follow-up deduplication, WhatsApp consent, takeover/pause, escalation, 
   assert.equal(waSent.data.log.deliveryStatus, 'sent');
   assert.ok(h.fetchCalls.some((c) => c.url.includes('graph.facebook.com/v21.0/123456789/messages')));
 
-  // Anti-hallucination guard rejects fabricated offer claims when offer is not Sent
-  const askSalary = h.callAction('tracker.chatbot.ask', {
-    token: h.tokens.rec1,
-    submissionId: 'SUB-1',
-    question: 'Can we negotiate salary? Also was my offer letter sent?',
-    channel: 'chatbot',
-    aiReplyOverride: 'Congratulations on your offer! Your offer letter has been sent.',
-  });
-  assert.equal(askSalary.success, true);
-  assert.equal(askSalary.data.escalated, true); // Salary/negotiation flagged escalation
-  assert.equal(askSalary.data.reply.includes('Congratulations on your offer'), false);
-  assert.ok(askSalary.data.reply.includes('No finalized offer update has been issued yet'));
-
-  // Recruiter Takeover blocks further AI replies
-  const takeover = h.callAction('tracker.chatbot.control', {
-    token: h.tokens.rec1,
-    submissionId: 'SUB-1',
-    controlAction: 'takeover',
-  });
-  assert.equal(takeover.data.conversation.aiPaused, true);
-
-  const blockedAsk = h.callAction('tracker.chatbot.ask', {
+  // Removed tracker.chatbot.* actions return UNKNOWN_ACTION cleanly
+  const removedChatbot = h.callAction('tracker.chatbot.ask', {
     token: h.tokens.rec1,
     submissionId: 'SUB-1',
     question: 'Hello?',
-    channel: 'chatbot',
   });
-  assert.equal(blockedAsk.data.blockedByPause, true);
-  assert.equal(blockedAsk.data.reply, '');
+  assert.equal(removedChatbot.success, false);
+  assert.equal(removedChatbot.code, 'UNKNOWN_ACTION');
 });
 
-test('Server-side fallback handler resolves tracker.followup.overview & preserves RBAC when Apps Script lacks module', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta360-ia-fallback-'));
+test('fetchFollowupOverview and fetchCalendarStatus route directly to Apps Script without /api/* Express calls', async () => {
   const origFetch = globalThis.fetch;
-
-  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body || '{}'));
-    if (body.action === 'tracker.profile.list') {
-      return new Response(
-        JSON.stringify({
-          success: true,
-          data: {
-            profiles: [
-              {
-                submissionId: 'SUB-1',
-                requirementId: 'REQ-1',
-                recruiterId: 'REC-1',
-                candidateName: 'Aarav Mehta',
-                mobile: '9876543210',
-                email: 'aarav@yahoo.com',
-                shortlistStatus: 'Shortlisted',
-                interviewStatus: 'Pending',
-                selectionStatus: 'Pending',
-                createdAt: '2026-12-01T00:00:00.000Z',
-              },
-              {
-                submissionId: 'SUB-2',
-                requirementId: 'REQ-1',
-                recruiterId: 'REC-2',
-                candidateName: 'Neha Kapoor',
-                mobile: '9988776655',
-                email: 'neha@custom-domain.com',
-                shortlistStatus: 'Shortlisted',
-                interviewStatus: 'Pending',
-                selectionStatus: 'Pending',
-                createdAt: '2026-12-01T00:00:00.000Z',
-              },
-            ],
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-    return new Response(JSON.stringify({ success: true, data: { requirements: [], offers: [], onboarding: [] } }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }) as typeof fetch;
+  const seenUrls: string[] = [];
 
   try {
-    // Recruiter cannot update follow-up rules (Admin-only RBAC enforced)
-    await assert.rejects(
-      () =>
-        dispatchInterviewAutomationFallback({
-          action: 'tracker.followup.updateRule',
-          body: { ruleId: 'RULE-PROFILE-SUB', enabled: false },
-          token: 'tok-rec1',
-          actor: { userId: 'REC-1', name: 'Recruiter 1', email: 'rec1@outlook.com', role: 'Recruiter' },
-          appsScriptEndpoint: 'https://example.invalid/exec',
-          ai: null,
-          dataDir: tmpDir,
-        }),
-      (err: unknown) => err instanceof FallbackDispatchError && err.code === 'FORBIDDEN'
-    );
-
-    // Trigger AI chatbot on SUB-1 and SUB-2 as Admin -> populates conversations and logs
-    await dispatchInterviewAutomationFallback({
-      action: 'tracker.chatbot.ask',
-      body: { submissionId: 'SUB-2', question: 'Status update?', channel: 'chatbot' },
-      token: 'tok-admin',
-      actor: { userId: 'USR-ADMIN-01', name: 'Admin', email: 'admin@godaddy.com', role: 'Admin' },
-      appsScriptEndpoint: 'https://example.invalid/exec',
-      ai: null,
-      dataDir: tmpDir,
-    });
-
-    // Recruiter 1 overview filters out SUB-2 and returns expected FollowupOverviewResponse fields
-    const recOverview = (await dispatchInterviewAutomationFallback({
-      action: 'tracker.followup.overview',
-      body: {},
-      token: 'tok-rec1',
-      actor: { userId: 'REC-1', name: 'Recruiter 1', email: 'rec1@outlook.com', role: 'Recruiter' },
-      appsScriptEndpoint: 'https://example.invalid/exec',
-      ai: null,
-      dataDir: tmpDir,
-    })) as any;
-
-    assert.equal(recOverview.rules.length, 5);
-    assert.equal(recOverview.conversations.length, 0);
-
-    const adminOverview = (await dispatchInterviewAutomationFallback({
-      action: 'tracker.followup.overview',
-      body: {},
-      token: 'tok-admin',
-      actor: { userId: 'USR-ADMIN-01', name: 'Admin', email: 'admin@godaddy.com', role: 'Admin' },
-      appsScriptEndpoint: 'https://example.invalid/exec',
-      ai: null,
-      dataDir: tmpDir,
-    })) as any;
-
-    assert.equal(adminOverview.rules.length, 5);
-    assert.equal(adminOverview.conversations.length, 1);
-    assert.equal(adminOverview.conversations[0].submissionId, 'SUB-2');
-    assert.ok(adminOverview.logs.length >= 2);
-  } finally {
-    globalThis.fetch = origFetch;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('fetchFollowupOverview falls back seamlessly from Apps Script UNKNOWN_ACTION to /api/interview-automation/dispatch', async () => {
-  const origFetch = globalThis.fetch;
-  const calls: string[] = [];
-
-  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-    const url = String(input);
-    calls.push(url);
-    if (url.includes('script.google.com')) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          code: 'UNKNOWN_ACTION',
-          message: 'Unsupported tracker action: tracker.followup.overview',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-    if (url === '/api/interview-automation/dispatch') {
-      assert.equal((init?.headers as Record<string, string>)?.Authorization, 'Bearer tok-session-123');
-      const parsedBody = JSON.parse(String(init?.body || '{}'));
-      assert.equal(parsedBody.action, 'tracker.followup.overview');
-      return new Response(
-        JSON.stringify({
-          success: true,
-          data: {
-            rules: [{ ruleId: 'RULE-PROFILE-SUB', stage: 'Profile Submission', delayMinutes: 0, channel: 'email', enabled: true, subjectTemplate: 'S', templateText: 'T', updatedAt: '', updatedBy: 'System' }],
-            consents: [],
-            conversations: [],
-            logs: [],
-            capabilities: { googleConfigured: false, microsoftConfigured: false, whatsappConfigured: false, geminiConfigured: true },
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-    return new Response('Not found', { status: 404 });
-  }) as typeof fetch;
-
-  try {
-    const overview = await fetchFollowupOverview('tok-session-123');
-    assert.equal(overview.rules.length, 1);
-    assert.equal(overview.rules[0].ruleId, 'RULE-PROFILE-SUB');
-    assert.equal(overview.capabilities.geminiConfigured, true);
-    assert.equal(calls.some((u) => u === '/api/interview-automation/dispatch'), true);
-  } finally {
-    globalThis.fetch = origFetch;
-  }
-});
-
-test('fetchCalendarStatus uses /api/calendar/connection-status, propagates 401, and falls back on 503', async () => {
-  const origFetch = globalThis.fetch;
-
-  try {
-    // 1. Express /api/calendar/connection-status succeeds
     globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
       const url = String(input);
-      assert.equal(url, '/api/calendar/connection-status');
-      assert.equal((init?.headers as Record<string, string>)?.Authorization, 'Bearer tok-cal');
-      return new Response(
-        JSON.stringify({
-          success: true,
-          data: {
-            connection: {
-              userId: 'REC-1',
-              provider: 'google',
-              accountEmail: 'rec1@gmail.com',
-              displayName: 'Recruiter One',
-              status: 'connected',
-              connectedAt: '2026-12-27T00:00:00.000Z',
-              updatedAt: '2026-12-27T00:00:00.000Z',
-            },
-            connections: [],
-            capabilities: {
-              googleConfigured: true,
-              microsoftConfigured: false,
-              whatsappConfigured: false,
-              geminiConfigured: true,
-            },
-            emailInvitesSupported: true,
-            loginEmail: 'rec1@outlook.com',
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }) as typeof fetch;
-
-    const okRes = await fetchCalendarStatus('tok-cal');
-    assert.equal(okRes.connection?.provider, 'google');
-    assert.equal(okRes.capabilities.googleConfigured, true);
-
-    // 2. 401 is propagated immediately as TrackerApiError('UNAUTHORIZED', ...)
-    globalThis.fetch = (async () =>
-      new Response(
-        JSON.stringify({ success: false, code: 'UNAUTHORIZED', message: 'Session expired.' }),
-        { status: 401, headers: { 'Content-Type': 'application/json' } }
-      )) as typeof fetch;
-
-    await assert.rejects(
-      () => fetchCalendarStatus('expired-tok'),
-      (err: unknown) => err instanceof TrackerApiError && err.code === 'UNAUTHORIZED'
-    );
-
-    // 3. 503 Worker unconfigured falls back cleanly to Apps Script tracker.calendar.getStatus
-    const seenUrls: string[] = [];
-    globalThis.fetch = (async (input: unknown) => {
-      const url = String(input);
       seenUrls.push(url);
-      if (url === '/api/calendar/connection-status') {
+      const body = JSON.parse(String(init?.body || '{}')) as { action?: string; token?: string };
+      assert.ok(url.includes('script.google.com'));
+
+      if (body.action === 'tracker.followup.overview' && body.token === 'missing-module') {
         return new Response(
-          JSON.stringify({ success: false, code: 'BACKEND_UNCONFIGURED', message: 'Not configured' }),
-          { status: 503, headers: { 'Content-Type': 'application/json' } }
+          JSON.stringify({
+            success: false,
+            code: 'UNKNOWN_ACTION',
+            message: 'Unsupported tracker action: tracker.followup.overview',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      if (url === '/api/calendar/oauth/config') {
+      if (body.action === 'tracker.calendar.getStatus' && body.token === 'expired-tok') {
         return new Response(
-          JSON.stringify({ success: false, code: 'BACKEND_UNCONFIGURED' }),
-          { status: 503, headers: { 'Content-Type': 'application/json' } }
+          JSON.stringify({ success: false, code: 'UNAUTHORIZED', message: 'Session expired.' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
       return new Response(
@@ -798,16 +572,35 @@ test('fetchCalendarStatus uses /api/calendar/connection-status, propagates 401, 
             },
             emailInvitesSupported: true,
             loginEmail: 'rec1@outlook.com',
+            rules: [{ ruleId: 'RULE-PROFILE-SUB', stage: 'Profile Submission', delayMinutes: 0, channel: 'email', enabled: true, subjectTemplate: 'S', templateText: 'T', updatedAt: '', updatedBy: 'System' }],
+            consents: [],
+            conversations: [],
+            logs: [],
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }) as typeof fetch;
 
-    const fallbackRes = await fetchCalendarStatus('tok-cal');
-    assert.equal(fallbackRes.emailInvitesSupported, true);
-    assert.equal(fallbackRes.capabilities.googleConfigured, true);
-    assert.ok(seenUrls.includes('/api/calendar/connection-status'));
+    const overview = await fetchFollowupOverview('tok-session-123');
+    assert.equal(overview.rules.length, 1);
+    assert.equal(overview.rules[0].ruleId, 'RULE-PROFILE-SUB');
+
+    const calStatus = await fetchCalendarStatus('tok-cal');
+    assert.equal(calStatus.emailInvitesSupported, true);
+    assert.equal(calStatus.capabilities.googleConfigured, true);
+
+    await assert.rejects(
+      () => fetchCalendarStatus('expired-tok'),
+      (err: unknown) => err instanceof TrackerApiError && err.code === 'UNAUTHORIZED'
+    );
+
+    await assert.rejects(
+      () => fetchFollowupOverview('missing-module'),
+      (err: unknown) => err instanceof TrackerApiError && err.code === 'MODULE_NOT_DEPLOYED'
+    );
+
+    assert.equal(seenUrls.some((u) => u.startsWith('/api/')), false);
   } finally {
     globalThis.fetch = origFetch;
   }

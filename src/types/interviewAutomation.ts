@@ -11,7 +11,7 @@ export type FollowupStage =
   | 'Joining';
 
 export type FollowupChannel = 'email' | 'whatsapp' | 'both';
-export type MessageChannel = 'email' | 'whatsapp' | 'chatbot';
+export type MessageChannel = 'email' | 'whatsapp';
 
 export interface CalendarConnectionMeta {
   connectionId: string;
@@ -212,45 +212,4 @@ export interface FollowupOverviewResponse {
   conversations: FollowupConversation[];
   logs: CommunicationLogEntry[];
   capabilities: BackendAutomationCapabilities;
-}
-
-export interface ChatbotGroundedContext {
-  submissionId: string;
-  candidateName: string;
-  candidateEmail: string;
-  jobTitle: string;
-  companyName: string;
-  location: string;
-  shortlistStatus: string;
-  interviewStatus: string;
-  selectionStatus: string;
-  publicOfferStatus: string;
-  onboardingStatus: string;
-  joiningDate: string;
-  currentStage: string;
-  upcomingSchedules: Array<{
-    roundName: string;
-    startTimeIso: string;
-    endTimeIso: string;
-    timezone: string;
-    meetUrl: string;
-    scheduleStatus: string;
-  }>;
-  completedRoundsCount: number;
-}
-
-export interface ChatbotContextResponse {
-  context: ChatbotGroundedContext;
-  conversation: FollowupConversation;
-  consent: CandidateConsent;
-  messages: CommunicationLogEntry[];
-}
-
-export interface ChatbotAskResult {
-  reply: string;
-  escalated: boolean;
-  blockedByPause: boolean;
-  message?: string;
-  log?: CommunicationLogEntry;
-  conversation: FollowupConversation;
 }

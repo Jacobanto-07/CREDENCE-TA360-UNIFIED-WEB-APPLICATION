@@ -1520,18 +1520,40 @@ function saveOoDocumentToDrive_(fileObj, candidateName, offerId, documentType) {
 
 function getOrCreateOoDriveFolder_(propKey, folderName) {
   var props = PropertiesService.getScriptProperties();
-  var existingId = props.getProperty(propKey);
-  if (existingId && String(existingId).trim()) {
-    try {
-      return DriveApp.getFolderById(String(existingId).trim());
-    } catch (err) {
-      // Recreate/locate folder below if inaccessible
+  var candidateKeys = [propKey];
+  if (propKey === 'OFFER_LETTERS_DRIVE_FOLDER_ID') {
+    candidateKeys.push('OFFERS_DRIVE_FOLDER_ID');
+  } else if (propKey === 'ONBOARDING_DOCS_DRIVE_FOLDER_ID') {
+    candidateKeys.push('ONBOARDING_DOCUMENTS_DRIVE_FOLDER_ID');
+  }
+  for (var k = 0; k < candidateKeys.length; k++) {
+    var existingId = props.getProperty(candidateKeys[k]);
+    if (existingId && String(existingId).trim()) {
+      try {
+        return DriveApp.getFolderById(String(existingId).trim());
+      } catch (err) {
+        // Recreate/locate folder below if inaccessible
+      }
     }
   }
-  var matches = DriveApp.getFoldersByName(folderName);
-  var folder = matches.hasNext() ? matches.next() : DriveApp.createFolder(folderName);
-  props.setProperty(propKey, folder.getId());
-  return folder;
+  // Check configured workspace parent folder if specific folder property is unset
+  var parentId = props.getProperty('WORKSPACE_FOLDER_ID') || props.getProperty('PARENT_FOLDER_ID');
+  if (parentId && String(parentId).trim()) {
+    try {
+      var parent = DriveApp.getFolderById(String(parentId).trim());
+      var isOffers = propKey === 'OFFER_LETTERS_DRIVE_FOLDER_ID' || propKey === 'OFFERS_DRIVE_FOLDER_ID';
+      var subName = isOffers ? 'Offers' : 'Onboarding_Documents';
+      var subMatches = parent.getFoldersByName(subName);
+      var folder = subMatches.hasNext() ? subMatches.next() : parent.createFolder(subName);
+      props.setProperty(propKey, folder.getId());
+      return folder;
+    } catch (e) {
+      // Fall through
+    }
+  }
+  var created = DriveApp.createFolder(folderName);
+  props.setProperty(propKey, created.getId());
+  return created;
 }
 
 /* -------------------------------------------------------------------------- */

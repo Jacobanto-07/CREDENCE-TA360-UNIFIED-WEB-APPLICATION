@@ -615,55 +615,6 @@ export async function generateRequirementJd(
     previousJd: input.previousJd?.trim() || undefined,
   };
 
-  try {
-    const response = await fetch('/api/tracker/generate-jd', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-    });
-
-    const contentType = response.headers.get('content-type') || '';
-    const isStaticSpaFallback =
-      response.status === 404 ||
-      response.status === 405 ||
-      !contentType.toLowerCase().includes('application/json');
-
-    if (!isStaticSpaFallback) {
-      const parsed = (await response.json()) as {
-        success?: boolean;
-        code?: string;
-        message?: string;
-        data?: { jobDescription?: string };
-      };
-
-      if (parsed.code === 'GEMINI_KEY_MISSING') {
-        // Express proxy has no local Gemini key; continue to Apps Script tracker.generateJd fallback
-      } else if (!response.ok || parsed.success !== true) {
-        throw new TrackerApiError(
-          parsed.code || 'AI_GENERATION_FAILED',
-          parsed.message || 'Unable to generate Job Description.'
-        );
-      } else {
-        const generated = (parsed.data?.jobDescription || '').trim();
-        if (!generated) {
-          throw new TrackerApiError(
-            'AI_EMPTY_RESPONSE',
-            'AI returned an empty Job Description. Please try again.'
-          );
-        }
-        return generated;
-      }
-    }
-  } catch (err) {
-    if (err instanceof TrackerApiError) {
-      throw err;
-    }
-    // Fall through to Apps Script fallback if Express server route is unavailable
-  }
-
   const remote = await postAppsScriptTracker<{ jobDescription?: string }>(
     'tracker.generateJd',
     {
@@ -672,14 +623,14 @@ export async function generateRequirementJd(
     }
   );
 
-  const fallbackText = (remote.jobDescription || '').trim();
-  if (!fallbackText) {
+  const generated = (remote.jobDescription || '').trim();
+  if (!generated) {
     throw new TrackerApiError(
       'AI_EMPTY_RESPONSE',
       'AI returned an empty Job Description. Please try again.'
     );
   }
-  return fallbackText;
+  return generated;
 }
 
 export async function setDailyTarget(
