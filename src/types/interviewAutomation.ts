@@ -153,6 +153,21 @@ export interface UpsertInterviewScheduleInput {
   ignoreConflicts?: boolean;
   sendInvites?: boolean;
   idempotencyKey?: string;
+  pregeneratedEventId?: string;
+  pregeneratedUseMaster?: boolean;
+}
+
+export interface GenerateMeetLinkResult {
+  meetUrl: string;
+  meetStatus: MeetLinkStatus;
+  meetError: string;
+  externalEventId: string;
+  calendarEventLink: string;
+  calendarProvider: ScheduleCalendarProvider;
+  organizerLabel: string;
+  usedMasterCalendar: boolean;
+  preserved?: boolean;
+  schedule?: InterviewScheduleRecord;
 }
 
 export interface FollowupRule {

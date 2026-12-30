@@ -9,6 +9,7 @@ import type {
   FollowupConversation,
   FollowupOverviewResponse,
   FollowupRule,
+  GenerateMeetLinkResult,
   InterviewScheduleRecord,
   ScheduleListResponse,
   ScheduleMutationResult,
@@ -334,6 +335,26 @@ export async function rescheduleInterviewSchedule(
     meetStatus: res.meetStatus ?? res.schedule?.meetStatus,
     meetError: res.meetError ?? res.schedule?.meetError,
   };
+}
+
+export async function generateInterviewMeetLink(
+  token: string,
+  input: {
+    scheduleId?: string;
+    submissionId?: string;
+    existingEventId?: string;
+    roundName?: string;
+    startTimeIso?: string;
+    endTimeIso?: string;
+    timezone?: string;
+    companyId?: string;
+  }
+): Promise<GenerateMeetLinkResult> {
+  requireToken(token);
+  return postInterviewAutomationAction<GenerateMeetLinkResult>(
+    'tracker.calendar.generateMeetLink',
+    { token, ...input }
+  );
 }
 
 export async function cancelInterviewSchedule(

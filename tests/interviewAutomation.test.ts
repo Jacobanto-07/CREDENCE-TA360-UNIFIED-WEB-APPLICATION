@@ -1577,3 +1577,191 @@ test('Google Meet reschedule preserves existing link, retries with fresh request
   assert.equal(expiredSched.data.schedule.meetUrl, '');
   assert.match(expiredSched.data.meetError, /expired/i);
 });
+
+test('tracker.calendar.generateMeetLink generates via master Google Calendar, reuses draft on Confirm & Notify, polls pending, persists on reschedule, and never fakes links', () => {
+  const h = createInterviewAutomationHarness();
+  const call = h.callAction;
+
+  // Admin connects master Google Calendar
+  assert.equal(
+    call('tracker.calendar.saveConnection', {
+      token: h.tokens.admin,
+      provider: 'google',
+      accountEmail: 'master@credence.com',
+      accessToken: 'master-gen-tok',
+      refreshToken: 'master-gen-ref',
+      expiresIn: 3600,
+    }).success,
+    true
+  );
+
+  const calls: Array<{ url: string; method: string; body: any }> = [];
+  let mode: 'ready' | 'pending' | 'now_ready' | 'oauth_fail' = 'ready';
+
+  h.sandbox.UrlFetchApp.fetch = (url: string, opts: any) => {
+    const method = String(opts?.method || 'get').toUpperCase();
+    const body = opts?.payload
+      ? (() => { try { return JSON.parse(opts.payload); } catch { return opts.payload; } })()
+      : null;
+
+    if (url.includes('googleapis.com/calendar/v3/calendars/primary/events')) {
+      calls.push({ url, method, body });
+      if (mode === 'oauth_fail') {
+        return {
+          getResponseCode: () => 401,
+          getContentText: () => JSON.stringify({ error: { message: 'Invalid Credentials' } }),
+        };
+      }
+      if (method === 'GET') {
+        if (mode === 'pending') {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              id: 'draft-evt-pending',
+              htmlLink: 'https://calendar.google.com/event?eid=pending',
+              conferenceData: { createStatus: { statusCode: 'pending' } },
+            }),
+          };
+        }
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify({
+            id: url.includes('draft-evt-pending') ? 'draft-evt-pending' : 'draft-evt-1',
+            htmlLink: 'https://calendar.google.com/event?eid=d1',
+            hangoutLink: url.includes('draft-evt-pending')
+              ? 'https://meet.google.com/pol-led9-999'
+              : 'https://meet.google.com/gen-real-111',
+          }),
+        };
+      }
+      if (mode === 'pending') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify({
+            id: 'draft-evt-pending',
+            htmlLink: 'https://calendar.google.com/event?eid=pending',
+            conferenceData: { createStatus: { statusCode: 'pending' } },
+          }),
+        };
+      }
+      if (method === 'PATCH') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify({
+            id: 'draft-evt-1',
+            htmlLink: 'https://calendar.google.com/event?eid=d1',
+            // Omit hangoutLink on PATCH to verify verified draft Meet URL preservation
+          }),
+        };
+      }
+      return {
+        getResponseCode: () => 200,
+        getContentText: () => JSON.stringify({
+          id: 'draft-evt-1',
+          htmlLink: 'https://calendar.google.com/event?eid=d1',
+          hangoutLink: 'https://meet.google.com/gen-real-111',
+        }),
+      };
+    }
+    return { getResponseCode: () => 200, getContentText: () => '{}' };
+  };
+
+  // 1. Recruiter 1 (no personal calendar) clicks Generate Google Meet Link for own candidate SUB-1
+  const genRes = call('tracker.calendar.generateMeetLink', {
+    token: h.tokens.rec1,
+    submissionId: 'SUB-1',
+    roundName: 'Technical Round 1',
+    startTimeIso: '2027-07-01T10:00:00.000Z',
+    endTimeIso: '2027-07-01T10:45:00.000Z',
+    timezone: 'Asia/Kolkata',
+  });
+  assert.equal(genRes.success, true);
+  assert.equal(genRes.data.meetStatus, 'ready');
+  assert.equal(genRes.data.meetUrl, 'https://meet.google.com/gen-real-111');
+  assert.equal(genRes.data.externalEventId, 'draft-evt-1');
+  assert.equal(genRes.data.usedMasterCalendar, true);
+  assert.ok(calls[0].url.includes('conferenceDataVersion=1'));
+  assert.ok(calls[0].url.includes('sendUpdates=none'));
+  assert.equal(h.sentEmails.length, 0);
+
+  // Recruiter 1 cannot generate Meet link for another recruiter's candidate (SUB-2)
+  const forbiddenGen = call('tracker.calendar.generateMeetLink', {
+    token: h.tokens.rec1,
+    submissionId: 'SUB-2',
+    roundName: 'Technical Round 1',
+  });
+  assert.equal(forbiddenGen.success, false);
+  assert.equal(forbiddenGen.code, 'FORBIDDEN');
+
+  // 2. Confirm & Notify reuses the draft event (PATCH, no duplicate POST), preserves Meet URL, and emails same link
+  const created = call('tracker.schedule.create', {
+    token: h.tokens.rec1,
+    submissionId: 'SUB-1',
+    roundName: 'Technical Round 1',
+    roundNumber: 1,
+    startTimeIso: '2027-07-01T10:00:00.000Z',
+    endTimeIso: '2027-07-01T10:45:00.000Z',
+    timezone: 'Asia/Kolkata',
+    interviewerName: 'Lead Dev',
+    interviewerEmail: 'lead@company.com',
+    pregeneratedEventId: genRes.data.externalEventId,
+    pregeneratedUseMaster: genRes.data.usedMasterCalendar,
+  });
+  assert.equal(created.success, true);
+  assert.equal(created.data.schedule.meetUrl, 'https://meet.google.com/gen-real-111');
+  assert.equal(created.data.schedule.externalEventId, 'draft-evt-1');
+  assert.equal(created.data.schedule.meetStatus, 'ready');
+  const patchCalls = calls.filter((c) => c.method === 'PATCH');
+  assert.equal(patchCalls.length, 1);
+  assert.ok(patchCalls[0].url.includes('sendUpdates=all'));
+  const inviteEmail = h.sentEmails.find((e) => e.to.includes('aarav.mehta@yahoo.com'));
+  assert.ok(inviteEmail?.body.includes('https://meet.google.com/gen-real-111'));
+  assert.ok(inviteEmail?.icsContent?.includes('https://meet.google.com/gen-real-111'));
+
+  // 3. Re-calling generateMeetLink on an existing schedule with valid Meet link preserves it immediately
+  const callsBeforePreserve = calls.length;
+  const preserved = call('tracker.calendar.generateMeetLink', {
+    token: h.tokens.rec1,
+    scheduleId: created.data.schedule.scheduleId,
+  });
+  assert.equal(preserved.success, true);
+  assert.equal(preserved.data.meetStatus, 'ready');
+  assert.equal(preserved.data.preserved, true);
+  assert.equal(preserved.data.meetUrl, 'https://meet.google.com/gen-real-111');
+  assert.equal(calls.length, callsBeforePreserve);
+
+  // 4. Pending generation returns pending, and retry polls the same draft event via GET until ready
+  mode = 'pending';
+  const pendingRes = call('tracker.calendar.generateMeetLink', {
+    token: h.tokens.rec2,
+    submissionId: 'SUB-2',
+    roundName: 'Screening',
+  });
+  assert.equal(pendingRes.success, true);
+  assert.equal(pendingRes.data.meetStatus, 'pending');
+  assert.equal(pendingRes.data.meetUrl, '');
+  assert.equal(pendingRes.data.externalEventId, 'draft-evt-pending');
+
+  mode = 'now_ready';
+  const polledRes = call('tracker.calendar.generateMeetLink', {
+    token: h.tokens.rec2,
+    submissionId: 'SUB-2',
+    existingEventId: pendingRes.data.externalEventId,
+    roundName: 'Screening',
+  });
+  assert.equal(polledRes.success, true);
+  assert.equal(polledRes.data.meetStatus, 'ready');
+  assert.equal(polledRes.data.meetUrl, 'https://meet.google.com/pol-led9-999');
+
+  // 5. OAuth 401 failure returns honest failed status + actual error message and empty meetUrl
+  mode = 'oauth_fail';
+  const failRes = call('tracker.calendar.generateMeetLink', {
+    token: h.tokens.rec2,
+    submissionId: 'SUB-2',
+    roundName: 'Final',
+  });
+  assert.equal(failRes.success, true);
+  assert.equal(failRes.data.meetStatus, 'failed');
+  assert.equal(failRes.data.meetUrl, '');
+  assert.match(failRes.data.meetError, /401|expired|reconnect/i);
+});

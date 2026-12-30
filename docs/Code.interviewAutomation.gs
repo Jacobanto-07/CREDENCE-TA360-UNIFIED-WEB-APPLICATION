@@ -309,6 +309,12 @@ function dispatchInterviewAutomationAction_(action, body) {
         data: handleIaCheckAvailability_(body, iaAuth),
       });
     }
+    if (action === 'tracker.calendar.generateMeetLink') {
+      return trackerJsonResponse_({
+        success: true,
+        data: handleIaGenerateMeetLink_(body, iaAuth),
+      });
+    }
 
     if (action === 'tracker.schedule.list') {
       return trackerJsonResponse_({
@@ -1595,8 +1601,25 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       }
     }
 
-    // Prefer caller's connected calendar; fall back to connected master Google Calendar
+    var pregeneratedEventId = !existing && body && body.pregeneratedEventId
+      ? String(body.pregeneratedEventId).trim()
+      : '';
+    var pregeneratedUseMaster = Boolean(body && body.pregeneratedUseMaster);
+
+    // Prefer caller's connected calendar; fall back to connected master Google Calendar.
+    // When confirming a pre-generated draft Google Meet event, bind to the exact calendar that created it.
     var resolvedCal = iaResolveScheduleCalendarConnection_(masterSs, auth.userId, existing);
+    if (!existing && pregeneratedEventId && pregeneratedUseMaster) {
+      var pregenMasterConn = iaGetMasterGoogleCalendarConnection_(masterSs);
+      if (pregenMasterConn) {
+        resolvedCal = { connection: pregenMasterConn, tokenOwnerUserId: pregenMasterConn.userId, isMasterCalendar: true };
+      }
+    } else if (!existing && pregeneratedEventId && (!resolvedCal.connection || resolvedCal.connection.provider !== 'google')) {
+      var fallbackMasterConn = iaGetMasterGoogleCalendarConnection_(masterSs);
+      if (fallbackMasterConn) {
+        resolvedCal = { connection: fallbackMasterConn, tokenOwnerUserId: fallbackMasterConn.userId, isMasterCalendar: true };
+      }
+    }
     activeConn = resolvedCal.connection;
     calendarTokenOwnerId = resolvedCal.tokenOwnerUserId;
     scheduleIdCandidate = existing ? existing.scheduleId : generateTrackerId_('SCH');
@@ -1663,12 +1686,39 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
 
   if (activeConn && tokens && tokens.accessToken) {
     if (activeConn.provider === 'google') {
-      var hasExistingGoogleMeet = Boolean(existingIsGoogleMeet && sameExternalOwner);
-      var shouldRequestGoogleMeet = !customMeetUrl && (!sameExternalOwner || !hasExistingGoogleMeet);
+      // If the user clicked "Generate Google Meet Link" before confirming a new interview,
+      // verify the draft event directly against Google Calendar (never trusting raw client URLs) and PATCH it.
+      var verifiedDraftEventId = '';
+      var verifiedDraftMeetUrl = '';
+      if (!existing && pregeneratedEventId) {
+        var draftEv = fetchGoogleCalendarEvent_(tokens.accessToken, pregeneratedEventId);
+        if (draftEv && draftEv.id) {
+          verifiedDraftEventId = String(draftEv.id);
+          verifiedDraftMeetUrl = iaExtractGoogleMeetUrl_(draftEv);
+          if (verifiedDraftMeetUrl && !customMeetUrl) {
+            eventDescription = [
+              'Candidate: ' + profile.candidateName + ' (' + normalizeEmail_(profile.email) + ')',
+              'Role: ' + jobTitle + ' · ' + companyName,
+              'Round: ' + roundName,
+              'Interviewer: ' + interviewerName + ' (' + interviewerEmail + ')',
+              'Meeting Link: ' + verifiedDraftMeetUrl,
+              notes ? 'Notes: ' + notes : '',
+            ].filter(Boolean).join('\n');
+          }
+        }
+      }
+
+      var targetGoogleEventId = sameExternalOwner ? existing.externalEventId : verifiedDraftEventId;
+      var effectiveExistingMeetUrl = verifiedDraftMeetUrl || existingSafeMeetUrl;
+      var hasExistingGoogleMeet = Boolean(
+        (existingIsGoogleMeet && sameExternalOwner) ||
+          (verifiedDraftEventId && verifiedDraftMeetUrl)
+      );
+      var shouldRequestGoogleMeet = !customMeetUrl && (!targetGoogleEventId || !hasExistingGoogleMeet);
       try {
         var gEvent = upsertGoogleCalendarEvent_(
           tokens.accessToken,
-          sameExternalOwner ? existing.externalEventId : '',
+          targetGoogleEventId,
           {
             summary: summaryTitle,
             description: eventDescription,
@@ -1678,8 +1728,9 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
             attendees: allAttendees,
             requestId: calendarRequestId,
             hasMeet: hasExistingGoogleMeet,
-            existingMeetUrl: existingSafeMeetUrl,
+            existingMeetUrl: effectiveExistingMeetUrl,
             requestConference: shouldRequestGoogleMeet,
+            sendUpdates: sendInvites ? 'all' : 'none',
           }
         );
         calendarProvider = 'google';
@@ -1699,7 +1750,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
           meetError = '';
         } else if (hasExistingGoogleMeet) {
           // Preserve existing valid Meet link when rescheduling even if Google omitted it in PATCH response
-          meetUrl = existingSafeMeetUrl;
+          meetUrl = effectiveExistingMeetUrl;
           meetingProvider = 'google_meet';
           meetStatus = 'ready';
           meetError = '';
@@ -2110,11 +2161,406 @@ function fetchGoogleCalendarEvent_(accessToken, eventId) {
   }
 }
 
+/**
+ * Generates (or checks/preserves) a real Google Meet link through the connected
+ * master Google Calendar (or falls back to the caller's connected Google Calendar
+ * if no master calendar is linked). Never invents fake Meet URLs.
+ */
+function handleIaGenerateMeetLink_(body, auth) {
+  var scheduleId = String((body && body.scheduleId) || '').trim();
+  var submissionId = String((body && body.submissionId) || '').trim();
+  var pendingEventId = String((body && body.existingEventId) || '').trim();
+  var roundName = String((body && body.roundName) || 'Interview').trim().slice(0, 120);
+  var startTimeIso = String((body && body.startTimeIso) || '').trim();
+  var endTimeIso = String((body && body.endTimeIso) || '').trim();
+  var timezone = iaResolveTimeZone_((body && body.timezone) || 'Asia/Kolkata');
+
+  if (!scheduleId && !submissionId) {
+    throw trackerError_('VALIDATION_ERROR', 'Select a candidate before generating a Google Meet link.');
+  }
+
+  var masterSs = getTrackerSpreadsheet_();
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, body && body.companyId ? String(body.companyId).trim() : '', masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
+
+  var existing = null;
+  var resolvedSs = masterSs;
+  var resolvedProfile = null;
+
+  if (scheduleId) {
+    for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+      var candSs = scopeInfo.spreadsheets[si];
+      setupInterviewAutomationSheets_(candSs);
+      var candRows = readIaScheduleRows_(candSs.getSheetByName(IA_SHEET_NAMES.SCHEDULES));
+      for (var i = 0; i < candRows.length; i++) {
+        if (candRows[i].scheduleId === scheduleId) {
+          existing = candRows[i];
+          resolvedSs = candSs;
+          break;
+        }
+      }
+      if (existing) break;
+    }
+    if (!existing) {
+      throw trackerError_('NOT_FOUND', 'Interview schedule not found: ' + scheduleId);
+    }
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, existing.companyId, 'Interview schedule');
+    }
+    var isRec = typeof isRecruiterRole_ === 'function' ? isRecruiterRole_(auth.role) : auth.role === 'RECRUITER';
+    if (isRec && existing.recruiterId !== auth.userId) {
+      throw trackerError_('FORBIDDEN', 'You can only manage Google Meet links for your own interviews.');
+    }
+    if (existing.scheduleStatus === 'Cancelled') {
+      throw trackerError_('VALIDATION_ERROR', 'Cannot generate a Google Meet link for a cancelled interview.');
+    }
+    submissionId = existing.submissionId;
+    var existProfSheet = ensureTrackerSheet_(resolvedSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var existProfs = readProfileSubmissionRows_(existProfSheet);
+    var epIdx = findProfileIndexById_(existProfs, submissionId);
+    if (epIdx !== -1) resolvedProfile = existProfs[epIdx];
+  } else {
+    for (var pi = 0; pi < scopeInfo.spreadsheets.length; pi++) {
+      var pCandSs = scopeInfo.spreadsheets[pi];
+      setupInterviewAutomationSheets_(pCandSs);
+      var pSheet = ensureTrackerSheet_(pCandSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+      var pRows = readProfileSubmissionRows_(pSheet);
+      var foundIdx = findProfileIndexById_(pRows, submissionId);
+      if (foundIdx !== -1) {
+        resolvedSs = pCandSs;
+        resolvedProfile = pRows[foundIdx];
+        break;
+      }
+    }
+    if (!resolvedProfile) {
+      throw trackerError_('NOT_FOUND', 'Candidate profile not found: ' + submissionId);
+    }
+    var profCid = String(resolvedProfile.companyId || '').trim() || iaLegacyCompanyFallback_();
+    if (typeof enforceRecordCompanyAccess_ === 'function') {
+      enforceRecordCompanyAccess_(auth, profCid, 'Candidate profile');
+    }
+    var isSchedRec = typeof isRecruiterRole_ === 'function' ? isRecruiterRole_(auth.role) : auth.role === 'RECRUITER';
+    if (isSchedRec && resolvedProfile.recruiterId !== auth.userId) {
+      throw trackerError_('FORBIDDEN', 'You can only generate Google Meet links for your own candidates.');
+    }
+  }
+
+  // If existing interview already has a valid Google Meet link, preserve and return it immediately
+  var existingSafeMeetUrl = existing ? iaSafeHttpUrl_(existing.meetUrl) : '';
+  if (
+    existingSafeMeetUrl &&
+    (existing.meetingProvider === 'google_meet' || iaIsGoogleMeetUrl_(existingSafeMeetUrl))
+  ) {
+    var existingOrgLabel = iaMaskEmailIfExternal_(auth, existing.companyId, existing.organizerEmail) || 'Connected Master Google Calendar';
+    return {
+      meetUrl: existingSafeMeetUrl,
+      meetStatus: 'ready',
+      meetError: '',
+      externalEventId: existing.externalEventId || '',
+      calendarEventLink: iaSafeHttpUrl_(existing.calendarEventLink),
+      calendarProvider: existing.calendarProvider || 'google',
+      organizerLabel: existingOrgLabel,
+      usedMasterCalendar: false,
+      preserved: true,
+      schedule: existing,
+    };
+  }
+
+  // Prefer the connected master Google Calendar; fall back to caller's Google Calendar or existing event owner
+  var masterConn = iaGetMasterGoogleCalendarConnection_(masterSs);
+  var personalConn = getUserActiveCalendarConnection_(masterSs, auth.userId);
+  var targetConn = null;
+  var usedMasterCalendar = false;
+
+  if (existing && existing.externalEventId && existing.calendarProvider === 'google' && existing.organizerEmail) {
+    var exOrg = normalizeEmail_(existing.organizerEmail);
+    if (masterConn && normalizeEmail_(masterConn.accountEmail) === exOrg) {
+      targetConn = masterConn;
+      usedMasterCalendar = true;
+    } else if (personalConn && personalConn.provider === 'google' && normalizeEmail_(personalConn.accountEmail) === exOrg) {
+      targetConn = personalConn;
+      usedMasterCalendar = false;
+    }
+  }
+  if (!targetConn) {
+    if (masterConn) {
+      targetConn = masterConn;
+      usedMasterCalendar = true;
+    } else if (personalConn && personalConn.provider === 'google') {
+      targetConn = personalConn;
+      usedMasterCalendar = false;
+    }
+  }
+
+  if (!targetConn) {
+    return {
+      meetUrl: '',
+      meetStatus: 'failed',
+      meetError: 'No master Google Calendar is connected. Connect Google Calendar first to generate a real Google Meet link.',
+      externalEventId: '',
+      calendarEventLink: '',
+      calendarProvider: 'ics_email',
+      organizerLabel: '',
+      usedMasterCalendar: false,
+      preserved: false,
+    };
+  }
+
+  var organizerLabel = usedMasterCalendar
+    ? (iaMaskEmailIfExternal_(auth, targetConn.companyId, targetConn.accountEmail) || 'Connected Master Google Calendar')
+    : (targetConn.accountEmail || auth.email);
+
+  var tokens;
+  try {
+    tokens = ensureValidCalendarAccessToken_(targetConn.userId);
+  } catch (tokErr) {
+    var tokMsg = tokErr && tokErr.message
+      ? String(tokErr.message)
+      : 'Google Calendar authorization expired. Reconnect Google Calendar to generate a Google Meet link.';
+    return {
+      meetUrl: '',
+      meetStatus: 'failed',
+      meetError: tokMsg,
+      externalEventId: existing ? (existing.externalEventId || '') : '',
+      calendarEventLink: existing ? iaSafeHttpUrl_(existing.calendarEventLink) : '',
+      calendarProvider: 'google',
+      organizerLabel: organizerLabel,
+      usedMasterCalendar: usedMasterCalendar,
+      preserved: false,
+    };
+  }
+
+  if (!tokens || !tokens.accessToken) {
+    return {
+      meetUrl: '',
+      meetStatus: 'failed',
+      meetError: 'Google Calendar access token is unavailable. Reconnect Google Calendar and retry.',
+      externalEventId: '',
+      calendarEventLink: '',
+      calendarProvider: 'google',
+      organizerLabel: organizerLabel,
+      usedMasterCalendar: usedMasterCalendar,
+      preserved: false,
+    };
+  }
+
+  var sameExistingGoogleEvent = Boolean(
+    existing &&
+      existing.externalEventId &&
+      existing.calendarProvider === 'google' &&
+      normalizeEmail_(existing.organizerEmail) === normalizeEmail_(targetConn.accountEmail)
+  );
+  var eventIdToReuse = sameExistingGoogleEvent ? existing.externalEventId : pendingEventId;
+
+  // If retrying a pending Meet generation on the same draft event, poll Google Calendar first
+  if (eventIdToReuse) {
+    var checkedEv = fetchGoogleCalendarEvent_(tokens.accessToken, eventIdToReuse);
+    if (checkedEv) {
+      var checkedMeetUrl = iaExtractGoogleMeetUrl_(checkedEv);
+      var checkedCode =
+        checkedEv.conferenceData &&
+        checkedEv.conferenceData.createStatus &&
+        checkedEv.conferenceData.createStatus.statusCode
+          ? String(checkedEv.conferenceData.createStatus.statusCode).toLowerCase()
+          : '';
+      if (checkedMeetUrl) {
+        var readyUpdated = existing
+          ? persistGeneratedMeetToSchedule_(resolvedSs, existing, {
+              meetUrl: checkedMeetUrl,
+              meetStatus: 'ready',
+              meetError: '',
+              meetingProvider: 'google_meet',
+              externalEventId: checkedEv.id || eventIdToReuse,
+              calendarEventLink: iaSafeHttpUrl_(checkedEv.htmlLink) || iaSafeHttpUrl_(existing.calendarEventLink),
+              calendarProvider: 'google',
+              organizerEmail: targetConn.accountEmail || existing.organizerEmail,
+            }, auth)
+          : null;
+        return {
+          meetUrl: checkedMeetUrl,
+          meetStatus: 'ready',
+          meetError: '',
+          externalEventId: checkedEv.id || eventIdToReuse,
+          calendarEventLink: iaSafeHttpUrl_(checkedEv.htmlLink),
+          calendarProvider: 'google',
+          organizerLabel: organizerLabel,
+          usedMasterCalendar: usedMasterCalendar,
+          preserved: false,
+          schedule: readyUpdated || undefined,
+        };
+      }
+      if (checkedCode === 'pending') {
+        return {
+          meetUrl: '',
+          meetStatus: 'pending',
+          meetError: 'Google Meet link generation is still pending in Google Calendar. Click Generate Google Meet Link again shortly to check status.',
+          externalEventId: checkedEv.id || eventIdToReuse,
+          calendarEventLink: iaSafeHttpUrl_(checkedEv.htmlLink),
+          calendarProvider: 'google',
+          organizerLabel: organizerLabel,
+          usedMasterCalendar: usedMasterCalendar,
+          preserved: false,
+        };
+      }
+    }
+  }
+
+  var hasValidStart = Boolean(startTimeIso && !isNaN(Date.parse(startTimeIso)));
+  var existingHasValidStart = Boolean(existing && existing.startTimeIso && !isNaN(Date.parse(existing.startTimeIso)));
+  var safeStart = hasValidStart
+    ? startTimeIso
+    : (existingHasValidStart
+        ? existing.startTimeIso
+        : new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString());
+  var safeStartMs = Date.parse(safeStart);
+  var hasValidEnd = Boolean(endTimeIso && !isNaN(Date.parse(endTimeIso)) && Date.parse(endTimeIso) > safeStartMs);
+  var existingHasValidEnd = Boolean(existing && existing.endTimeIso && !isNaN(Date.parse(existing.endTimeIso)) && Date.parse(existing.endTimeIso) > safeStartMs);
+  var safeEnd = hasValidEnd
+    ? endTimeIso
+    : (existingHasValidEnd
+        ? existing.endTimeIso
+        : new Date(safeStartMs + 45 * 60 * 1000).toISOString());
+
+  var candName = existing ? existing.candidateName : (resolvedProfile ? resolvedProfile.candidateName : 'Candidate');
+  var summary = 'Interview: ' + candName + ' — ' + roundName;
+  var requestId = 'ta360-gen-' + (scheduleId || submissionId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) + '-' + String(Date.now());
+
+  try {
+    var gEvent = upsertGoogleCalendarEvent_(tokens.accessToken, eventIdToReuse || '', {
+      summary: summary,
+      description: 'Draft interview calendar event created to generate Google Meet link. Final details and invitations will be sent on Confirm & Notify.',
+      startTimeIso: safeStart,
+      endTimeIso: safeEnd,
+      timezone: timezone,
+      attendees: [],
+      requestId: requestId,
+      hasMeet: false,
+      requestConference: true,
+      sendUpdates: 'none',
+    });
+
+    var updatedSchedule = null;
+    if (existing) {
+      updatedSchedule = persistGeneratedMeetToSchedule_(resolvedSs, existing, {
+        meetUrl: gEvent.meetUrl || '',
+        meetStatus: gEvent.meetStatus,
+        meetError: gEvent.meetError || '',
+        meetingProvider: gEvent.meetUrl
+          ? 'google_meet'
+          : gEvent.meetStatus === 'pending'
+            ? 'google_meet_pending'
+            : 'google_meet_failed',
+        externalEventId: gEvent.eventId || eventIdToReuse || '',
+        calendarEventLink: iaSafeHttpUrl_(gEvent.htmlLink) || iaSafeHttpUrl_(existing.calendarEventLink),
+        calendarProvider: 'google',
+        organizerEmail: targetConn.accountEmail || existing.organizerEmail,
+      }, auth);
+    }
+
+    return {
+      meetUrl: gEvent.meetUrl || '',
+      meetStatus: gEvent.meetStatus,
+      meetError: gEvent.meetError || '',
+      externalEventId: gEvent.eventId || eventIdToReuse || '',
+      calendarEventLink: iaSafeHttpUrl_(gEvent.htmlLink),
+      calendarProvider: 'google',
+      organizerLabel: organizerLabel,
+      usedMasterCalendar: usedMasterCalendar,
+      preserved: false,
+      schedule: updatedSchedule || undefined,
+    };
+  } catch (genErr) {
+    var errMsg = genErr && genErr.message
+      ? String(genErr.message)
+      : 'Google Calendar API failed while generating the Google Meet link.';
+    if (existing) {
+      persistGeneratedMeetToSchedule_(resolvedSs, existing, {
+        meetUrl: '',
+        meetStatus: 'failed',
+        meetError: errMsg,
+        meetingProvider: 'google_meet_failed',
+        externalEventId: existing.externalEventId || '',
+        calendarEventLink: iaSafeHttpUrl_(existing.calendarEventLink),
+        calendarProvider: existing.calendarProvider || 'google',
+        organizerEmail: existing.organizerEmail || '',
+      }, auth);
+    }
+    return {
+      meetUrl: '',
+      meetStatus: 'failed',
+      meetError: errMsg,
+      externalEventId: eventIdToReuse || '',
+      calendarEventLink: '',
+      calendarProvider: 'google',
+      organizerLabel: organizerLabel,
+      usedMasterCalendar: usedMasterCalendar,
+      preserved: false,
+    };
+  }
+}
+
+function persistGeneratedMeetToSchedule_(ss, existing, patch, auth) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var schedSheet = ensureTrackerSheet_(ss, IA_SHEET_NAMES.SCHEDULES, IA_HEADERS.SCHEDULES);
+    var now = new Date().toISOString();
+    var updated = {
+      scheduleId: existing.scheduleId,
+      submissionId: existing.submissionId,
+      requirementId: existing.requirementId,
+      recruiterId: existing.recruiterId,
+      candidateName: existing.candidateName,
+      candidateEmail: existing.candidateEmail,
+      candidatePhone: existing.candidatePhone,
+      roundName: existing.roundName,
+      roundNumber: existing.roundNumber,
+      startTimeIso: existing.startTimeIso,
+      endTimeIso: existing.endTimeIso,
+      timezone: existing.timezone,
+      calendarProvider: patch.calendarProvider || existing.calendarProvider,
+      organizerEmail: patch.organizerEmail || existing.organizerEmail,
+      interviewerName: existing.interviewerName,
+      interviewerEmail: existing.interviewerEmail,
+      attendeeEmails: existing.attendeeEmails,
+      externalEventId: patch.externalEventId !== undefined ? patch.externalEventId : existing.externalEventId,
+      calendarEventLink: patch.calendarEventLink !== undefined ? patch.calendarEventLink : existing.calendarEventLink,
+      meetingProvider: patch.meetingProvider || existing.meetingProvider,
+      meetUrl: patch.meetUrl !== undefined ? patch.meetUrl : existing.meetUrl,
+      meetStatus: patch.meetStatus || existing.meetStatus,
+      meetError: patch.meetError !== undefined ? patch.meetError : existing.meetError,
+      scheduleStatus: existing.scheduleStatus,
+      inviteSentAt: existing.inviteSentAt,
+      icsUid: existing.icsUid,
+      icsSequence: existing.icsSequence,
+      notes: existing.notes,
+      linkedInterviewId: existing.linkedInterviewId,
+      createdAt: existing.createdAt,
+      updatedAt: now,
+      updatedBy: formatActorLabel_(auth),
+      companyId: existing.companyId,
+    };
+    var rowNum = findIaRowById_(schedSheet, existing.scheduleId);
+    if (rowNum !== -1) {
+      schedSheet.getRange(rowNum, 1, 1, IA_HEADERS.SCHEDULES.length).setValues([iaScheduleToRow_(updated)]);
+    }
+    return updated;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function upsertGoogleCalendarEvent_(accessToken, existingEventId, details) {
   var isPatch = Boolean(existingEventId);
+  var sendUpdates = details && details.sendUpdates ? String(details.sendUpdates) : 'all';
+  if (sendUpdates !== 'none' && sendUpdates !== 'externalOnly' && sendUpdates !== 'all') {
+    sendUpdates = 'all';
+  }
   var url = isPatch
-    ? 'https://www.googleapis.com/calendar/v3/calendars/primary/events/' + encodeURIComponent(existingEventId) + '?conferenceDataVersion=1&sendUpdates=all'
-    : 'https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all';
+    ? 'https://www.googleapis.com/calendar/v3/calendars/primary/events/' + encodeURIComponent(existingEventId) + '?conferenceDataVersion=1&sendUpdates=' + sendUpdates
+    : 'https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=' + sendUpdates;
 
   var tz = iaResolveTimeZone_(details.timezone);
   var payload = {
@@ -2122,7 +2568,7 @@ function upsertGoogleCalendarEvent_(accessToken, existingEventId, details) {
     description: details.description,
     start: { dateTime: iaFormatWallClockDateTime_(details.startTimeIso, tz), timeZone: tz },
     end: { dateTime: iaFormatWallClockDateTime_(details.endTimeIso, tz), timeZone: tz },
-    attendees: details.attendees.map(function (email) {
+    attendees: (details.attendees || []).map(function (email) {
       return { email: email };
     }),
   };

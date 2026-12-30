@@ -29,6 +29,7 @@ import {
   fetchCalendarStatus,
   fetchFollowupOverview,
   fetchInterviewSchedules,
+  generateInterviewMeetLink,
   rescheduleInterviewSchedule,
   startCalendarOAuthFlow,
 } from '../../services/interviewAutomationApi';
@@ -721,6 +722,17 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
         onCheckAvailability={(input) =>
           checkInterviewAvailability(token || '', { ...input, companyId: companyScopeFilter })
         }
+        onGenerateMeetLink={(input) =>
+          generateInterviewMeetLink(token || '', { ...input, companyId: companyScopeFilter })
+        }
+        onMeetGenerated={(updated) => {
+          setSchedules((prev) =>
+            prev.map((s) => (s.scheduleId === updated.scheduleId ? updated : s))
+          );
+          setEditingSchedule((prev) =>
+            prev && prev.scheduleId === updated.scheduleId ? updated : prev
+          );
+        }}
         onSave={handleSaveSchedule}
       />
 

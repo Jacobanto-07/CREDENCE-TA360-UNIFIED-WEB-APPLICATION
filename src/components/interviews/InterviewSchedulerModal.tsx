@@ -15,6 +15,7 @@ import type { HiringRequirement } from '../../types/tracker';
 import type {
   AvailabilityCheckResult,
   CalendarConnectionMeta,
+  GenerateMeetLinkResult,
   InterviewScheduleRecord,
   UpsertInterviewScheduleInput,
 } from '../../types/interviewAutomation';
@@ -44,6 +45,16 @@ interface InterviewSchedulerModalProps {
     interviewerEmail?: string;
     excludeScheduleId?: string;
   }) => Promise<AvailabilityCheckResult>;
+  onGenerateMeetLink?: (input: {
+    scheduleId?: string;
+    submissionId?: string;
+    existingEventId?: string;
+    roundName?: string;
+    startTimeIso?: string;
+    endTimeIso?: string;
+    timezone?: string;
+  }) => Promise<GenerateMeetLinkResult>;
+  onMeetGenerated?: (schedule: InterviewScheduleRecord) => void;
   onSave: (
     input: UpsertInterviewScheduleInput,
     isReschedule: boolean
@@ -84,6 +95,8 @@ export function InterviewSchedulerModal({
   effectiveCalendarLabel = '',
   onClose,
   onCheckAvailability,
+  onGenerateMeetLink,
+  onMeetGenerated,
   onSave,
 }: InterviewSchedulerModalProps) {
   const isReschedule = Boolean(editingSchedule);
@@ -105,6 +118,9 @@ export function InterviewSchedulerModal({
 
   const [checkingAvail, setCheckingAvail] = useState(false);
   const [availability, setAvailability] = useState<AvailabilityCheckResult | null>(null);
+  const [generatingMeet, setGeneratingMeet] = useState(false);
+  const [generatedMeet, setGeneratedMeet] = useState<GenerateMeetLinkResult | null>(null);
+  const [copiedGeneratedUrl, setCopiedGeneratedUrl] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState('');
@@ -124,6 +140,9 @@ export function InterviewSchedulerModal({
     setAvailability(null);
     setOverrideConflict(false);
     setCopiedMeetUrl(false);
+    setGeneratedMeet(null);
+    setCopiedGeneratedUrl(false);
+    setGeneratingMeet(false);
 
     if (editingSchedule) {
       const targetTz = editingSchedule.timezone || 'Asia/Kolkata';
@@ -215,6 +234,65 @@ export function InterviewSchedulerModal({
     }
   }
 
+  async function handleGenerateMeetLink() {
+    if (!onGenerateMeetLink) return;
+    setError(null);
+    setCopiedGeneratedUrl(false);
+
+    if (!isReschedule && !submissionId) {
+      setGeneratedMeet({
+        meetUrl: '',
+        meetStatus: 'failed',
+        meetError: 'Select a candidate before generating a Google Meet link.',
+        externalEventId: '',
+        calendarEventLink: '',
+        calendarProvider: 'ics_email',
+        organizerLabel: '',
+        usedMasterCalendar: false,
+      });
+      return;
+    }
+
+    const windowIso = computeIsoWindow();
+    setGeneratingMeet(true);
+    try {
+      const res = await onGenerateMeetLink({
+        scheduleId: editingSchedule?.scheduleId,
+        submissionId: editingSchedule?.submissionId || submissionId,
+        existingEventId: !isReschedule ? (generatedMeet?.externalEventId || undefined) : undefined,
+        roundName: roundName.trim() || 'Interview',
+        startTimeIso: windowIso?.startTimeIso,
+        endTimeIso: windowIso?.endTimeIso,
+        timezone,
+      });
+      setGeneratedMeet(res);
+      if (res.meetStatus === 'ready' && res.meetUrl) {
+        // Clear custom link override so the freshly generated Google Meet link is used
+        setCustomMeetUrl('');
+        setShowCustomLink(false);
+      }
+      if (res.schedule && onMeetGenerated) {
+        onMeetGenerated(res.schedule);
+      }
+    } catch (err) {
+      setGeneratedMeet({
+        meetUrl: '',
+        meetStatus: 'failed',
+        meetError:
+          err instanceof Error
+            ? err.message
+            : 'Unable to generate Google Meet link. Verify Google Calendar connection and retry.',
+        externalEventId: generatedMeet?.externalEventId || '',
+        calendarEventLink: '',
+        calendarProvider: 'google',
+        organizerLabel: '',
+        usedMasterCalendar: false,
+      });
+    } finally {
+      setGeneratingMeet(false);
+    }
+  }
+
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
@@ -256,6 +334,8 @@ export function InterviewSchedulerModal({
           ignoreConflicts: overrideConflict,
           sendInvites,
           idempotencyKey: isReschedule ? undefined : (idempotencyKey || undefined),
+          pregeneratedEventId: !isReschedule ? (generatedMeet?.externalEventId || undefined) : undefined,
+          pregeneratedUseMaster: !isReschedule ? Boolean(generatedMeet?.usedMasterCalendar) : undefined,
         },
         isReschedule
       );
@@ -414,7 +494,13 @@ export function InterviewSchedulerModal({
                 id="sched-candidate"
                 value={submissionId}
                 disabled={isReschedule || candidates.length === 0}
-                onChange={(e) => setSubmissionId(e.target.value)}
+                onChange={(e) => {
+                  setSubmissionId(e.target.value);
+                  if (!isReschedule) {
+                    setGeneratedMeet(null);
+                    setCopiedGeneratedUrl(false);
+                  }
+                }}
                 className="w-full h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 disabled:bg-slate-100 focus:border-blue-700 focus:outline-none"
               >
                 {candidates.length === 0 ? (
@@ -609,6 +695,121 @@ export function InterviewSchedulerModal({
                   />
                 </div>
               )}
+
+              {onGenerateMeetLink && (
+                <div className="mt-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={generatingMeet || saving}
+                      onClick={() => void handleGenerateMeetLink()}
+                      className="min-h-[38px] px-3.5 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-800 inline-flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      {generatingMeet ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>
+                        {generatingMeet
+                          ? 'Generating Google Meet Link...'
+                          : generatedMeet?.meetStatus === 'pending'
+                            ? 'Check Meet Link Status'
+                            : generatedMeet?.meetStatus === 'failed'
+                              ? 'Retry Generate Google Meet Link'
+                              : 'Generate Google Meet Link'}
+                      </span>
+                    </button>
+                    {generatedMeet?.meetStatus === 'ready' && generatedMeet.preserved && (
+                      <span className="text-[11px] text-emerald-700 font-medium">
+                        Existing Meet link preserved
+                      </span>
+                    )}
+                  </div>
+
+                  {generatedMeet?.meetStatus === 'ready' && isSafeMeetingUrl(generatedMeet.meetUrl) && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-emerald-900 inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
+                          <span>
+                            {generatedMeet.preserved
+                              ? 'Google Meet Link Verified & Preserved'
+                              : 'Google Meet Link Generated'}
+                          </span>
+                        </p>
+                        <p className="font-mono text-[11px] text-emerald-800 truncate mt-0.5">
+                          {generatedMeet.meetUrl}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <a
+                          href={generatedMeet.meetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[32px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium inline-flex items-center gap-1"
+                        >
+                          <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Open</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (navigator.clipboard?.writeText) {
+                              void navigator.clipboard.writeText(generatedMeet.meetUrl).then(() => {
+                                setCopiedGeneratedUrl(true);
+                                window.setTimeout(() => setCopiedGeneratedUrl(false), 1800);
+                              });
+                            }
+                          }}
+                          className="min-h-[32px] px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-xs font-medium inline-flex items-center gap-1"
+                        >
+                          {copiedGeneratedUrl ? (
+                            <>
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {generatedMeet?.meetStatus === 'pending' && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                      <div>
+                        <p className="font-semibold">Google Meet Generation Pending</p>
+                        <p className="mt-0.5">
+                          {generatedMeet.meetError ||
+                            'Google Calendar is still provisioning the Meet link. Click Check Meet Link Status shortly.'}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {generatedMeet?.meetStatus === 'failed' && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2"
+                    >
+                      <AlertCircle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+                      <div>
+                        <p className="font-semibold">Google Meet Generation Failed</p>
+                        <p className="mt-0.5">
+                          {generatedMeet.meetError ||
+                            'Unable to generate a real Google Meet link from the connected Google Calendar.'}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="sm:col-span-2">
@@ -714,13 +915,11 @@ export function InterviewSchedulerModal({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || generatingMeet}
               className="min-h-[40px] px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
             >
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              <span>
-                {isReschedule ? 'Confirm Reschedule & Notify' : 'Schedule & Send Invites'}
-              </span>
+              <span>Confirm &amp; Notify</span>
             </button>
           </div>
         </form>
