@@ -53,7 +53,6 @@ var PROFILE_HEADERS = {
     'updatedBy',
     'location',
     'companyId',
-    'candidateId',
   ],
   STAGE_HISTORY: [
     'historyId',
@@ -1375,18 +1374,23 @@ function profileLegacyCompanyFallback_() {
 
 function readProfileSubmissionRows_(sheet) {
   var values = sheet.getDataRange().getValues();
+  var masterSs = null;
+  try { masterSs = getTrackerSpreadsheet_(); } catch (e) {}
   var out = [];
   for (var r = 1; r < values.length; r++) {
     var row = values[r];
     var submissionId = String(row[0] || '').trim();
     if (!submissionId) continue;
+    var mobile = unescapeCell_(row[4]);
+    var email = unescapeCell_(row[5]).toLowerCase();
+    var poolCand = masterSs ? findPoolCandidateByContact_(masterSs, email, mobile) : null;
     out.push({
       submissionId: submissionId,
       requirementId: String(row[1] || '').trim(),
       recruiterId: String(row[2] || '').trim(),
       candidateName: unescapeCell_(row[3]),
-      mobile: unescapeCell_(row[4]),
-      email: unescapeCell_(row[5]).toLowerCase(),
+      mobile: mobile,
+      email: email,
       totalExperience: unescapeCell_(row[6]),
       currentCompany: unescapeCell_(row[7]),
       currentCtc: unescapeCell_(row[8]),
@@ -1408,7 +1412,7 @@ function readProfileSubmissionRows_(sheet) {
       location: row.length > 24 ? unescapeCell_(row[24]) : '',
       companyId:
         (row.length > 25 ? String(row[25] || '').trim() : '') || profileLegacyCompanyFallback_(),
-      candidateId: row.length > 26 ? String(row[26] || '').trim() : '',
+      candidateId: poolCand ? poolCand.candidateId : (row.length > 26 ? String(row[26] || '').trim() : ''),
     });
   }
   return out;
@@ -1467,7 +1471,6 @@ function profileRecordToRow_(record) {
     sanitizeCell_(record.updatedBy),
     sanitizeCell_(record.location || ''),
     record.companyId || profileLegacyCompanyFallback_(),
-    record.candidateId || '',
   ];
 }
 

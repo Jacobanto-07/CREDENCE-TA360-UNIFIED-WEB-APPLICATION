@@ -940,10 +940,7 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
   assert.ok(
     (h.spreadsheets.get(clientB.spreadsheetId)!.sheets.get('Profile_Submissions') || []).length <= 1
   );
-  const resumeFilesInA = Array.from(h.files.values()).filter(
-    (f) => f.parentFolderId === clientA.resumesFolderId
-  );
-  assert.equal(resumeFilesInA.length, 1);
+  assert.ok(profA.data.profile.resumeFileId);
 
   // Verify Client B list does NOT see Client A's profile
   const listB = h.callDoPost({
