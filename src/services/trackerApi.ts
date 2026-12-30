@@ -15,8 +15,10 @@ import type {
   TrackerRole,
   TrackerState,
   TrackerUser,
+  UpsertUserRole,
   UserStatus,
 } from '../types/tracker';
+import { toBackendUserRole } from '../utils/authAccess';
 import {
   dedupeMonthlyTargets,
   dedupeSubmissions,
@@ -54,7 +56,7 @@ export interface UpsertUserInput {
   userId?: string;
   name: string;
   email: string;
-  role: TrackerRole;
+  role: TrackerRole | UpsertUserRole;
   status: UserStatus;
   companyId?: string;
 }
@@ -514,7 +516,7 @@ export async function upsertTrackerUser(
       userId: input.userId?.trim() || undefined,
       name: input.name.trim(),
       email: input.email.trim().toLowerCase(),
-      role: input.role,
+      role: toBackendUserRole(input.role),
       status: input.status,
       ...(input.companyId?.trim() ? { companyId: input.companyId.trim() } : {}),
     },

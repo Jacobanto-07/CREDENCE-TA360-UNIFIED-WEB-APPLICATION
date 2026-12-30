@@ -1,39 +1,48 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useLocation } from 'react-router-dom';
 import { AlertCircle, Building2, CheckCircle2, Edit3, Plus, Trash2, X } from 'lucide-react';
 import { DeleteConfirmModal } from '../../components/tracker/DeleteConfirmModal';
 import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
-import type { TrackerRole, TrackerUser, UserStatus } from '../../types/tracker';
+import { fetchTrackerState } from '../../services/trackerApi';
+import type { TrackerUser, UpsertUserRole, UserStatus } from '../../types/tracker';
 import {
-  getRoleDisplayLabel,
+  getMemberRoleDisplayLabel,
   isAdminManagerRole,
+  isCredenceInternalUser,
   isRecruiterRole,
   normalizeAuthRole,
+  resolveCredenceCompanyId,
+  toBackendUserRole,
 } from '../../utils/authAccess';
 
 export function RecruitersPage() {
-  const { user, hasRole } = useAuth();
+  const { user, token, hasRole, handleAuthFailure } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const isAdmin = hasRole(['SUPER_ADMIN', 'ADMIN_MANAGER']);
   const {
     state,
     companies,
     selectedCompanyId,
-    setSelectedCompanyId,
     saveUser,
     removeUser,
   } = useTracker();
   const location = useLocation();
   const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
 
+  const credenceCompanyId = useMemo(
+    () => resolveCredenceCompanyId(companies),
+    [companies]
+  );
+
+  const [internalUsersOverride, setInternalUsersOverride] = useState<TrackerUser[] | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingOriginalRole, setEditingOriginalRole] = useState<UpsertUserRole | null>(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<TrackerRole>('RECRUITER');
+  const [role, setRole] = useState<UpsertUserRole>('Recruiter');
   const [status, setStatus] = useState<UserStatus>('Active');
-  const [companyId, setCompanyId] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [deletingUser, setDeletingUser] = useState<TrackerUser | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -47,18 +56,31 @@ export function RecruitersPage() {
     [companies]
   );
 
-  useEffect(() => {
-    document.title = `Recruiters — ${portalLabel} | Credence TA360`;
-  }, [portalLabel]);
+  const loadCredenceInternalUsers = useCallback(async () => {
+    if (!isSuperAdmin || !token) return;
+    try {
+      const res = await fetchTrackerState(token, 'ALL');
+      setInternalUsersOverride(res.state.users);
+    } catch (err) {
+      handleAuthFailure(err);
+    }
+  }, [isSuperAdmin, token, handleAuthFailure]);
 
   useEffect(() => {
-    if (!isSuperAdmin || editingId) return;
-    if (selectedCompanyId && selectedCompanyId !== 'ALL') {
-      setCompanyId(selectedCompanyId);
-    } else if (!companyId && companies.length > 0) {
-      setCompanyId(companies[0].companyId);
+    if (!isSuperAdmin) {
+      setInternalUsersOverride(null);
+      return;
     }
-  }, [isSuperAdmin, editingId, selectedCompanyId, companies, companyId]);
+    if (selectedCompanyId === 'ALL' || selectedCompanyId === credenceCompanyId) {
+      setInternalUsersOverride(null);
+      return;
+    }
+    void loadCredenceInternalUsers();
+  }, [isSuperAdmin, selectedCompanyId, credenceCompanyId, loadCredenceInternalUsers]);
+
+  useEffect(() => {
+    document.title = `${isSuperAdmin ? 'Credence Internal Team' : 'Recruiters'} — ${portalLabel} | Credence TA360`;
+  }, [portalLabel, isSuperAdmin]);
 
   const assignedCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -73,28 +95,21 @@ export function RecruitersPage() {
 
   function resetForm() {
     setEditingId(null);
+    setEditingOriginalRole(null);
     setName('');
     setEmail('');
-    setRole('RECRUITER');
+    setRole('Recruiter');
     setStatus('Active');
-    if (isSuperAdmin) {
-      setCompanyId(
-        selectedCompanyId && selectedCompanyId !== 'ALL'
-          ? selectedCompanyId
-          : companies[0]?.companyId ?? ''
-      );
-    }
   }
 
   function startEdit(u: TrackerUser) {
+    const formRole = toBackendUserRole(u.storedRole ?? u.role);
     setEditingId(u.userId);
+    setEditingOriginalRole(formRole);
     setName(u.name);
     setEmail(u.email);
-    setRole(normalizeAuthRole(u.role));
+    setRole(formRole);
     setStatus(u.status);
-    if (isSuperAdmin) {
-      setCompanyId(u.companyId ?? companies[0]?.companyId ?? '');
-    }
     setFeedback(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -116,13 +131,16 @@ export function RecruitersPage() {
         email,
         role,
         status,
-        ...(isSuperAdmin && role !== 'SUPER_ADMIN' && companyId
-          ? { companyId }
+        ...(isSuperAdmin && role !== 'SUPER_ADMIN'
+          ? { companyId: credenceCompanyId }
           : {}),
       });
+      if (isSuperAdmin && internalUsersOverride) {
+        await loadCredenceInternalUsers();
+      }
       setFeedback({
         type: 'success',
-        text: editingId ? 'Team member updated.' : 'Team member added successfully.',
+        text: editingId ? 'Team member updated.' : 'Credence team member added successfully.',
       });
       resetForm();
     } catch (err) {
@@ -143,10 +161,15 @@ export function RecruitersPage() {
         userId: u.userId,
         name: u.name,
         email: u.email,
-        role: u.role,
+        role: toBackendUserRole(u.storedRole ?? u.role),
         status: nextStatus,
-        ...(isSuperAdmin && u.companyId ? { companyId: u.companyId } : {}),
+        ...(isSuperAdmin && u.companyId !== 'PLATFORM'
+          ? { companyId: credenceCompanyId }
+          : {}),
       });
+      if (isSuperAdmin && internalUsersOverride) {
+        await loadCredenceInternalUsers();
+      }
       setFeedback({
         type: 'success',
         text: `${nextStatus === 'Active' ? 'Activated' : 'Deactivated'} ${u.name}.`,
@@ -160,20 +183,12 @@ export function RecruitersPage() {
   }
 
   const filteredUsers = useMemo(() => {
-    if (!isSuperAdmin || !selectedCompanyId || selectedCompanyId === 'ALL') {
+    if (!isSuperAdmin) {
       return state.users;
     }
-    return state.users.filter((u) => u.companyId === selectedCompanyId);
-  }, [state.users, isSuperAdmin, selectedCompanyId]);
-
-  function handleCompanyScopeChange(nextCompanyId: string) {
-    setSelectedCompanyId(nextCompanyId);
-    if (nextCompanyId !== 'ALL') {
-      setCompanyId(nextCompanyId);
-    } else if (companies.length > 0) {
-      setCompanyId(companies[0].companyId);
-    }
-  }
+    const sourceUsers = internalUsersOverride ?? state.users;
+    return sourceUsers.filter((u) => isCredenceInternalUser(u, companies));
+  }, [state.users, internalUsersOverride, isSuperAdmin, companies]);
 
   async function handleDeleteConfirm() {
     if (!deletingUser) return;
@@ -182,8 +197,11 @@ export function RecruitersPage() {
     try {
       await removeUser(
         deletingUser.userId,
-        deletingUser.companyId || (selectedCompanyId !== 'ALL' ? selectedCompanyId : undefined)
+        isSuperAdmin ? deletingUser.companyId || credenceCompanyId : deletingUser.companyId
       );
+      if (isSuperAdmin && internalUsersOverride) {
+        await loadCredenceInternalUsers();
+      }
       setFeedback({
         type: 'success',
         text: `Deleted team member "${deletingUser.name}".`,
@@ -200,32 +218,28 @@ export function RecruitersPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Team Directory</p>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            {isSuperAdmin ? 'Credence Internal Employees' : 'Team Directory'}
+          </p>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight mt-1">
-            Recruiters &amp; Team Access
+            {isSuperAdmin ? 'Users & Recruiters' : 'Recruiters & Team Access'}
           </h1>
+          {isSuperAdmin && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Manage Credence Bright Labs internal employees here. Client company teams are managed from Clients → Manage Team.
+            </p>
+          )}
         </div>
 
         {isSuperAdmin && (
-          <div className="flex items-center gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 shadow-xs">
+          <div className="flex items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 shadow-xs">
             <Building2 className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
-            <label htmlFor="company-scope-select" className="text-xs font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-              Company:
-            </label>
-            <select
-              id="company-scope-select"
-              value={selectedCompanyId || 'ALL'}
-              onChange={(e) => handleCompanyScopeChange(e.target.value)}
-              className="min-h-[34px] rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 px-3 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-            >
-              <option value="ALL">All Companies ({companies.length})</option>
-              {companies.map((c) => (
-                <option key={c.companyId} value={c.companyId}>
-                  {c.companyName}
-                  {c.status === 'Inactive' ? ' (Inactive)' : ''}
-                </option>
-              ))}
-            </select>
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              {companyNameMap.get(credenceCompanyId) || 'Credence Bright Labs'}
+            </span>
+            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              ({credenceCompanyId})
+            </span>
           </div>
         )}
       </div>
@@ -274,9 +288,7 @@ export function RecruitersPage() {
 
         <form
           onSubmit={handleSubmit}
-          className={`mt-5 grid grid-cols-1 sm:grid-cols-2 ${
-            isSuperAdmin ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
-          } gap-4 items-end`}
+          className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end"
         >
           <div>
             <label htmlFor="user-name" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -315,44 +327,23 @@ export function RecruitersPage() {
             <select
               id="user-role"
               value={role}
-              onChange={(e) => setRole(e.target.value as TrackerRole)}
-              className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+              disabled={Boolean(editingId && editingOriginalRole === 'SUPER_ADMIN')}
+              onChange={(e) => setRole(e.target.value as UpsertUserRole)}
+              className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
             >
-              <option value="RECRUITER">Recruiter</option>
-              {isSuperAdmin && companyId !== 'COMP-DEFAULT' && (
-                <option value="ADMIN_MANAGER">Admin / Manager</option>
+              <option value="Recruiter">Recruiter</option>
+              {isSuperAdmin && <option value="Manager">Manager</option>}
+              {isSuperAdmin && <option value="Admin">Admin</option>}
+              {isSuperAdmin && (
+                <option
+                  value="SUPER_ADMIN"
+                  disabled={!editingId || editingOriginalRole !== 'SUPER_ADMIN'}
+                >
+                  Super Admin (SUPER_ADMIN)
+                </option>
               )}
             </select>
-            {isSuperAdmin && companyId === 'COMP-DEFAULT' && (
-              <p className="text-[11px] text-slate-500 mt-1">
-                Credence Bright Labs uses Super Admin (platform) + separate Recruiter accounts.
-              </p>
-            )}
           </div>
-
-          {isSuperAdmin && (
-            <div>
-              <label
-                htmlFor="user-company"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Company
-              </label>
-              <select
-                id="user-company"
-                value={companyId}
-                onChange={(e) => setCompanyId(e.target.value)}
-                disabled={role === 'SUPER_ADMIN'}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-              >
-                {companies.map((c) => (
-                  <option key={c.companyId} value={c.companyId}>
-                    {c.companyName}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
 
           <div>
             <label htmlFor="user-status" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -403,7 +394,9 @@ export function RecruitersPage() {
                     colSpan={isSuperAdmin ? 6 : 5}
                     className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400"
                   >
-                    No team members found for the selected company scope.
+                    {isSuperAdmin
+                      ? 'No Credence internal team members found.'
+                      : 'No team members found for this organization.'}
                   </td>
                 </tr>
               ) : (
@@ -414,7 +407,7 @@ export function RecruitersPage() {
                       <p className="text-xs text-slate-500 dark:text-slate-400">{u.email}</p>
                     </td>
                     <td className="py-3.5 px-4 text-xs font-medium text-slate-700 dark:text-slate-300">
-                      {getRoleDisplayLabel(u.role)}
+                      {getMemberRoleDisplayLabel(u.role, u.storedRole)}
                     </td>
                     {isSuperAdmin && (
                       <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
@@ -500,7 +493,7 @@ export function RecruitersPage() {
         itemLabel={deletingUser?.name ?? ''}
         itemMeta={
           deletingUser
-            ? `${deletingUser.email} · ${getRoleDisplayLabel(deletingUser.role)}${
+            ? `${deletingUser.email} · ${getMemberRoleDisplayLabel(deletingUser.role, deletingUser.storedRole)}${
                 deletingUser.companyId
                   ? ` · ${companyNameMap.get(deletingUser.companyId) || deletingUser.companyId}`
                   : ''

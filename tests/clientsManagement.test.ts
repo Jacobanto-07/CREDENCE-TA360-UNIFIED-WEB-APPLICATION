@@ -1088,4 +1088,133 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
 
   const usersAfterDel = h.masterSs.sheets.get('Tracker_Users')!;
   assert.ok(!usersAfterDel.some((r) => r[0] === recBId));
+
+  // 8. Role validation: Add & Edit for Admin, Manager, Recruiter, and SUPER_ADMIN
+  const addAdminA = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Alpha Admin',
+      email: 'admin.a@alphatech.io',
+      role: 'Admin',
+      status: 'Active',
+      companyId: clientA.companyId,
+    },
+  });
+  assert.equal(addAdminA.success, true, addAdminA.message);
+  assert.equal(addAdminA.data.user.storedRole, 'Admin');
+  assert.equal(addAdminA.data.user.companyId, clientA.companyId);
+
+  const editToMgrA = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      userId: addAdminA.data.user.userId,
+      name: 'Alpha Manager Updated',
+      email: 'admin.a@alphatech.io',
+      role: 'Manager',
+      status: 'Active',
+      companyId: clientA.companyId,
+    },
+  });
+  assert.equal(editToMgrA.success, true, editToMgrA.message);
+  assert.equal(editToMgrA.data.user.storedRole, 'Manager');
+
+  const addRecBeta = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Beta Recruiter Two',
+      email: 'rec2.b@betacloud.io',
+      role: 'Recruiter',
+      status: 'Active',
+      companyId: clientB.companyId,
+    },
+  });
+  assert.equal(addRecBeta.success, true, addRecBeta.message);
+  assert.equal(addRecBeta.data.user.storedRole, 'Recruiter');
+
+  // Existing SUPER_ADMIN profile edit succeeds with SUPER_ADMIN role
+  const editSa = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      userId: saUserId,
+      name: 'Jacob Super Admin',
+      email: 'jacoban335@gmail.com',
+      role: 'SUPER_ADMIN',
+      status: 'Active',
+    },
+  });
+  assert.equal(editSa.success, true, editSa.message);
+
+  // Invalid role returns exact validation message
+  const badRoleRes = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Bad Role',
+      email: 'badrole@alphatech.io',
+      role: 'Contractor',
+      status: 'Active',
+      companyId: clientA.companyId,
+    },
+  });
+  assert.equal(badRoleRes.success, false);
+  assert.equal(badRoleRes.message, 'Role must be SUPER_ADMIN, Admin, Manager, or Recruiter.');
+
+  // Tenant Manager cannot promote or add Admin/Manager
+  const mgrPromoteAttempt = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: mgrAToken,
+    user: {
+      name: 'Illegal Admin',
+      email: 'illegal.admin@alphatech.io',
+      role: 'Admin',
+      status: 'Active',
+      companyId: clientA.companyId,
+    },
+  });
+  assert.equal(mgrPromoteAttempt.success, false);
+  assert.equal(mgrPromoteAttempt.code, 'FORBIDDEN');
+
+  // Client Admin/Manager cannot create SUPER_ADMIN accounts
+  const clientCreateSaAttempt = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: mgrAToken,
+    user: {
+      name: 'Illegal Super Admin',
+      email: 'illegal.sa@alphatech.io',
+      role: 'SUPER_ADMIN',
+      status: 'Active',
+      companyId: clientA.companyId,
+    },
+  });
+  assert.equal(clientCreateSaAttempt.success, false);
+  assert.equal(clientCreateSaAttempt.code, 'FORBIDDEN');
+
+  // Adding a user in Client B with an email already belonging to Client A (without userId) is blocked
+  const crossTenantEmailAdd = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Cross Tenant Collision',
+      email: 'admin.a@alphatech.io',
+      role: 'Recruiter',
+      status: 'Active',
+      companyId: clientB.companyId,
+    },
+  });
+  assert.equal(crossTenantEmailAdd.success, false);
+  assert.equal(crossTenantEmailAdd.code, 'DUPLICATE_EMAIL');
+
+  // Deleting a Client A user with mismatched Client B companyId hint is blocked
+  const mismatchedDelAttempt = h.callDoPost({
+    action: 'tracker.deleteUser',
+    token: saToken,
+    userId: addAdminA.data.user.userId,
+    companyId: clientB.companyId,
+  });
+  assert.equal(mismatchedDelAttempt.success, false);
+  assert.equal(mismatchedDelAttempt.code, 'FORBIDDEN');
 });

@@ -583,31 +583,47 @@ test('Multi-Tenant Isolation, Manager Scoping, Company Status & RBAC Matrix', ()
   });
   assert.equal(recCredence.success, true);
 
-  // Separate legacy Admin/Manager role creation is rejected
-  assert.equal(
-    h.callAction('tracker.upsertUser', {
-      token: superToken,
-      user: {
-        name: 'Legacy Client Admin',
-        email: 'legacyadmin@default.com',
-        role: 'Admin',
-        companyId: 'COMP-DEFAULT',
-      },
-    }).code,
-    'VALIDATION_ERROR'
-  );
-  assert.equal(
-    h.callAction('tracker.upsertUser', {
-      token: superToken,
-      user: {
-        name: 'Legacy Manager',
-        email: 'legacymgr@default.com',
-        role: 'Manager',
-        companyId: 'COMP-DEFAULT',
-      },
-    }).code,
-    'VALIDATION_ERROR'
-  );
+  // Unknown role strings are rejected with clear validation error
+  const invalidRoleRes = h.callAction('tracker.upsertUser', {
+    token: superToken,
+    user: {
+      name: 'Invalid Role User',
+      email: 'invalidrole@default.com',
+      role: 'Owner',
+      companyId: 'COMP-DEFAULT',
+    },
+  });
+  assert.equal(invalidRoleRes.code, 'VALIDATION_ERROR');
+  assert.match(String(invalidRoleRes.message || ''), /Role must be SUPER_ADMIN, Admin, Manager, or Recruiter/);
+
+  // SUPER_ADMIN can create Admin and Manager accounts for companies while preserving canonical RBAC
+  const adminRes = h.callAction('tracker.upsertUser', {
+    token: superToken,
+    user: {
+      userId: 'USR-ADM-DEF',
+      name: 'Client Admin',
+      email: 'clientadmin@default.com',
+      role: 'Admin',
+      companyId: 'COMP-DEFAULT',
+    },
+  });
+  assert.equal(adminRes.success, true);
+  assert.equal(adminRes.data.user.role, 'ADMIN_MANAGER');
+  assert.equal(adminRes.data.user.storedRole, 'Admin');
+
+  const mgrRes = h.callAction('tracker.upsertUser', {
+    token: superToken,
+    user: {
+      userId: 'USR-MGR-DEF',
+      name: 'Client Manager',
+      email: 'clientmgr@default.com',
+      role: 'Manager',
+      companyId: 'COMP-DEFAULT',
+    },
+  });
+  assert.equal(mgrRes.success, true);
+  assert.equal(mgrRes.data.user.role, 'ADMIN_MANAGER');
+  assert.equal(mgrRes.data.user.storedRole, 'Manager');
 
   // Tenant roles cannot be assigned to PLATFORM organization
   assert.equal(

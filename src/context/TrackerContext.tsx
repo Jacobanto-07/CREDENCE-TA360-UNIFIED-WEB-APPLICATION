@@ -127,15 +127,19 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       }
       try {
         const res = await upsertTrackerUser(token, input);
-        setState(res.state);
-        setBackendSynced(res.meta.backendSynced);
+        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+          await refresh();
+        } else {
+          setState(res.state);
+          setBackendSynced(res.meta.backendSynced);
+        }
         return res.user;
       } catch (err) {
         handleAuthFailure(err);
         throw err;
       }
     },
-    [token, handleAuthFailure]
+    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const removeUser = useCallback(
@@ -145,7 +149,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       }
       try {
         const res = await deleteTrackerUser(token, userId, companyId);
-        if (res.state) {
+        if (res.state && !(isSuperAdmin && selectedCompanyId === 'ALL')) {
           setState(res.state);
         } else {
           await refresh();
@@ -156,7 +160,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [token, handleAuthFailure, refresh]
+    [token, isSuperAdmin, selectedCompanyId, handleAuthFailure, refresh]
   );
 
   const saveRequirement = useCallback(

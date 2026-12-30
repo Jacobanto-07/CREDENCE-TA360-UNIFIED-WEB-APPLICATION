@@ -294,7 +294,7 @@ function dispatchTrackerAction_(body) {
       var delUserAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER']);
       return trackerJsonResponse_({
         success: true,
-        data: handleTrackerDeleteUser_(body.userId || body, delUserAuth),
+        data: handleTrackerDeleteUser_(body, delUserAuth),
       });
     }
     if (action === 'tracker.upsertRequirement') {
@@ -1645,19 +1645,34 @@ function handleTrackerUpsertUser_(input, auth) {
     throw trackerError_('VALIDATION_ERROR', 'Enter a valid work email address.');
   }
 
-  var rawRequestedRole = String(input.role || TRACKER_ROLES.RECRUITER).trim();
-  var requestedRoleUpper = rawRequestedRole.toUpperCase().replace(/[\s-]+/g, '_');
-  if (
-    requestedRoleUpper !== TRACKER_ROLES.SUPER_ADMIN &&
-    requestedRoleUpper !== TRACKER_ROLES.ADMIN_MANAGER &&
-    requestedRoleUpper !== TRACKER_ROLES.RECRUITER
-  ) {
+  var rawRequestedRole = String(input.role || 'Recruiter').trim();
+  var requestedRoleToken = rawRequestedRole
+    .toUpperCase()
+    .replace(/\s*\/\s*/g, '_')
+    .replace(/[\s-]+/g, '_');
+  var requestedRole = '';
+  var storedRole = '';
+  if (requestedRoleToken === 'SUPER_ADMIN') {
+    requestedRole = TRACKER_ROLES.SUPER_ADMIN;
+    storedRole = 'SUPER_ADMIN';
+  } else if (requestedRoleToken === 'ADMIN') {
+    requestedRole = TRACKER_ROLES.ADMIN_MANAGER;
+    storedRole = 'Admin';
+  } else if (requestedRoleToken === 'MANAGER') {
+    requestedRole = TRACKER_ROLES.ADMIN_MANAGER;
+    storedRole = 'Manager';
+  } else if (requestedRoleToken === 'ADMIN_MANAGER') {
+    requestedRole = TRACKER_ROLES.ADMIN_MANAGER;
+    storedRole = 'ADMIN_MANAGER';
+  } else if (requestedRoleToken === 'RECRUITER') {
+    requestedRole = TRACKER_ROLES.RECRUITER;
+    storedRole = rawRequestedRole === 'RECRUITER' ? 'RECRUITER' : 'Recruiter';
+  } else {
     throw trackerError_(
       'VALIDATION_ERROR',
-      'Role must be ADMIN_MANAGER or RECRUITER. Separate client Admin/Manager roles are no longer allowed.'
+      'Role must be SUPER_ADMIN, Admin, Manager, or Recruiter.'
     );
   }
-  var requestedRole = requestedRoleUpper;
 
   var status = String(input.status || 'Active').trim();
   if (status !== 'Active' && status !== 'Inactive') {
@@ -1707,6 +1722,13 @@ function handleTrackerUpsertUser_(input, auth) {
       throw trackerError_(
         'DUPLICATE_EMAIL',
         'Another account already uses this email address.'
+      );
+    }
+
+    if (!requestedId && emailMatchUser && requestedCompanyId && emailMatchUser.companyId && emailMatchUser.companyId !== requestedCompanyId) {
+      throw trackerError_(
+        'DUPLICATE_EMAIL',
+        'This email address is already registered under another organization.'
       );
     }
 
@@ -1899,7 +1921,7 @@ function handleTrackerUpsertUser_(input, auth) {
       finalUserId,
       sanitizeCell_(cleanName),
       sanitizeCell_(normalizedEmail),
-      requestedRole,
+      storedRole,
       status,
       existingCreatedAt,
       targetCompanyId,
@@ -1919,7 +1941,11 @@ function handleTrackerUpsertUser_(input, auth) {
       name: cleanName,
       email: normalizedEmail,
       role: requestedRole,
-      displayRole: getDisplayRoleLabel_(requestedRole),
+      storedRole: storedRole,
+      displayRole:
+        storedRole === 'Admin' || storedRole === 'Manager'
+          ? storedRole
+          : getDisplayRoleLabel_(requestedRole),
       status: status,
       createdAt: existingCreatedAt,
       companyId: targetCompanyId,
@@ -2380,6 +2406,18 @@ function handleTrackerDeleteUser_(input, auth) {
       }
     } else if (callerRole !== TRACKER_ROLES.SUPER_ADMIN) {
       throw trackerError_('FORBIDDEN', 'You do not have permission to delete users.');
+    }
+
+    if (
+      callerRole === TRACKER_ROLES.SUPER_ADMIN &&
+      targetCompanyHint &&
+      targetCompanyHint !== 'ALL' &&
+      targetUser.companyId !== targetCompanyHint
+    ) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Selected team member does not belong to this organization.'
+      );
     }
 
     sheet.deleteRow(targetRowIndex);
@@ -4634,7 +4672,8 @@ function readUsersRows_(sheet) {
   for (var r = 1; r < values.length; r++) {
     var userId = String(values[r][0] || '').trim();
     if (!userId) continue;
-    var role = normalizeTrackerRole_(values[r][3] || TRACKER_ROLES.RECRUITER);
+    var rawRole = String(values[r][3] || '').trim();
+    var role = normalizeTrackerRole_(rawRole || TRACKER_ROLES.RECRUITER);
     var rawCompanyId = String(values[r][6] || '').trim();
     var companyId =
       rawCompanyId ||
@@ -4648,7 +4687,9 @@ function readUsersRows_(sheet) {
       name: unescapeCell_(values[r][1]),
       email: unescapeCell_(values[r][2]).toLowerCase(),
       role: role,
-      displayRole: getDisplayRoleLabel_(role),
+      storedRole: rawRole || role,
+      displayRole:
+        rawRole === 'Admin' || rawRole === 'Manager' ? rawRole : getDisplayRoleLabel_(role),
       status: String(values[r][4] || 'Active').trim(),
       createdAt: normalizeTimestamp_(values[r][5]),
       companyId: companyId,

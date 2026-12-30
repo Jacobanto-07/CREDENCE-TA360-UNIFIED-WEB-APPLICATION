@@ -1,4 +1,5 @@
 export type TrackerRole = 'SUPER_ADMIN' | 'ADMIN_MANAGER' | 'RECRUITER';
+export type UpsertUserRole = 'SUPER_ADMIN' | 'Admin' | 'Manager' | 'Recruiter';
 export type UserStatus = 'Active' | 'Inactive';
 export type CompanyStatus = 'Active' | 'Inactive';
 export type RequirementPriority = 'High' | 'Medium' | 'Low';
@@ -38,7 +39,9 @@ export interface TrackerUser {
   userId: string;
   name: string;
   email: string;
-  role: TrackerRole;
+  role: TrackerRole | UpsertUserRole;
+  storedRole?: string;
+  displayRole?: string;
   status: UserStatus;
   createdAt: string;
   companyId?: string;

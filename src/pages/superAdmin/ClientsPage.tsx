@@ -11,8 +11,10 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Users,
   X,
 } from 'lucide-react';
+import { ClientTeamModal } from '../../components/clients/ClientTeamModal';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
@@ -128,6 +130,7 @@ export function ClientsPage() {
   const [form, setForm] = useState<ClientFormState>(EMPTY_FORM);
 
   const [detailCompanyId, setDetailCompanyId] = useState<string | null>(null);
+  const [teamCompany, setTeamCompany] = useState<CompanyRecord | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const loadCompanies = useCallback(async () => {
@@ -772,6 +775,16 @@ export function ClientsPage() {
                             >
                               Edit
                             </button>
+                            {!protectedClient && (
+                              <button
+                                type="button"
+                                onClick={() => setTeamCompany(company)}
+                                className="min-h-[30px] px-2.5 rounded-md border border-blue-200 bg-blue-50/70 text-xs font-medium text-blue-800 hover:bg-blue-100/80 inline-flex items-center gap-1"
+                              >
+                                <Users className="h-3 w-3" aria-hidden="true" />
+                                <span>Manage Team</span>
+                              </button>
+                            )}
                             {!protectedClient && !provisioned && (
                               <button
                                 type="button"
@@ -1001,6 +1014,13 @@ export function ClientsPage() {
           </aside>
         )}
       </div>
+
+      <ClientTeamModal
+        company={teamCompany}
+        isOpen={Boolean(teamCompany)}
+        onClose={() => setTeamCompany(null)}
+        onTeamChanged={refresh}
+      />
     </div>
   );
 }
