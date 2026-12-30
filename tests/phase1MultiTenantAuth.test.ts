@@ -922,15 +922,13 @@ test('Phase 1 Safety Gate: unmigrated Apps Script modules & Express fallback pro
     'PHASE2_MIGRATION_PENDING'
   );
 
-  // 3) InterviewAutomation.gs: COMP-DEFAULT works; COMP-B, SUPER_ADMIN get PHASE2_MIGRATION_PENDING
+  // 3) InterviewAutomation.gs: Phase 1 restriction removed; enforced via RBAC & company scoping
   assert.equal(h.callAction('tracker.calendar.getStatus', { token: defAdminToken }).success, true);
+  assert.equal(h.callAction('tracker.calendar.getStatus', { token: betaAdminToken }).success, true);
+  assert.equal(h.callAction('tracker.schedule.list', { token: superToken }).success, true);
   assert.equal(
-    h.callAction('tracker.calendar.getStatus', { token: betaAdminToken }).code,
-    'PHASE2_MIGRATION_PENDING'
-  );
-  assert.equal(
-    h.callAction('tracker.schedule.list', { token: superToken }).code,
-    'PHASE2_MIGRATION_PENDING'
+    h.callAction('tracker.schedule.list', { token: betaAdminToken, companyId: 'COMP-DEFAULT' }).code,
+    'FORBIDDEN'
   );
 });
 

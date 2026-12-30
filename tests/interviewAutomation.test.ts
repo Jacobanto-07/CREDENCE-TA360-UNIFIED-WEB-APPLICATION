@@ -10,6 +10,7 @@ import {
   fetchFollowupOverview,
 } from '../src/services/interviewAutomationApi';
 import { TrackerApiError } from '../src/services/trackerApi';
+import { getMeetingStatusInfo, isSafeMeetingUrl } from '../src/utils/interviewMeeting';
 
 function createInterviewAutomationHarness() {
   const sheets = new Map<string, any[][]>();
@@ -1001,4 +1002,384 @@ test('Automatic Google Meet works across SUPER_ADMIN, MANAGER, and RECRUITER wit
   assert.equal(icsSched.data.schedule.calendarProvider, 'ics_email');
   const icsFallbackEmail = [...sentEmails].reverse().find((e) => e.icsContent && e.to.includes('mira@example.com'));
   assert.ok(icsFallbackEmail?.icsContent?.includes('METHOD:REQUEST'));
+});
+
+test('Interview Automation works without PHASE2_MIGRATION_COMPLETE, polls pending Meet, handles API failures honestly, and never invents fake URLs', () => {
+  const sheets = new Map<string, any[][]>();
+  const tenantSheets = new Map<string, any[][]>();
+  const scriptProps = new Map<string, string>();
+  const scriptCache = new Map<string, string>();
+  const sentEmails: Array<{ to: string; subject: string; body: string; htmlBody?: string; icsContent?: string }> = [];
+  let gcalMode: 'ok' | 'pending_then_ready' | 'pending_forever' | 'failure_status' | 'http_500' = 'ok';
+  let getPollCount = 0;
+
+  // Deliberately DO NOT set PHASE2_MIGRATION_COMPLETE
+  scriptProps.set('AUTH_HMAC_SECRET', 'test-hmac-secret-meet-edge-cases');
+  scriptProps.set('SUPER_ADMIN_EMAIL', 'sa@credence.com');
+  scriptProps.set('SUPER_ADMIN_USER_ID', 'SA-1');
+  scriptProps.set('SUPER_ADMIN_BOOTSTRAP_STATE', JSON.stringify({ consumed: true, email: 'sa@credence.com', userId: 'SA-1' }));
+  scriptProps.set('GOOGLE_CALENDAR_CLIENT_ID', 'g-client-id');
+  scriptProps.set('GOOGLE_CALENDAR_CLIENT_SECRET', 'g-client-secret');
+
+  function createSpreadsheetMock(store: Map<string, any[][]>, id: string) {
+    function makeSheet(name: string) {
+      if (!store.has(name)) store.set(name, []);
+      const getRows = () => store.get(name)!;
+      return {
+        getName: () => name,
+        getDataRange: () => ({ getValues: () => getRows().map((r) => [...r]) }),
+        getRange: (row: number, col: number, numRows: number, numCols: number) => ({
+          setValues: (vals: any[][]) => {
+            const data = getRows();
+            for (let r = 0; r < numRows; r++) {
+              const targetRow = row - 1 + r;
+              while (data.length <= targetRow) data.push([]);
+              for (let c = 0; c < numCols; c++) data[targetRow][col - 1 + c] = vals[r][c];
+            }
+          },
+          getValues: () => {
+            const data = getRows();
+            const out: any[][] = [];
+            for (let r = 0; r < numRows; r++) {
+              const src = data[row - 1 + r] || [];
+              out.push(src.slice(col - 1, col - 1 + numCols));
+            }
+            return out;
+          },
+        }),
+        appendRow: (row: any[]) => getRows().push([...row]),
+        setFrozenRows: () => undefined,
+        getLastRow: () => getRows().length,
+        getLastColumn: () => (getRows()[0] ? getRows()[0].length : 0),
+      };
+    }
+    return {
+      getId: () => id,
+      getSheetByName: (name: string) => (store.has(name) ? makeSheet(name) : null),
+      insertSheet: (name: string) => {
+        store.set(name, []);
+        return makeSheet(name);
+      },
+    };
+  }
+
+  const masterSs = createSpreadsheetMock(sheets, 'SS-MASTER');
+  const clientSs = createSpreadsheetMock(tenantSheets, 'SS-COMP-B');
+
+  const sandbox: Record<string, any> = {
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => masterSs,
+      openById: (id: string) => (id === 'SS-COMP-B' ? clientSs : masterSs),
+      flush: () => undefined,
+    },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (txt: string) => ({
+        _content: txt,
+        setMimeType: function () { return this; },
+        getContent: function () { return this._content; },
+      }),
+    },
+    Session: { getScriptTimeZone: () => 'UTC' },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k: string) => scriptCache.get(k) ?? null,
+        put: (k: string, v: string) => scriptCache.set(k, v),
+        remove: (k: string) => scriptCache.delete(k),
+      }),
+    },
+    LockService: { getScriptLock: () => ({ waitLock: () => undefined, releaseLock: () => undefined }) },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: (k: string) => scriptProps.get(k) ?? null,
+        setProperty: (k: string, v: string) => scriptProps.set(k, v),
+        deleteProperty: (k: string) => scriptProps.delete(k),
+      }),
+    },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: 'sha256' },
+      getUuid: () => crypto.randomUUID(),
+      computeDigest: (_alg: string, input: string) =>
+        Array.from(crypto.createHash('sha256').update(String(input), 'utf8').digest()),
+      computeHmacSha256Signature: (msg: string, secret: string) =>
+        Array.from(crypto.createHmac('sha256', String(secret)).update(String(msg), 'utf8').digest()),
+      base64EncodeWebSafe: (bytesOrStr: number[] | Buffer | string) => {
+        const buf =
+          typeof bytesOrStr === 'string'
+            ? Buffer.from(bytesOrStr, 'utf8')
+            : Buffer.isBuffer(bytesOrStr)
+              ? bytesOrStr
+              : Buffer.from(Uint8Array.from(bytesOrStr));
+        return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+      },
+      base64DecodeWebSafe: (b64: string) =>
+        Array.from(Buffer.from(String(b64).replace(/-/g, '+').replace(/_/g, '/'), 'base64')),
+      formatDate: (d: Date) => d.toISOString().slice(0, 10),
+      newBlob: (contentOrBytes: string | number[], mime?: string, name?: string) => {
+        const buf =
+          typeof contentOrBytes === 'string'
+            ? Buffer.from(contentOrBytes, 'utf8')
+            : Buffer.from(Uint8Array.from(contentOrBytes));
+        return {
+          _content: buf.toString('utf8'),
+          _bytes: Array.from(buf),
+          _mime: mime || 'text/plain',
+          _name: name || 'file',
+          getBytes: () => Array.from(buf),
+          getDataAsString: () => buf.toString('utf8'),
+        };
+      },
+    },
+    MailApp: {
+      sendEmail: (opts: any) => {
+        const icsAtt = Array.isArray(opts.attachments) ? opts.attachments[0] : null;
+        sentEmails.push({
+          to: opts.to,
+          subject: opts.subject,
+          body: opts.body,
+          htmlBody: opts.htmlBody,
+          icsContent: icsAtt ? icsAtt._content : undefined,
+        });
+      },
+    },
+    UrlFetchApp: {
+      fetch: (url: string, opts: any) => {
+        const method = String(opts?.method || 'get').toUpperCase();
+        if (url.includes('googleapis.com/calendar/v3/freeBusy')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({ calendars: { primary: { busy: [] } } }),
+          };
+        }
+        if (url.includes('googleapis.com/calendar/v3/calendars/primary/events')) {
+          if (method === 'GET') {
+            getPollCount += 1;
+            if (gcalMode === 'pending_then_ready') {
+              return {
+                getResponseCode: () => 200,
+                getContentText: () => JSON.stringify({
+                  id: 'evt-poll-ok',
+                  htmlLink: 'https://calendar.google.com/event?eid=poll-ok',
+                  conferenceData: {
+                    createStatus: { statusCode: 'success' },
+                    entryPoints: [
+                      { entryPointType: 'video', uri: 'https://meet.google.com/pol-led1-xyz' },
+                    ],
+                  },
+                }),
+              };
+            }
+            return {
+              getResponseCode: () => 200,
+              getContentText: () => JSON.stringify({
+                id: 'evt-poll-still',
+                conferenceData: { createStatus: { statusCode: 'pending' } },
+              }),
+            };
+          }
+          if (gcalMode === 'http_500') {
+            return { getResponseCode: () => 500, getContentText: () => 'Internal backend failure' };
+          }
+          if (gcalMode === 'pending_then_ready' || gcalMode === 'pending_forever') {
+            return {
+              getResponseCode: () => 200,
+              getContentText: () => JSON.stringify({
+                id: gcalMode === 'pending_then_ready' ? 'evt-poll-ok' : 'evt-poll-still',
+                htmlLink: 'https://calendar.google.com/event?eid=pending',
+                conferenceData: { createStatus: { statusCode: 'pending' } },
+              }),
+            };
+          }
+          if (gcalMode === 'failure_status') {
+            return {
+              getResponseCode: () => 200,
+              getContentText: () => JSON.stringify({
+                id: 'evt-fail',
+                htmlLink: 'https://calendar.google.com/event?eid=fail',
+                conferenceData: {
+                  createStatus: { statusCode: 'failure' },
+                  entryPoints: [{ entryPointType: 'more', uri: 'https://tel.meet/not-a-video' }],
+                },
+              }),
+            };
+          }
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              id: 'evt-tenant-1',
+              htmlLink: 'https://calendar.google.com/event?eid=tenant1',
+              hangoutLink: 'https://meet.google.com/xyz-uvwx-rst',
+            }),
+          };
+        }
+        return { getResponseCode: () => 404, getContentText: () => '{}' };
+      },
+    },
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.resolve('docs/Code.tracker.gs'), 'utf8'), sandbox, { filename: 'Code.tracker.gs' });
+  vm.runInContext(fs.readFileSync(path.resolve('docs/Code.profileSubmissions.gs'), 'utf8'), sandbox, { filename: 'Code.profileSubmissions.gs' });
+  vm.runInContext(fs.readFileSync(path.resolve('docs/Code.interviewAutomation.gs'), 'utf8'), sandbox, { filename: 'Code.interviewAutomation.gs' });
+
+  const now = '2026-12-01T00:00:00.000Z';
+  const compSheet = sandbox.ensureTrackerSheet_(masterSs, 'Tracker_Companies', sandbox.TRACKER_HEADERS.COMPANIES);
+  compSheet.appendRow(['PLATFORM', 'Credence Platform', 'Active', 'sa@credence.com', 'credence.com', '', now, now, 'SYSTEM']);
+  compSheet.appendRow(['COMP-B', 'Beta Client', 'Active', 'admin@beta.com', 'beta.com', '', now, now, 'SA-1']);
+
+  const wsSheet = sandbox.ensureTrackerSheet_(masterSs, 'Tracker_Client_Workspaces', sandbox.TRACKER_HEADERS.CLIENT_WORKSPACES);
+  wsSheet.appendRow(['COMP-B', 'Beta Client', 'Provisioned', 'FOLDER-B', 'SS-COMP-B', 'RESUMES-B', 'OFFERS-B', 'DOCS-B', 'BACKUPS-B', '', '', '', '', '', now, 'SA-1']);
+
+  const usersSheet = sandbox.ensureTrackerSheet_(masterSs, 'Tracker_Users', sandbox.TRACKER_HEADERS.USERS);
+  usersSheet.appendRow(['SA-1', 'Super Admin', 'sa@credence.com', 'SUPER_ADMIN', 'Active', now, 'PLATFORM', '', now, 'SYSTEM']);
+  usersSheet.appendRow(['ADM-B', 'Beta Admin', 'admin@beta.com', 'Admin', 'Active', now, 'COMP-B', '', now, 'SA-1']);
+
+  // Seed requirement & candidate strictly inside COMP-B's dedicated spreadsheet
+  const reqSheetB = sandbox.ensureTrackerSheet_(clientSs, 'Requirements', sandbox.TRACKER_HEADERS.REQUIREMENTS);
+  reqSheetB.appendRow(['REQ-B1', 'Cloud Architect', 'Eng', 'Remote', 1, '', 'High', 'Open', now, now, 'Beta Client', '8 yrs', 'GCP', '', 'Manual', 'COMP-B']);
+  const profSheetB = sandbox.ensureTrackerSheet_(clientSs, 'Profile_Submissions', sandbox.PROFILE_HEADERS.SUBMISSIONS);
+  profSheetB.appendRow(['SUB-B1', 'REQ-B1', 'ADM-B', 'Sana Khan', '9000000010', 'sana@candidate.com', '8 yrs', 'X', '20', '28', '30d', '', '', '', '', 'Shortlisted', 'Pending', 'Pending', 'Pending', '', '', now, now, 'Beta Admin', 'Remote', 'COMP-B']);
+
+  const secret = sandbox.getAuthHmacSecret_();
+  const saTok = sandbox.mintSessionToken_({ userId: 'SA-1', email: 'sa@credence.com', role: 'SUPER_ADMIN', companyId: 'PLATFORM' }, secret).token;
+  const admBTok = sandbox.mintSessionToken_({ userId: 'ADM-B', email: 'admin@beta.com', role: 'Admin', companyId: 'COMP-B' }, secret).token;
+  const call = (action: string, payload: Record<string, unknown>) =>
+    JSON.parse(sandbox.dispatchTrackerAction_({ action, ...payload }).getContent());
+
+  // SUPER_ADMIN connects Google Calendar on master spreadsheet
+  assert.equal(call('tracker.calendar.saveConnection', {
+    token: saTok, provider: 'google', accountEmail: 'sa@gmail.com', accessToken: 'tok-sa', refreshToken: 'ref-sa', expiresIn: 3600,
+  }).success, true);
+
+  // 1. Works WITHOUT PHASE2_MIGRATION_COMPLETE across separate client spreadsheet using master Google Calendar
+  const created = call('tracker.schedule.create', {
+    token: saTok,
+    companyId: 'COMP-B',
+    submissionId: 'SUB-B1',
+    roundName: 'Architecture Round',
+    roundNumber: 1,
+    startTimeIso: '2027-05-01T10:00:00.000Z',
+    endTimeIso: '2027-05-01T11:00:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel Lead',
+    interviewerEmail: 'panel@beta.com',
+  });
+  assert.equal(created.success, true, JSON.stringify(created));
+  assert.equal(created.data.meetStatus, 'ready');
+  assert.equal(created.data.schedule.meetUrl, 'https://meet.google.com/xyz-uvwx-rst');
+  assert.equal(created.data.schedule.meetingProvider, 'google_meet');
+
+  // Identical Meet link in email to BOTH candidate and interviewer
+  const inv = sentEmails[sentEmails.length - 1];
+  assert.ok(inv.to.includes('sana@candidate.com'));
+  assert.ok(inv.to.includes('panel@beta.com'));
+  assert.ok(inv.body.includes('https://meet.google.com/xyz-uvwx-rst'));
+  assert.ok(inv.htmlBody?.includes('href="https://meet.google.com/xyz-uvwx-rst"'));
+  assert.ok(inv.icsContent?.includes('https://meet.google.com/xyz-uvwx-rst'));
+
+  // Persists after reload for both SUPER_ADMIN and COMP-B Admin (and blocks unauthorized cross-tenant companyId)
+  const listB = call('tracker.schedule.list', { token: admBTok });
+  assert.equal(listB.success, true);
+  assert.equal(listB.data.schedules.length, 1);
+  assert.equal(listB.data.schedules[0].meetUrl, 'https://meet.google.com/xyz-uvwx-rst');
+  assert.equal(listB.data.schedules[0].meetStatus, 'ready');
+  assert.equal(call('tracker.schedule.list', { token: admBTok, companyId: 'COMP-DEFAULT' }).code, 'FORBIDDEN');
+
+  // 2. Pending conference creation polls once and resolves real link
+  gcalMode = 'pending_then_ready';
+  const polled = call('tracker.schedule.create', {
+    token: saTok,
+    companyId: 'COMP-B',
+    submissionId: 'SUB-B1',
+    roundName: 'Poll Round',
+    roundNumber: 2,
+    startTimeIso: '2027-05-02T10:00:00.000Z',
+    endTimeIso: '2027-05-02T11:00:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel Two',
+    interviewerEmail: 'panel2@beta.com',
+  });
+  assert.equal(polled.success, true);
+  assert.equal(getPollCount, 1);
+  assert.equal(polled.data.meetStatus, 'ready');
+  assert.equal(polled.data.schedule.meetUrl, 'https://meet.google.com/pol-led1-xyz');
+
+  // 3. Still pending returns meetStatus='pending' and empty meetUrl (never fake!)
+  gcalMode = 'pending_forever';
+  const pending = call('tracker.schedule.create', {
+    token: saTok,
+    companyId: 'COMP-B',
+    submissionId: 'SUB-B1',
+    roundName: 'Pending Round',
+    roundNumber: 3,
+    startTimeIso: '2027-05-03T10:00:00.000Z',
+    endTimeIso: '2027-05-03T11:00:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel Three',
+    interviewerEmail: 'panel3@beta.com',
+  });
+  assert.equal(pending.success, true);
+  assert.equal(pending.data.meetStatus, 'pending');
+  assert.equal(pending.data.schedule.meetUrl, '');
+  assert.equal(pending.data.schedule.meetingProvider, 'google_meet_pending');
+  assert.ok(sentEmails[sentEmails.length - 1].body.includes('pending'));
+  assert.equal(sentEmails[sentEmails.length - 1].body.includes('meet.google.com/'), false);
+
+  // 4. Conference failure status ignores non-video 'more' entryPoint and reports failed honestly
+  gcalMode = 'failure_status';
+  const failStatus = call('tracker.schedule.create', {
+    token: saTok,
+    companyId: 'COMP-B',
+    submissionId: 'SUB-B1',
+    roundName: 'Fail Status Round',
+    roundNumber: 4,
+    startTimeIso: '2027-05-04T10:00:00.000Z',
+    endTimeIso: '2027-05-04T11:00:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel Four',
+    interviewerEmail: 'panel4@beta.com',
+  });
+  assert.equal(failStatus.success, true);
+  assert.equal(failStatus.data.meetStatus, 'failed');
+  assert.equal(failStatus.data.schedule.meetUrl, '');
+  assert.equal(failStatus.data.schedule.meetingProvider, 'google_meet_failed');
+
+  // 5. HTTP 500 from Google Calendar API reports failed honestly with no fake Meet link
+  gcalMode = 'http_500';
+  const httpFail = call('tracker.schedule.create', {
+    token: saTok,
+    companyId: 'COMP-B',
+    submissionId: 'SUB-B1',
+    roundName: 'API Fail Round',
+    roundNumber: 5,
+    startTimeIso: '2027-05-05T10:00:00.000Z',
+    endTimeIso: '2027-05-05T11:00:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel Five',
+    interviewerEmail: 'panel5@beta.com',
+  });
+  assert.equal(httpFail.success, true);
+  assert.equal(httpFail.data.meetStatus, 'failed');
+  assert.equal(httpFail.data.schedule.meetUrl, '');
+  assert.equal(httpFail.data.schedule.meetingProvider, 'google_meet_failed');
+  assert.ok(httpFail.data.meetError.includes('500'));
+
+  // 6. Frontend safe URL helper rejects javascript:/data: schemes and derives pending/failed states accurately
+  assert.equal(isSafeMeetingUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeMeetingUrl('data:text/html,<script>alert(1)</script>'), false);
+  assert.equal(isSafeMeetingUrl('https://meet.google.com/abc-defg-hij'), true);
+  const unsafeInfo = getMeetingStatusInfo({
+    meetUrl: 'javascript:alert(1)',
+    meetingProvider: 'google_meet_failed',
+    calendarProvider: 'google',
+  });
+  assert.equal(unsafeInfo.safeUrl, '');
+  assert.equal(unsafeInfo.status, 'failed');
+  const pendingInfo = getMeetingStatusInfo({
+    meetUrl: '',
+    meetingProvider: 'google_meet_pending',
+    calendarProvider: 'google',
+  });
+  assert.equal(pendingInfo.status, 'pending');
+  assert.equal(pendingInfo.label, 'Google Meet Pending');
 });

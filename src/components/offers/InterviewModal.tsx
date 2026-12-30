@@ -1,5 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { AlertCircle, Loader2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ExternalLink, Loader2, Video, X } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { useTracker } from '../../context/TrackerContext';
+import { fetchInterviewSchedules } from '../../services/interviewAutomationApi';
+import type { InterviewScheduleRecord } from '../../types/interviewAutomation';
 import type { ProfileSubmission } from '../../types/profileSubmission';
 import type {
   InterviewRecord,
@@ -12,6 +16,8 @@ import {
   SELECTION_RESULT_OPTIONS,
   getOfferStatusBadgeClass,
 } from '../../utils/offersOnboardingUtils';
+import { getMeetingStatusInfo } from '../../utils/interviewMeeting';
+import { formatDateTimeRangeInTimeZone } from '../../utils/interviewTime';
 import { displayOrDash } from '../../utils/profileSubmissionUtils';
 
 interface InterviewModalProps {
@@ -35,6 +41,12 @@ export function InterviewModal({
   onClose,
   onSave,
 }: InterviewModalProps) {
+  const { token, user } = useAuth();
+  const { selectedCompanyId } = useTracker();
+  const companyScopeFilter =
+    user?.role === 'SUPER_ADMIN' && selectedCompanyId !== 'ALL'
+      ? selectedCompanyId
+      : undefined;
   const [interviewRound, setInterviewRound] = useState('Technical Round 1');
   const [interviewDate, setInterviewDate] = useState('');
   const [interviewer, setInterviewer] = useState('');
@@ -43,6 +55,7 @@ export function InterviewModal({
   const [overallSelectionStatus, setOverallSelectionStatus] = useState<OverallSelectionStatus>('Pending');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [schedules, setSchedules] = useState<InterviewScheduleRecord[]>([]);
 
   useEffect(() => {
     if (!open || !candidate) return;
@@ -66,7 +79,22 @@ export function InterviewModal({
           : 'Pending'
       );
     }
-  }, [open, candidate, editingInterview, interviews.length]);
+    let active = true;
+    if (token) {
+      fetchInterviewSchedules(token, candidate.submissionId, companyScopeFilter)
+        .then((res) => {
+          if (active) setSchedules(res.schedules);
+        })
+        .catch(() => {
+          if (active) setSchedules([]);
+        });
+    } else {
+      setSchedules([]);
+    }
+    return () => {
+      active = false;
+    };
+  }, [open, candidate, editingInterview, interviews.length, token, companyScopeFilter]);
 
   if (!open || !candidate) return null;
 
@@ -256,6 +284,60 @@ export function InterviewModal({
               </button>
             </div>
           </form>
+
+          {schedules.length > 0 && (
+            <div className="space-y-2.5 pt-2 border-t border-slate-200">
+              <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
+                Scheduled Video Links ({schedules.length})
+              </h3>
+              <div className="space-y-2">
+                {schedules.map((s) => {
+                  const isActive =
+                    s.scheduleStatus === 'Scheduled' || s.scheduleStatus === 'Rescheduled';
+                  const meetInfo = getMeetingStatusInfo(s);
+                  return (
+                    <div
+                      key={s.scheduleId}
+                      className="rounded-lg border border-slate-200 bg-white p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-semibold text-slate-900">
+                          {s.roundName} · {s.scheduleStatus}
+                        </p>
+                        <p className="font-mono text-slate-600">
+                          {formatDateTimeRangeInTimeZone(s.startTimeIso, s.endTimeIso, s.timezone)}
+                        </p>
+                        {isActive && meetInfo.status === 'pending' && (
+                          <p className="text-amber-800 inline-flex items-center gap-1">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{meetInfo.label}</span>
+                          </p>
+                        )}
+                        {isActive && meetInfo.status === 'failed' && (
+                          <p className="text-red-800 inline-flex items-center gap-1">
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{meetInfo.label}</span>
+                          </p>
+                        )}
+                      </div>
+                      {isActive && meetInfo.status === 'ready' && (
+                        <a
+                          href={meetInfo.safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[32px] px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                        >
+                          <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{meetInfo.buttonLabel}</span>
+                          <ExternalLink className="h-3 w-3 opacity-80" aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {interviews.length > 0 && (
             <div className="space-y-2.5 pt-2 border-t border-slate-200">

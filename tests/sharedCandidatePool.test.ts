@@ -576,15 +576,20 @@ test('Shared Hiring Pool enforces default Pending consent, central private Drive
     token: h.betaToken,
     profile: { requirementId: 'REQ-BETA-1' },
   });
-  // Phase 1 gate on tracker.profile.* MUST remain intact for COMP-B!
+  // Phase 1 gate on tracker.profile.* and tracker.offer.* MUST remain intact for COMP-B!
   assert.equal(dupPending.code, 'PHASE2_MIGRATION_PENDING');
   assert.equal(
     h.callAction('tracker.offer.getWorkspace', { token: h.betaToken }).code,
     'PHASE2_MIGRATION_PENDING'
   );
+  // Interview Automation now enforces RBAC & tenant isolation instead of Phase 1 gate
   assert.equal(
-    h.callAction('tracker.calendar.getStatus', { token: h.betaToken }).code,
-    'PHASE2_MIGRATION_PENDING'
+    h.callAction('tracker.calendar.getStatus', { token: h.betaToken }).success,
+    true
+  );
+  assert.equal(
+    h.callAction('tracker.schedule.list', { token: h.betaToken, companyId: 'COMP-DEFAULT' }).code,
+    'FORBIDDEN'
   );
 
   // Client B CANNOT change consent or view audit logs

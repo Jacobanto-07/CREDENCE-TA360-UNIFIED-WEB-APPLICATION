@@ -3,7 +3,9 @@ import {
   AlertCircle,
   AlertTriangle,
   CalendarClock,
+  Check,
   CheckCircle2,
+  Copy,
   Loader2,
   Video,
   X,
@@ -22,6 +24,7 @@ import {
   localDateTimeInTimeZoneToUtcIso,
   utcIsoToLocalDateTimeInput,
 } from '../../utils/interviewTime';
+import { getMeetingStatusInfo, isSafeMeetingUrl } from '../../utils/interviewMeeting';
 
 interface InterviewSchedulerModalProps {
   open: boolean;
@@ -100,6 +103,7 @@ export function InterviewSchedulerModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState('');
+  const [copiedMeetUrl, setCopiedMeetUrl] = useState(false);
 
   const reqTitleMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -114,6 +118,7 @@ export function InterviewSchedulerModal({
     setError(null);
     setAvailability(null);
     setOverrideConflict(false);
+    setCopiedMeetUrl(false);
 
     if (editingSchedule) {
       const targetTz = editingSchedule.timezone || 'Asia/Kolkata';
@@ -258,9 +263,11 @@ export function InterviewSchedulerModal({
   const autoMeetNote =
     calendarConnection?.status === 'Connected'
       ? calendarConnection.provider === 'google'
-        ? `Connected Google Calendar (${calendarConnection.accountEmail}) will generate a unique Google Meet link automatically.`
+        ? isReschedule
+          ? `Connected Google Calendar (${calendarConnection.accountEmail}) will preserve your existing Google Meet link or generate a new one automatically if missing.`
+          : `Connected Google Calendar (${calendarConnection.accountEmail}) will generate a unique Google Meet link automatically.`
         : `Connected Microsoft Outlook (${calendarConnection.accountEmail}) will generate a unique Microsoft Teams link automatically.`
-      : 'No external calendar connected — TA360 will send a universal .ics calendar invitation via email. You can also paste an optional meeting URL below.';
+      : 'No external calendar connected — TA360 will send a universal .ics calendar invitation via email. Connect Google Calendar to generate Google Meet links automatically, or paste a meeting URL below.';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
@@ -300,41 +307,90 @@ export function InterviewSchedulerModal({
             <span>{autoMeetNote}</span>
           </div>
 
-          {editingSchedule?.meetUrl && editingSchedule.scheduleStatus !== 'Cancelled' && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="font-semibold text-emerald-900">
-                  Saved {editingSchedule.meetingProvider === 'google_meet'
-                    ? 'Google Meet'
-                    : editingSchedule.meetingProvider === 'microsoft_teams'
-                      ? 'Microsoft Teams'
-                      : 'Meeting'} Link
-                </p>
-                <p className="font-mono text-[11px] text-emerald-800 truncate">{editingSchedule.meetUrl}</p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <a
-                  href={editingSchedule.meetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[32px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
-                >
-                  <Video className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Join Meeting</span>
-                </a>
-                {editingSchedule.calendarEventLink && (
-                  <a
-                    href={editingSchedule.calendarEventLink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[32px] px-3 py-1.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-xs font-medium inline-flex items-center"
-                  >
-                    Calendar Event
-                  </a>
-                )}
-              </div>
-            </div>
-          )}
+          {editingSchedule && editingSchedule.scheduleStatus !== 'Cancelled' && (() => {
+            const meetInfo = getMeetingStatusInfo(editingSchedule);
+            const hasSafeCalLink = isSafeMeetingUrl(editingSchedule.calendarEventLink);
+            if (meetInfo.status === 'ready') {
+              return (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-emerald-900">
+                      {meetInfo.label}
+                    </p>
+                    <p className="font-mono text-[11px] text-emerald-800 truncate">{meetInfo.safeUrl}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <a
+                      href={meetInfo.safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[32px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                    >
+                      <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{meetInfo.buttonLabel}</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (navigator.clipboard?.writeText) {
+                          void navigator.clipboard.writeText(meetInfo.safeUrl).then(() => {
+                            setCopiedMeetUrl(true);
+                            window.setTimeout(() => setCopiedMeetUrl(false), 1800);
+                          });
+                        }
+                      }}
+                      className="min-h-[32px] px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-xs font-medium inline-flex items-center gap-1"
+                    >
+                      {copiedMeetUrl ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                    {hasSafeCalLink && (
+                      <a
+                        href={editingSchedule.calendarEventLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[32px] px-3 py-1.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 text-xs font-medium inline-flex items-center"
+                      >
+                        Calendar Event
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+            if (meetInfo.status === 'pending') {
+              return (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <p className="font-semibold">{meetInfo.label}</p>
+                    <p className="mt-0.5">{meetInfo.description}</p>
+                  </div>
+                </div>
+              );
+            }
+            if (meetInfo.status === 'failed') {
+              return (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <p className="font-semibold">{meetInfo.label}</p>
+                    <p className="mt-0.5">{meetInfo.description}</p>
+                  </div>
+                </div>
+              );
+            }
+            return null;
+          })()}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="sm:col-span-2">

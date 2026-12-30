@@ -1,6 +1,13 @@
 export type CalendarProvider = 'google' | 'microsoft';
 export type ScheduleCalendarProvider = CalendarProvider | 'ics_email';
-export type MeetingProvider = 'google_meet' | 'microsoft_teams' | 'custom' | 'none';
+export type MeetingProvider =
+  | 'google_meet'
+  | 'google_meet_pending'
+  | 'google_meet_failed'
+  | 'microsoft_teams'
+  | 'custom'
+  | 'none';
+export type MeetLinkStatus = 'ready' | 'pending' | 'failed' | 'not_configured';
 export type ScheduleStatus = 'Scheduled' | 'Rescheduled' | 'Completed' | 'Cancelled';
 
 export type FollowupStage =
@@ -89,6 +96,8 @@ export interface InterviewScheduleRecord {
   calendarEventLink: string;
   meetingProvider: MeetingProvider;
   meetUrl: string;
+  meetStatus?: MeetLinkStatus;
+  meetError?: string;
   scheduleStatus: ScheduleStatus;
   inviteSentAt: string;
   icsUid: string;
@@ -112,6 +121,8 @@ export interface InviteDeliveryResult {
 export interface ScheduleMutationResult {
   schedule: InterviewScheduleRecord;
   inviteDelivery?: InviteDeliveryResult;
+  meetStatus?: MeetLinkStatus;
+  meetError?: string;
 }
 
 export interface ScheduleListResponse {

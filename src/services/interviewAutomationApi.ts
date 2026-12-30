@@ -308,6 +308,8 @@ export async function createInterviewSchedule(
   return {
     schedule: res.schedule,
     inviteDelivery: res.inviteDelivery,
+    meetStatus: res.meetStatus ?? res.schedule?.meetStatus,
+    meetError: res.meetError ?? res.schedule?.meetError,
   };
 }
 
@@ -323,6 +325,8 @@ export async function rescheduleInterviewSchedule(
   return {
     schedule: res.schedule,
     inviteDelivery: res.inviteDelivery,
+    meetStatus: res.meetStatus ?? res.schedule?.meetStatus,
+    meetError: res.meetError ?? res.schedule?.meetError,
   };
 }
 

@@ -630,8 +630,9 @@ test('Clients sidebar entry sits directly below Offers & Onboarding and is guard
   assert.match(trackerCtxSrc, /isCompanyReadOnly/);
   assert.match(trackerCtxSrc, /u\.companyId === targetCompanyId && !isSuperAdminRole\(u\.role\)/);
   const recruitersSrc = read('src/pages/admin/RecruitersPage.tsx');
-  assert.match(recruitersSrc, /u\.companyId === selectedCompanyId && !isSuperAdminRole\(u\.role\)/);
-  assert.match(recruitersSrc, /isCompanyReadOnly/);
+  assert.match(recruitersSrc, /id="team-company-selector"/);
+  assert.match(recruitersSrc, /u\.companyId === activeTeamCompanyId && !isSuperAdminRole\(u\.role\)/);
+  assert.match(recruitersSrc, /isCredenceInternalUser/);
 });
 
 test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isolated Drive/Sheet workspaces idempotently, and preserves Credence Bright Labs', () => {

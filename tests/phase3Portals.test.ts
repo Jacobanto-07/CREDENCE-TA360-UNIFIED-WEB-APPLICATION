@@ -115,28 +115,31 @@ test('Shared pages and widgets avoid hardcoded /admin links so SUPER_ADMIN and A
   }
 });
 
-test('Company selector scope flows to dashboard widgets, requirement creation, and separated Credence/Client team management', () => {
+test('Company selector scope flows to dashboard widgets, requirement creation, and consolidated Team management', () => {
   assert.match(read('src/layouts/SuperAdminLayout.tsx'), /super-admin-company-selector/);
   assert.match(read('src/components/interviews/UpcomingInterviewsWidget.tsx'), /companyScopeFilter/);
   assert.match(read('src/components/profiles/ProfilePipelineSummaryCard.tsx'), /companyId: companyScopeFilter/);
+  assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.id === 'recruiters' && i.label === 'Team' && i.path === '/super-admin/recruiters'));
+  assert.ok(!SUPER_ADMIN_NAV_ITEMS.some((i) => /Users & Recruiters/i.test(i.label)));
+  assert.ok(ADMIN_MANAGER_NAV_ITEMS.some((i) => i.id === 'recruiters' && i.label === 'Team' && i.path === '/manager/recruiters'));
   const recruitersPage = read('src/pages/admin/RecruitersPage.tsx');
+  assert.match(recruitersPage, /id="team-company-selector"/);
   assert.match(recruitersPage, /isCredenceInternalUser/);
-  assert.ok(!recruitersPage.includes('id="company-scope-select"'));
-  assert.ok(!recruitersPage.includes('id="user-company"'));
+  assert.match(recruitersPage, /u\.companyId === activeTeamCompanyId && !isSuperAdminRole\(u\.role\)/);
+  assert.match(recruitersPage, /fetchTrackerState\(token, activeTeamCompanyId\)/);
+  assert.match(recruitersPage, /upsertTrackerUser\(token,/);
+  assert.match(recruitersPage, /deleteTrackerUser\(token, deletingUser\.userId, targetCompanyId\)/);
   assert.match(recruitersPage, /value="Recruiter"/);
   assert.match(recruitersPage, /value="Manager"/);
   assert.match(recruitersPage, /value="Admin"/);
+  assert.match(recruitersPage, /isSuperAdmin && isSelectedCredence/);
   assert.match(recruitersPage, /value="SUPER_ADMIN"/);
+  assert.ok(!recruitersPage.includes('Users & Recruiters'));
   assert.ok(!recruitersPage.includes('Admin (Legacy)'));
   const clientsPage = read('src/pages/superAdmin/ClientsPage.tsx');
-  assert.match(clientsPage, /Manage Team/);
-  assert.match(clientsPage, /ClientTeamModal/);
-  const clientTeamModal = read('src/components/clients/ClientTeamModal.tsx');
-  assert.match(clientTeamModal, /companyId: company\.companyId/);
-  assert.match(clientTeamModal, /value="Recruiter"/);
-  assert.match(clientTeamModal, /value="Manager"/);
-  assert.match(clientTeamModal, /value="Admin"/);
-  assert.ok(!clientTeamModal.includes('value="SUPER_ADMIN"'));
+  assert.ok(!clientsPage.includes('Manage Team'));
+  assert.ok(!clientsPage.includes('ClientTeamModal'));
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/components/clients/ClientTeamModal.tsx')), false);
   assert.match(read('src/pages/admin/RequirementFormPage.tsx'), /id="req-company-id"/);
 });
 

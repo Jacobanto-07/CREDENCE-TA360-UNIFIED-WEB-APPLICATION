@@ -246,13 +246,7 @@ function dispatchInterviewAutomationAction_(action, body) {
   }
 
   try {
-    var iaAuth =
-      typeof enforcePhase1UnmigratedModuleGate_ === 'function'
-        ? authorizeTracker_(body)
-        : authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
-    if (typeof enforcePhase1UnmigratedModuleGate_ === 'function') {
-      enforcePhase1UnmigratedModuleGate_(iaAuth, 'Interview Automation');
-    }
+    var iaAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
     var iaAllowed =
       typeof isPlatformAdminRole_ === 'function'
         ? isPlatformAdminRole_(iaAuth.role) ||
@@ -1321,6 +1315,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     }
   }
 
+  var masterSs;
   var ss;
   var schedSheet;
   var existing = null;
@@ -1336,7 +1331,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    var masterSs = getTrackerSpreadsheet_();
+    masterSs = getTrackerSpreadsheet_();
     var scopeInfo =
       typeof getTenantSpreadsheetsForScope_ === 'function'
         ? getTenantSpreadsheetsForScope_(auth, body && body.companyId ? String(body.companyId).trim() : '', masterSs)
@@ -1436,6 +1431,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
         submissionId: profile.submissionId,
         interviewerEmail: interviewerEmail,
         timezone: timezone,
+        companyId: profileCompanyId,
       }, auth);
       if (!avail.available) {
         throw trackerError_(
@@ -1447,7 +1443,8 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       }
     }
 
-    var activeConnLocal = getUserActiveCalendarConnection_(ss, auth.userId);
+    // Calendar connections are always stored on the master spreadsheet per user
+    var activeConnLocal = getUserActiveCalendarConnection_(masterSs, auth.userId);
     activeConn = activeConnLocal;
     scheduleIdCandidate = existing ? existing.scheduleId : generateTrackerId_('SCH');
     nextSeq = existing ? Math.max(0, Number(existing.icsSequence || 0)) + 1 : 0;
@@ -1460,13 +1457,16 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     lock.releaseLock();
   }
 
-  var tokens = activeConn ? ensureValidCalendarAccessToken_(auth.userId) : null;
+  var tokens = null;
   var calendarProvider = 'ics_email';
   var organizerEmail = auth.email;
   var externalEventId = existing ? existing.externalEventId : '';
-  var calendarEventLink = existing ? existing.calendarEventLink : '';
-  var meetingProvider = customMeetUrl ? 'custom' : 'none';
-  var meetUrl = customMeetUrl || (existing ? existing.meetUrl : '');
+  var calendarEventLink = existing ? iaSafeHttpUrl_(existing.calendarEventLink) : '';
+  var existingSafeMeetUrl = existing ? iaSafeHttpUrl_(existing.meetUrl) : '';
+  var meetingProvider = customMeetUrl ? 'custom' : (existingSafeMeetUrl ? (existing.meetingProvider || 'none') : 'none');
+  var meetUrl = customMeetUrl || existingSafeMeetUrl;
+  var meetStatus = meetUrl ? 'ready' : 'not_configured';
+  var meetError = '';
   var calendarRequestId = rawIdemKey
     ? ('ta360-' + rawIdemKey + '-' + String(nextSeq)).slice(0, 64)
     : (scheduleIdCandidate + '-' + String(nextSeq));
@@ -1478,36 +1478,95 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     'Role: ' + jobTitle + ' · ' + companyName,
     'Round: ' + roundName,
     'Interviewer: ' + interviewerName + ' (' + interviewerEmail + ')',
+    customMeetUrl ? 'Meeting Link: ' + customMeetUrl : '',
     notes ? 'Notes: ' + notes : '',
   ].filter(Boolean).join('\n');
 
+  if (activeConn) {
+    try {
+      tokens = ensureValidCalendarAccessToken_(auth.userId);
+    } catch (tokErr) {
+      if (activeConn.provider === 'google' && !customMeetUrl) {
+        meetStatus = existingSafeMeetUrl && sameExternalOwner ? 'ready' : 'failed';
+        meetError = tokErr && tokErr.message ? String(tokErr.message) : 'Google Calendar authorization expired. Reconnect Google Calendar to generate a Google Meet link.';
+        if (!existingSafeMeetUrl || !sameExternalOwner) {
+          meetUrl = '';
+          meetingProvider = 'google_meet_failed';
+        }
+      } else {
+        throw tokErr;
+      }
+    }
+  }
+
   if (activeConn && tokens && tokens.accessToken) {
     if (activeConn.provider === 'google') {
-      calendarProvider = 'google';
-      organizerEmail = activeConn.accountEmail || auth.email;
-      var gEvent = upsertGoogleCalendarEvent_(
-        tokens.accessToken,
-        sameExternalOwner ? existing.externalEventId : '',
-        {
-          summary: summaryTitle,
-          description: eventDescription,
-          startTimeIso: startTimeIso,
-          endTimeIso: endTimeIso,
-          timezone: timezone,
-          attendees: allAttendees,
-          requestId: calendarRequestId,
-          hasMeet: Boolean(existing && existing.meetUrl),
-          requestConference: isReschedule && !(existing && existing.meetUrl),
+      var hasExistingGoogleMeet = Boolean(existingSafeMeetUrl && sameExternalOwner && existing.meetingProvider === 'google_meet');
+      var shouldRequestGoogleMeet = !customMeetUrl && (!sameExternalOwner || !hasExistingGoogleMeet);
+      try {
+        var gEvent = upsertGoogleCalendarEvent_(
+          tokens.accessToken,
+          sameExternalOwner ? existing.externalEventId : '',
+          {
+            summary: summaryTitle,
+            description: eventDescription,
+            startTimeIso: startTimeIso,
+            endTimeIso: endTimeIso,
+            timezone: timezone,
+            attendees: allAttendees,
+            requestId: calendarRequestId,
+            hasMeet: hasExistingGoogleMeet,
+            requestConference: shouldRequestGoogleMeet,
+          }
+        );
+        calendarProvider = 'google';
+        organizerEmail = activeConn.accountEmail || auth.email;
+        externalEventId = gEvent.eventId || externalEventId;
+        calendarEventLink = iaSafeHttpUrl_(gEvent.htmlLink) || calendarEventLink;
+
+        if (customMeetUrl) {
+          meetUrl = customMeetUrl;
+          meetingProvider = iaIsGoogleMeetUrl_(customMeetUrl) ? 'google_meet' : 'custom';
+          meetStatus = 'ready';
+          meetError = '';
+        } else if (gEvent.meetUrl) {
+          meetUrl = gEvent.meetUrl;
+          meetingProvider = 'google_meet';
+          meetStatus = 'ready';
+          meetError = '';
+        } else if (existingSafeMeetUrl && sameExternalOwner && gEvent.meetStatus !== 'failed') {
+          meetUrl = existingSafeMeetUrl;
+          meetingProvider = existing.meetingProvider || 'google_meet';
+          meetStatus = 'ready';
+          meetError = '';
+        } else if (gEvent.meetStatus === 'pending') {
+          meetUrl = '';
+          meetingProvider = 'google_meet_pending';
+          meetStatus = 'pending';
+          meetError = gEvent.meetError || 'Google Meet link is still being generated by Google Calendar.';
+        } else {
+          meetUrl = '';
+          meetingProvider = 'google_meet_failed';
+          meetStatus = 'failed';
+          meetError = gEvent.meetError || 'Google Calendar did not return a Google Meet link.';
         }
-      );
-      externalEventId = gEvent.eventId || externalEventId;
-      calendarEventLink = gEvent.htmlLink || calendarEventLink;
-      if (gEvent.meetUrl) {
-        meetUrl = gEvent.meetUrl;
-        meetingProvider = 'google_meet';
-      } else if (existing && existing.meetUrl && isReschedule) {
-        meetUrl = existing.meetUrl;
-        meetingProvider = existing.meetingProvider || 'google_meet';
+      } catch (gApiErr) {
+        if (customMeetUrl) {
+          meetUrl = customMeetUrl;
+          meetingProvider = iaIsGoogleMeetUrl_(customMeetUrl) ? 'google_meet' : 'custom';
+          meetStatus = 'ready';
+          meetError = gApiErr && gApiErr.message ? String(gApiErr.message) : '';
+        } else if (existingSafeMeetUrl && sameExternalOwner) {
+          meetUrl = existingSafeMeetUrl;
+          meetingProvider = existing.meetingProvider || 'google_meet';
+          meetStatus = 'ready';
+          meetError = gApiErr && gApiErr.message ? String(gApiErr.message) : '';
+        } else {
+          meetUrl = '';
+          meetingProvider = 'google_meet_failed';
+          meetStatus = 'failed';
+          meetError = gApiErr && gApiErr.message ? String(gApiErr.message) : 'Google Calendar API failed while creating the Google Meet link.';
+        }
       }
     } else if (activeConn.provider === 'microsoft') {
       calendarProvider = 'microsoft';
@@ -1525,10 +1584,13 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
         }
       );
       externalEventId = mEvent.eventId || externalEventId;
-      calendarEventLink = mEvent.webLink || calendarEventLink;
-      if (mEvent.meetUrl) {
-        meetUrl = mEvent.meetUrl;
+      calendarEventLink = iaSafeHttpUrl_(mEvent.webLink) || calendarEventLink;
+      var safeMsUrl = iaSafeHttpUrl_(mEvent.meetUrl);
+      if (safeMsUrl && !customMeetUrl) {
+        meetUrl = safeMsUrl;
         meetingProvider = 'microsoft_teams';
+        meetStatus = 'ready';
+        meetError = '';
       }
     }
   }
@@ -1559,6 +1621,8 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       calendarEventLink: calendarEventLink,
       meetingProvider: meetingProvider,
       meetUrl: meetUrl,
+      meetStatus: meetStatus,
+      meetError: meetError,
       scheduleStatus: existing ? 'Rescheduled' : 'Scheduled',
       inviteSentAt: '',
       icsUid: icsUid,
@@ -1631,7 +1695,12 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     record
   );
 
-  return { schedule: record, inviteDelivery: inviteDelivery };
+  return {
+    schedule: record,
+    inviteDelivery: inviteDelivery,
+    meetStatus: meetStatus,
+    meetError: meetError,
+  };
 }
 
 function handleIaCancelSchedule_(body, auth) {
@@ -1680,7 +1749,7 @@ function handleIaCancelSchedule_(body, auth) {
     }
 
     if (target.externalEventId && (target.calendarProvider === 'google' || target.calendarProvider === 'microsoft')) {
-      var cancelConn = getUserActiveCalendarConnection_(ss, auth.userId);
+      var cancelConn = getUserActiveCalendarConnection_(masterSs, auth.userId);
       var ownsExternalEvent =
         Boolean(cancelConn) &&
         cancelConn.provider === target.calendarProvider &&
@@ -1835,6 +1904,42 @@ function handleIaCompleteSchedule_(body, auth) {
 /*              Google Calendar, Microsoft Graph & Universal ICS              */
 /* -------------------------------------------------------------------------- */
 
+function iaExtractGoogleMeetUrl_(ev) {
+  if (!ev || typeof ev !== 'object') return '';
+  var hangout = iaSafeHttpUrl_(ev.hangoutLink);
+  if (hangout) return hangout;
+  if (ev.conferenceData && Array.isArray(ev.conferenceData.entryPoints)) {
+    for (var i = 0; i < ev.conferenceData.entryPoints.length; i++) {
+      var ep = ev.conferenceData.entryPoints[i];
+      if (ep && ep.entryPointType === 'video' && ep.uri) {
+        var safeEp = iaSafeHttpUrl_(ep.uri);
+        if (safeEp) return safeEp;
+      }
+    }
+  }
+  return '';
+}
+
+function fetchGoogleCalendarEvent_(accessToken, eventId) {
+  if (!eventId) return null;
+  var resp = UrlFetchApp.fetch(
+    'https://www.googleapis.com/calendar/v3/calendars/primary/events/' + encodeURIComponent(eventId) + '?conferenceDataVersion=1',
+    {
+      method: 'get',
+      muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + accessToken },
+    }
+  );
+  if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) {
+    return null;
+  }
+  try {
+    return JSON.parse(resp.getContentText());
+  } catch (ignoreParse) {
+    return null;
+  }
+}
+
 function upsertGoogleCalendarEvent_(accessToken, existingEventId, details) {
   var isPatch = Boolean(existingEventId);
   var url = isPatch
@@ -1876,26 +1981,51 @@ function upsertGoogleCalendarEvent_(accessToken, existingEventId, details) {
   }
 
   var ev = JSON.parse(text);
-  var meetUrl = ev.hangoutLink || '';
-  if (!meetUrl && ev.conferenceData && Array.isArray(ev.conferenceData.entryPoints)) {
-    for (var i = 0; i < ev.conferenceData.entryPoints.length; i++) {
-      var ep = ev.conferenceData.entryPoints[i];
-      if (ep && (ep.entryPointType === 'video' || ep.entryPointType === 'more') && ep.uri) {
-        meetUrl = ep.uri;
-        break;
-      }
+  var eventId = ev.id || existingEventId;
+  var meetUrl = iaExtractGoogleMeetUrl_(ev);
+  var createStatusCode =
+    ev.conferenceData &&
+    ev.conferenceData.createStatus &&
+    ev.conferenceData.createStatus.statusCode
+      ? String(ev.conferenceData.createStatus.statusCode).toLowerCase()
+      : '';
+
+  // Single immediate poll if Google Calendar returned pending conference creation
+  if (!meetUrl && createStatusCode === 'pending' && eventId) {
+    var refreshed = fetchGoogleCalendarEvent_(accessToken, eventId);
+    if (refreshed) {
+      ev = refreshed;
+      meetUrl = iaExtractGoogleMeetUrl_(ev);
+      createStatusCode =
+        ev.conferenceData &&
+        ev.conferenceData.createStatus &&
+        ev.conferenceData.createStatus.statusCode
+          ? String(ev.conferenceData.createStatus.statusCode).toLowerCase()
+          : createStatusCode;
     }
   }
-  if (!meetUrl && ev.conferenceData && ev.conferenceData.createStatus && ev.conferenceData.createStatus.statusCode === 'success') {
-    if (ev.conferenceData.entryPoints && ev.conferenceData.entryPoints.length > 0) {
-      meetUrl = ev.conferenceData.entryPoints[0].uri || '';
+
+  var meetStatus = 'ready';
+  var meetError = '';
+  if (!meetUrl) {
+    if (createStatusCode === 'pending') {
+      meetStatus = 'pending';
+      meetError = 'Google Meet link generation is still pending in Google Calendar. Refresh or reschedule shortly.';
+    } else if (createStatusCode === 'failure') {
+      meetStatus = 'failed';
+      meetError = 'Google Calendar failed to create a Google Meet link for this event.';
+    } else {
+      meetStatus = 'failed';
+      meetError = 'Google Calendar created the event without returning a Google Meet link.';
     }
   }
 
   return {
-    eventId: ev.id || existingEventId,
-    htmlLink: ev.htmlLink || '',
+    eventId: eventId,
+    htmlLink: iaSafeHttpUrl_(ev.htmlLink),
     meetUrl: meetUrl,
+    meetStatus: meetStatus,
+    meetError: meetError,
   };
 }
 
@@ -2046,6 +2176,7 @@ function escapeIcsText_(val) {
 
 function buildIcsCalendarContent_(schedule, jobTitle, companyName, attendees, method, cancelReason) {
   var isCancel = method === 'CANCEL';
+  var safeMeetUrl = iaSafeHttpUrl_(schedule.meetUrl);
   var lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -2061,14 +2192,14 @@ function buildIcsCalendarContent_(schedule, jobTitle, companyName, attendees, me
     'SUMMARY:' + escapeIcsText_((isCancel ? 'Cancelled: ' : '') + 'Interview — ' + schedule.candidateName + ' (' + schedule.roundName + ' · ' + jobTitle + ')'),
     'ORGANIZER;CN=' + escapeIcsText_(companyName + ' Recruiting') + ':mailto:' + schedule.organizerEmail,
     'STATUS:' + (isCancel ? 'CANCELLED' : 'CONFIRMED'),
-    'LOCATION:' + escapeIcsText_(schedule.meetUrl || 'Online / Video Interview'),
+    'LOCATION:' + escapeIcsText_(safeMeetUrl || 'Online / Video Interview'),
     'DESCRIPTION:' + escapeIcsText_([
       isCancel ? 'CANCELLED: ' + (cancelReason || 'Interview cancelled.') : '',
       'Role: ' + jobTitle + ' (' + companyName + ')',
       'Round: ' + schedule.roundName,
       'Candidate: ' + schedule.candidateName,
       'Interviewer: ' + schedule.interviewerName + ' (' + schedule.interviewerEmail + ')',
-      schedule.meetUrl ? 'Join Meeting: ' + schedule.meetUrl : '',
+      safeMeetUrl ? 'Join Meeting: ' + safeMeetUrl : '',
       schedule.notes ? 'Notes: ' + schedule.notes : '',
     ].filter(Boolean).join('\n')),
   ];
@@ -2081,8 +2212,14 @@ function buildIcsCalendarContent_(schedule, jobTitle, companyName, attendees, me
   return lines.join('\r\n');
 }
 
-function iaMeetingProviderLabel_(provider) {
-  if (provider === 'google_meet') return 'Google Meet';
+function iaIsGoogleMeetUrl_(url) {
+  return /^https:\/\/meet\.google\.com\//i.test(String(url || '').trim());
+}
+
+function iaMeetingProviderLabel_(provider, meetUrl) {
+  if (provider === 'google_meet' || iaIsGoogleMeetUrl_(meetUrl)) return 'Google Meet';
+  if (provider === 'google_meet_pending') return 'Google Meet (Pending)';
+  if (provider === 'google_meet_failed') return 'Google Meet (Unavailable)';
   if (provider === 'microsoft_teams') return 'Microsoft Teams';
   return 'Meeting Link';
 }
@@ -2127,7 +2264,17 @@ function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, atten
   var prefix = isCancel ? 'Cancelled: ' : (schedule.icsSequence > 0 ? 'Rescheduled: ' : 'Invitation: ');
   var subject = prefix + schedule.roundName + ' Interview — ' + jobTitle + ' (' + schedule.candidateName + ')';
   var readableWhen = iaFormatReadableDateTimeRange_(schedule.startTimeIso, schedule.endTimeIso, schedule.timezone);
-  var meetLabel = iaMeetingProviderLabel_(schedule.meetingProvider);
+  var safeMeetUrl = iaSafeHttpUrl_(schedule.meetUrl);
+  var meetLabel = iaMeetingProviderLabel_(schedule.meetingProvider, safeMeetUrl);
+  var pendingNotice =
+    !isCancel && !safeMeetUrl && schedule.meetingProvider === 'google_meet_pending'
+      ? 'Google Meet link generation is pending. An updated link will be shared once ready.'
+      : '';
+  var failedNotice =
+    !isCancel && !safeMeetUrl && schedule.meetingProvider === 'google_meet_failed'
+      ? 'Google Meet link could not be generated automatically. The organizer will share the meeting link separately.'
+      : '';
+  var statusNotice = pendingNotice || failedNotice;
 
   var plainBody = [
     isCancel ? 'INTERVIEW CANCELLED' : (schedule.icsSequence > 0 ? 'INTERVIEW RESCHEDULED' : 'INTERVIEW INVITATION'),
@@ -2137,7 +2284,8 @@ function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, atten
     'Round: ' + schedule.roundName,
     'When: ' + readableWhen,
     'Interviewer: ' + schedule.interviewerName + ' (' + schedule.interviewerEmail + ')',
-    schedule.meetUrl && !isCancel ? meetLabel + ': ' + schedule.meetUrl : null,
+    safeMeetUrl && !isCancel ? meetLabel + ': ' + safeMeetUrl : null,
+    statusNotice ? 'Video Link Status: ' + statusNotice : null,
     isCancel && cancelReason ? 'Reason: ' + cancelReason : null,
     schedule.notes ? 'Notes: ' + schedule.notes : null,
     '',
@@ -2157,10 +2305,11 @@ function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, atten
     '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Round</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(schedule.roundName) + '</td></tr>',
     '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Date &amp; Time</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(readableWhen) + '</td></tr>',
     '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>Interviewer</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0">' + iaEscapeHtml_(schedule.interviewerName + ' (' + schedule.interviewerEmail + ')') + '</td></tr>',
-    (schedule.meetUrl && !isCancel ? '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>' + iaEscapeHtml_(meetLabel) + '</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0"><a href="' + iaEscapeHtml_(schedule.meetUrl) + '">' + iaEscapeHtml_(schedule.meetUrl) + '</a></td></tr>' : ''),
+    (safeMeetUrl && !isCancel ? '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#f8fafc"><strong>' + iaEscapeHtml_(meetLabel) + '</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0"><a href="' + iaEscapeHtml_(safeMeetUrl) + '">' + iaEscapeHtml_(safeMeetUrl) + '</a></td></tr>' : ''),
+    (statusNotice ? '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;background:#fffbeb"><strong>Video Link</strong></td><td style="padding:6px 10px;border:1px solid #e2e8f0;color:#92400e">' + iaEscapeHtml_(statusNotice) + '</td></tr>' : ''),
     '</table>',
-    (schedule.meetUrl && !isCancel
-      ? '<p style="margin:14px 0"><a href="' + iaEscapeHtml_(schedule.meetUrl) + '" style="display:inline-block;background:#1d4ed8;color:#fff;text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:600;font-size:13px">Join ' + iaEscapeHtml_(meetLabel) + '</a></p>'
+    (safeMeetUrl && !isCancel
+      ? '<p style="margin:14px 0"><a href="' + iaEscapeHtml_(safeMeetUrl) + '" style="display:inline-block;background:#1d4ed8;color:#fff;text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:600;font-size:13px">Join ' + iaEscapeHtml_(meetLabel) + '</a></p>'
       : ''),
     (isCancel && cancelReason ? '<p style="color:#991b1b;font-size:13px"><strong>Reason:</strong> ' + iaEscapeHtml_(cancelReason) + '</p>' : ''),
     '<p style="color:#64748b;font-size:11px;margin-top:18px">Attached calendar invite (.ics) works with any email or calendar provider.</p>',
@@ -3215,9 +3364,17 @@ function readIaScheduleRows_(sheet) {
       interviewerEmail: unescapeCell_(values[r][15]),
       attendeeEmails: unescapeCell_(values[r][16]),
       externalEventId: String(values[r][17] || '').trim(),
-      calendarEventLink: String(values[r][18] || '').trim(),
+      calendarEventLink: iaSafeHttpUrl_(values[r][18]),
       meetingProvider: String(values[r][19] || 'none').trim(),
-      meetUrl: String(values[r][20] || '').trim(),
+      meetUrl: iaSafeHttpUrl_(values[r][20]),
+      meetStatus: iaSafeHttpUrl_(values[r][20])
+        ? 'ready'
+        : String(values[r][19] || '').trim() === 'google_meet_pending'
+          ? 'pending'
+          : String(values[r][19] || '').trim() === 'google_meet_failed'
+            ? 'failed'
+            : 'not_configured',
+      meetError: '',
       scheduleStatus: String(values[r][21] || 'Scheduled').trim(),
       inviteSentAt: normalizeTimestamp_(values[r][22]),
       icsUid: String(values[r][23] || '').trim(),
@@ -3489,6 +3646,13 @@ function iaCleanText_(val, maxLen) {
 
 function iaCleanMultiline_(val, maxLen) {
   return String(val == null ? '' : val).trim().slice(0, maxLen || 2000);
+}
+
+function iaSafeHttpUrl_(val) {
+  var s = String(val == null ? '' : val).trim();
+  if (!s) return '';
+  if (/^https?:\/\/\S+$/i.test(s)) return s.slice(0, 500);
+  return '';
 }
 
 function iaCleanUrl_(val) {

@@ -11,6 +11,7 @@ import {
   formatLocalDateKey,
   formatTimeInTimeZone,
 } from '../../utils/interviewTime';
+import { getMeetingStatusInfo } from '../../utils/interviewMeeting';
 
 interface InterviewCalendarViewProps {
   schedules: InterviewScheduleRecord[];
@@ -315,6 +316,32 @@ export function InterviewCalendarView({
                           <div className="text-[10px] text-slate-600 truncate">
                             {s.roundName} ({requirementMap.get(s.requirementId) || s.roundName})
                           </div>
+                          {(() => {
+                            const info = getMeetingStatusInfo(s);
+                            if (info.status === 'ready') {
+                              return (
+                                <div className="text-[10px] text-blue-700 font-medium flex items-center gap-1 mt-0.5 truncate">
+                                  <Video className="h-2.5 w-2.5 shrink-0" />
+                                  <span className="truncate">{info.label}</span>
+                                </div>
+                              );
+                            }
+                            if (info.status === 'pending') {
+                              return (
+                                <div className="text-[10px] text-amber-700 font-medium mt-0.5 truncate">
+                                  Meet Pending
+                                </div>
+                              );
+                            }
+                            if (info.status === 'failed') {
+                              return (
+                                <div className="text-[10px] text-red-700 font-medium mt-0.5 truncate">
+                                  Meet Failed
+                                </div>
+                              );
+                            }
+                            return null;
+                          })()}
                         </button>
                       );
                     })}
@@ -358,7 +385,19 @@ export function InterviewCalendarView({
                         >
                           <div className="flex items-center justify-between text-blue-900 font-semibold">
                             <span>{timeStr}</span>
-                            {s.meetUrl && <Video className="h-3 w-3 text-blue-700" />}
+                            {(() => {
+                              const info = getMeetingStatusInfo(s);
+                              if (info.status === 'ready') {
+                                return <Video className="h-3 w-3 text-blue-700" aria-label={info.label} />;
+                              }
+                              if (info.status === 'pending') {
+                                return <span className="text-[9px] font-semibold text-amber-700">Pending</span>;
+                              }
+                              if (info.status === 'failed') {
+                                return <span className="text-[9px] font-semibold text-red-700">Failed</span>;
+                              }
+                              return null;
+                            })()}
                           </div>
                           <p className="text-slate-900 font-medium truncate">{s.candidateName}</p>
                           <p className="text-[11px] text-slate-600 truncate">{s.roundName}</p>
@@ -443,18 +482,47 @@ export function InterviewCalendarView({
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
-                            {s.meetUrl && (s.scheduleStatus === 'Scheduled' || s.scheduleStatus === 'Rescheduled') && (
-                              <a
-                                href={s.meetUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                className="px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
-                              >
-                                <Video className="h-3.5 w-3.5" />
-                                <span>Join Meeting</span>
-                              </a>
-                            )}
+                            {(() => {
+                              const isActive =
+                                s.scheduleStatus === 'Scheduled' || s.scheduleStatus === 'Rescheduled';
+                              if (!isActive) return null;
+                              const info = getMeetingStatusInfo(s);
+                              if (info.status === 'ready') {
+                                return (
+                                  <a
+                                    href={info.safeUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                                  >
+                                    <Video className="h-3.5 w-3.5" />
+                                    <span>{info.buttonLabel}</span>
+                                  </a>
+                                );
+                              }
+                              if (info.status === 'pending') {
+                                return (
+                                  <span
+                                    title={info.description}
+                                    className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-medium"
+                                  >
+                                    {info.label}
+                                  </span>
+                                );
+                              }
+                              if (info.status === 'failed') {
+                                return (
+                                  <span
+                                    title={info.description}
+                                    className="px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-800 text-[11px] font-medium"
+                                  >
+                                    {info.label}
+                                  </span>
+                                );
+                              }
+                              return null;
+                            })()}
                             {!readOnly && (
                               <button
                                 type="button"

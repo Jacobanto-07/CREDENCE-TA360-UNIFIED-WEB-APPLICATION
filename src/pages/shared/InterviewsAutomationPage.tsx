@@ -44,6 +44,7 @@ import type {
   UpsertInterviewScheduleInput,
 } from '../../types/interviewAutomation';
 import { formatDateTimeRangeInTimeZone } from '../../utils/interviewTime';
+import { getMeetingStatusInfo } from '../../utils/interviewMeeting';
 
 interface InterviewsAutomationPageProps {
   mode: 'admin' | 'recruiter';
@@ -236,27 +237,52 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
     const actionWord = isReschedule ? 'rescheduled' : 'scheduled';
     const shouldHaveSent = input.sendInvites !== false;
     const delivery = result.inviteDelivery;
+    const meetInfo = getMeetingStatusInfo({
+      meetUrl: result.schedule.meetUrl,
+      meetingProvider: result.schedule.meetingProvider,
+      meetStatus: result.meetStatus ?? result.schedule.meetStatus,
+      meetError: result.meetError ?? result.schedule.meetError,
+      calendarProvider: result.schedule.calendarProvider,
+    });
+    const meetWarning =
+      meetInfo.status === 'pending'
+        ? ` ${meetInfo.description}`
+        : meetInfo.status === 'failed'
+          ? ` Google Meet link could not be generated: ${meetInfo.description}`
+          : '';
+    const meetSavedNote =
+      meetInfo.status === 'ready'
+        ? ` ${meetInfo.label} link saved and attached to invitations.`
+        : '';
 
-    if (!shouldHaveSent) {
-      setBanner(`Interview ${actionWord} (email invitations were not requested).`);
+    if (meetInfo.status === 'failed' || meetInfo.status === 'pending') {
+      const emailPart =
+        shouldHaveSent && delivery?.sent
+          ? ` Invitations sent via ${delivery.providerUsed}.`
+          : shouldHaveSent && delivery && !delivery.sent
+            ? ` Email invitations also failed: ${delivery.error || 'Unknown email dispatch error.'}`
+            : '';
+      setError(`Interview was ${actionWord}.${meetWarning}${emailPart}`);
+    } else if (!shouldHaveSent) {
+      setBanner(`Interview ${actionWord}.${meetSavedNote} Email invitations were not requested.`);
     } else if (delivery?.sent) {
       const recipientList = delivery.recipients.length
         ? delivery.recipients.join(', ')
         : 'candidate and interviewer';
       setBanner(
-        `Interview ${actionWord} and calendar invitations sent via ${delivery.providerUsed} to ${recipientList}.`
+        `Interview ${actionWord} and calendar invitations sent via ${delivery.providerUsed} to ${recipientList}.${meetSavedNote}`
       );
     } else if (delivery && !delivery.sent) {
       setError(
-        `Interview was ${actionWord}, but email invitations could NOT be sent: ${
+        `Interview was ${actionWord},${meetSavedNote} but email invitations could NOT be sent: ${
           delivery.error || 'Unknown email dispatch error.'
         }`
       );
     } else if (result.schedule.inviteSentAt) {
-      setBanner(`Interview ${actionWord} and calendar invitations sent.`);
+      setBanner(`Interview ${actionWord} and calendar invitations sent.${meetSavedNote}`);
     } else {
       setError(
-        `Interview was ${actionWord}, but email invitation delivery was not confirmed by the server. Verify Apps Script email permissions and quota.`
+        `Interview was ${actionWord},${meetSavedNote} but email invitation delivery was not confirmed by the server. Verify Apps Script email permissions and quota.`
       );
     }
 
@@ -541,22 +567,55 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
                                 <p className="text-[11px] text-slate-500 font-mono">{s.interviewerEmail}</p>
                               </td>
                               <td className="py-3.5 px-4">
-                                {s.meetUrl && isActive ? (
-                                  <a
-                                    href={s.meetUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium whitespace-nowrap"
-                                  >
-                                    <Video className="h-3.5 w-3.5" />
-                                    <span>Join</span>
-                                    <ExternalLink className="h-3 w-3 opacity-80" />
-                                  </a>
-                                ) : (
-                                  <span className="text-slate-500 capitalize">
-                                    {s.calendarProvider.replace('_', ' ')}
-                                  </span>
-                                )}
+                                {(() => {
+                                  const meetInfo = getMeetingStatusInfo(s);
+                                  if (meetInfo.status === 'ready' && isActive) {
+                                    return (
+                                      <a
+                                        href={meetInfo.safeUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium whitespace-nowrap"
+                                      >
+                                        <Video className="h-3.5 w-3.5" />
+                                        <span>{meetInfo.buttonLabel}</span>
+                                        <ExternalLink className="h-3 w-3 opacity-80" />
+                                      </a>
+                                    );
+                                  }
+                                  if (meetInfo.status === 'pending' && isActive) {
+                                    return (
+                                      <span
+                                        title={meetInfo.description}
+                                        className="inline-block px-2 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-medium whitespace-nowrap"
+                                      >
+                                        {meetInfo.label}
+                                      </span>
+                                    );
+                                  }
+                                  if (meetInfo.status === 'failed' && isActive) {
+                                    return (
+                                      <span
+                                        title={meetInfo.description}
+                                        className="inline-block px-2 py-1 rounded border border-red-200 bg-red-50 text-red-800 text-[11px] font-medium whitespace-nowrap"
+                                      >
+                                        {meetInfo.label}
+                                      </span>
+                                    );
+                                  }
+                                  if (meetInfo.status === 'ready' && !isActive) {
+                                    return (
+                                      <span className="text-slate-600 font-medium">
+                                        {meetInfo.label}
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <span className="text-slate-500 capitalize">
+                                      {s.calendarProvider.replace('_', ' ')}
+                                    </span>
+                                  );
+                                })()}
                               </td>
                               <td className="py-3.5 px-4">
                                 <span

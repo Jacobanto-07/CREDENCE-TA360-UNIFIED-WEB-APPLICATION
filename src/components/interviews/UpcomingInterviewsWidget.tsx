@@ -7,6 +7,7 @@ import { useTracker } from '../../context/TrackerContext';
 import { fetchInterviewSchedules } from '../../services/interviewAutomationApi';
 import type { InterviewScheduleRecord } from '../../types/interviewAutomation';
 import { formatShortDateTimeInTimeZone } from '../../utils/interviewTime';
+import { getMeetingStatusInfo } from '../../utils/interviewMeeting';
 
 interface UpcomingInterviewsWidgetProps {
   mode: 'admin' | 'recruiter';
@@ -14,13 +15,6 @@ interface UpcomingInterviewsWidgetProps {
 
 function formatShortDateTime(iso: string, timeZone: string): string {
   return formatShortDateTimeInTimeZone(iso, timeZone);
-}
-
-function meetingBadgeLabel(provider: string): string {
-  if (provider === 'google_meet') return 'Google Meet';
-  if (provider === 'microsoft_teams') return 'Microsoft Teams';
-  if (provider === 'custom') return 'Video Link';
-  return 'ICS Invite';
 }
 
 export function UpcomingInterviewsWidget({ mode }: UpcomingInterviewsWidgetProps) {
@@ -119,51 +113,63 @@ export function UpcomingInterviewsWidget({ mode }: UpcomingInterviewsWidgetProps
         </div>
       ) : (
         <div className="divide-y divide-slate-200">
-          {upcoming.map((item) => (
-            <div
-              key={item.scheduleId}
-              className="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70"
-            >
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-sm font-semibold text-slate-900 truncate">
-                    {item.candidateName}
+          {upcoming.map((item) => {
+            const meetInfo = getMeetingStatusInfo(item);
+            const badgeClass =
+              meetInfo.status === 'pending'
+                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                : meetInfo.status === 'failed'
+                  ? 'border-red-200 bg-red-50 text-red-800'
+                  : 'border-blue-200 bg-blue-50 text-blue-800';
+            return (
+              <div
+                key={item.scheduleId}
+                className="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-semibold text-slate-900 truncate">
+                      {item.candidateName}
+                    </p>
+                    <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700">
+                      {item.roundName}
+                    </span>
+                    <span
+                      title={meetInfo.description}
+                      className={`px-2 py-0.5 rounded border text-[11px] font-medium ${badgeClass}`}
+                    >
+                      {meetInfo.label}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1 font-mono">
+                    {formatShortDateTime(item.startTimeIso, item.timezone)} ({item.timezone}) · Interviewer: {item.interviewerName}
                   </p>
-                  <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700">
-                    {item.roundName}
-                  </span>
-                  <span className="px-2 py-0.5 rounded border border-blue-200 bg-blue-50 text-[11px] font-medium text-blue-800">
-                    {meetingBadgeLabel(item.meetingProvider)}
-                  </span>
                 </div>
-                <p className="text-xs text-slate-600 mt-1 font-mono">
-                  {formatShortDateTime(item.startTimeIso, item.timezone)} ({item.timezone}) · Interviewer: {item.interviewerName}
-                </p>
-              </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {item.meetUrl ? (
-                  <a
-                    href={item.meetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Video className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Join Meeting</span>
-                    <ExternalLink className="h-3 w-3 opacity-80" aria-hidden="true" />
-                  </a>
-                ) : (
-                  <Link
-                    to={targetPath}
-                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 whitespace-nowrap inline-flex items-center"
-                  >
-                    Manage
-                  </Link>
-                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  {meetInfo.status === 'ready' ? (
+                    <a
+                      href={meetInfo.safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{meetInfo.buttonLabel}</span>
+                      <ExternalLink className="h-3 w-3 opacity-80" aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <Link
+                      to={targetPath}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 whitespace-nowrap inline-flex items-center"
+                    >
+                      {isCompanyReadOnly ? 'View' : 'Manage'}
+                    </Link>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </section>

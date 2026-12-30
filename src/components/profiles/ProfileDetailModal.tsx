@@ -2,18 +2,25 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   AlertCircle,
+  AlertTriangle,
+  Calendar,
   CheckCircle2,
   ExternalLink,
   FileSignature,
   History,
   Loader2,
   Pencil,
+  Video,
   X,
 } from 'lucide-react';
 import { getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
+import { fetchInterviewSchedules } from '../../services/interviewAutomationApi';
 import { fetchProfileStageHistory } from '../../services/profileSubmissionApi';
+import type { InterviewScheduleRecord } from '../../types/interviewAutomation';
+import { getMeetingStatusInfo } from '../../utils/interviewMeeting';
+import { formatDateTimeRangeInTimeZone } from '../../utils/interviewTime';
 import type {
   InterviewStatus,
   OfferStatus,
@@ -81,6 +88,8 @@ export function ProfileDetailModal({
 
   const [history, setHistory] = useState<ProfileStageHistoryEntry[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [schedules, setSchedules] = useState<InterviewScheduleRecord[]>([]);
+  const [loadingSchedules, setLoadingSchedules] = useState(false);
 
   useEffect(() => {
     if (!profile) return;
@@ -95,6 +104,7 @@ export function ProfileDetailModal({
     let active = true;
     if (token) {
       setLoadingHistory(true);
+      setLoadingSchedules(true);
       fetchProfileStageHistory(token, profile.submissionId, companyScopeFilter)
         .then((items) => {
           if (active) setHistory(items);
@@ -104,6 +114,16 @@ export function ProfileDetailModal({
         })
         .finally(() => {
           if (active) setLoadingHistory(false);
+        });
+      fetchInterviewSchedules(token, profile.submissionId, companyScopeFilter)
+        .then((res) => {
+          if (active) setSchedules(res.schedules);
+        })
+        .catch(() => {
+          if (active) setSchedules([]);
+        })
+        .finally(() => {
+          if (active) setLoadingSchedules(false);
         });
     }
     return () => {
@@ -270,6 +290,87 @@ export function ProfileDetailModal({
               <p className="text-sm text-slate-800 mt-1 whitespace-pre-wrap">{profile.remarks}</p>
             </div>
           )}
+
+          {/* Scheduled Interviews & Google Meet Links */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-blue-700" aria-hidden="true" />
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Scheduled Interviews
+                </h3>
+              </div>
+              <Link
+                to={`${basePath}/interviews`}
+                onClick={onClose}
+                className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
+              >
+                Open Scheduler
+              </Link>
+            </div>
+
+            {loadingSchedules ? (
+              <p className="text-xs text-slate-500">Loading scheduled interviews...</p>
+            ) : schedules.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No scheduled interviews recorded for this candidate yet.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {schedules.map((s) => {
+                  const isActive =
+                    s.scheduleStatus === 'Scheduled' || s.scheduleStatus === 'Rescheduled';
+                  const meetInfo = getMeetingStatusInfo(s);
+                  return (
+                    <div
+                      key={s.scheduleId}
+                      className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900">{s.roundName}</span>
+                          <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700">
+                            {s.scheduleStatus}
+                          </span>
+                        </div>
+                        <p className="font-mono text-slate-600">
+                          {formatDateTimeRangeInTimeZone(s.startTimeIso, s.endTimeIso, s.timezone)}
+                        </p>
+                        <p className="text-slate-600">
+                          Interviewer: {s.interviewerName} ({s.interviewerEmail})
+                        </p>
+                        {isActive && meetInfo.status === 'pending' && (
+                          <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 inline-flex items-center gap-1 mt-1">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{meetInfo.description}</span>
+                          </p>
+                        )}
+                        {isActive && meetInfo.status === 'failed' && (
+                          <p className="text-red-800 bg-red-50 border border-red-200 rounded px-2 py-1 inline-flex items-center gap-1 mt-1">
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{meetInfo.description}</span>
+                          </p>
+                        )}
+                      </div>
+
+                      {isActive && meetInfo.status === 'ready' && (
+                        <a
+                          href={meetInfo.safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[34px] px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                        >
+                          <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{meetInfo.buttonLabel}</span>
+                          <ExternalLink className="h-3 w-3 opacity-80" aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           {/* Stage Update Form */}
           <form
