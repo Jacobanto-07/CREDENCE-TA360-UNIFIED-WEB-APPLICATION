@@ -15,6 +15,7 @@ import {
 interface InterviewCalendarViewProps {
   schedules: InterviewScheduleRecord[];
   requirementMap: Map<string, string>;
+  readOnly?: boolean;
   onScheduleClick: (schedule: InterviewScheduleRecord) => void;
   onNewSchedule: () => void;
 }
@@ -24,6 +25,7 @@ type CalendarViewMode = 'month' | 'week' | 'day';
 export function InterviewCalendarView({
   schedules,
   requirementMap,
+  readOnly = false,
   onScheduleClick,
   onNewSchedule,
 }: InterviewCalendarViewProps) {
@@ -229,14 +231,16 @@ export function InterviewCalendarView({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onNewSchedule}
-            className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Schedule</span>
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={onNewSchedule}
+              className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Schedule</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -293,10 +297,13 @@ export function InterviewCalendarView({
                         <button
                           key={s.scheduleId}
                           type="button"
-                          onClick={() => onScheduleClick(s)}
+                          disabled={readOnly}
+                          onClick={() => {
+                            if (!readOnly) onScheduleClick(s);
+                          }}
                           className={`w-full text-left p-1.5 rounded text-[11px] border transition-all truncate block ${
                             isActive
-                              ? 'border-blue-200 bg-blue-50/90 hover:bg-blue-100 text-blue-900 font-medium'
+                              ? `border-blue-200 bg-blue-50/90 ${readOnly ? 'cursor-default' : 'hover:bg-blue-100'} text-blue-900 font-medium`
                               : s.scheduleStatus === 'Completed'
                               ? 'border-emerald-200 bg-emerald-50/90 text-emerald-900'
                               : 'border-slate-200 bg-slate-100 text-slate-600 line-through'
@@ -343,8 +350,11 @@ export function InterviewCalendarView({
                         <button
                           key={s.scheduleId}
                           type="button"
-                          onClick={() => onScheduleClick(s)}
-                          className="w-full text-left p-2 rounded-lg border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-xs space-y-1"
+                          disabled={readOnly}
+                          onClick={() => {
+                            if (!readOnly) onScheduleClick(s);
+                          }}
+                          className={`w-full text-left p-2 rounded-lg border border-blue-200 bg-blue-50/70 ${readOnly ? 'cursor-default' : 'hover:bg-blue-100'} text-xs space-y-1`}
                         >
                           <div className="flex items-center justify-between text-blue-900 font-semibold">
                             <span>{timeStr}</span>
@@ -380,19 +390,23 @@ export function InterviewCalendarView({
                     </h3>
                     <p className="text-xs text-slate-500">{daySchedules.length} interview(s) booked on this day</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onNewSchedule}
-                    className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium"
-                  >
-                    Schedule Interview
-                  </button>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={onNewSchedule}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium"
+                    >
+                      Schedule Interview
+                    </button>
+                  )}
                 </div>
 
                 {daySchedules.length === 0 ? (
                   <div className="p-12 text-center space-y-2 bg-slate-50 rounded-xl border border-dashed border-slate-300">
                     <p className="text-sm font-medium text-slate-700">No interviews scheduled for this date</p>
-                    <p className="text-xs text-slate-500">Click Schedule Interview to book a slot with availability checks.</p>
+                    {!readOnly && (
+                      <p className="text-xs text-slate-500">Click Schedule Interview to book a slot with availability checks.</p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -403,8 +417,12 @@ export function InterviewCalendarView({
                       return (
                         <div
                           key={s.scheduleId}
-                          onClick={() => onScheduleClick(s)}
-                          className="p-4 rounded-xl border border-slate-200 bg-white hover:border-blue-300 cursor-pointer shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                          onClick={() => {
+                            if (!readOnly) onScheduleClick(s);
+                          }}
+                          className={`p-4 rounded-xl border border-slate-200 bg-white shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                            readOnly ? '' : 'hover:border-blue-300 cursor-pointer'
+                          }`}
                         >
                           <div className="space-y-1">
                             <div className="flex items-center gap-2">
@@ -437,16 +455,18 @@ export function InterviewCalendarView({
                                 <span>Join Meeting</span>
                               </a>
                             )}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onScheduleClick(s);
-                              }}
-                              className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
-                            >
-                              Details / Reschedule
-                            </button>
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onScheduleClick(s);
+                                }}
+                                className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+                              >
+                                Details / Reschedule
+                              </button>
+                            )}
                           </div>
                         </div>
                       );

@@ -370,9 +370,14 @@ function dispatchInterviewAutomationAction_(action, body) {
       });
     }
     if (action === 'tracker.followup.runScheduler') {
+      var iaSchedulerAdmin = requireIaAdmin_();
       return trackerJsonResponse_({
         success: true,
-        data: runScheduledFollowUpsInternal_(formatActorLabel_(requireIaAdmin_())),
+        data: runScheduledFollowUpsInternal_(
+          formatActorLabel_(iaSchedulerAdmin),
+          iaSchedulerAdmin,
+          body && body.companyId
+        ),
       });
     }
 
@@ -2716,33 +2721,43 @@ function runScheduledFollowUps() {
   return runScheduledFollowUpsInternal_('Scheduled Trigger');
 }
 
-function runScheduledFollowUpsInternal_(actorLabel) {
+function runScheduledFollowUpsInternal_(actorLabel, optAuth, optRequestedCompanyId) {
   var masterSs = getTrackerSpreadsheet_();
+  var companyScope =
+    optAuth && typeof resolveEffectiveCompanyScope_ === 'function'
+      ? resolveEffectiveCompanyScope_(optAuth, optRequestedCompanyId)
+      : '';
   var spreadsheets = [masterSs];
-  var seenIds = {};
-  if (masterSs && typeof masterSs.getId === 'function') {
-    seenIds[String(masterSs.getId())] = true;
-  }
 
-  if (typeof readClientWorkspacesMap_ === 'function' && typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.openById === 'function') {
-    try {
-      var wsMap = readClientWorkspacesMap_(masterSs);
-      for (var compKey in wsMap) {
-        if (!Object.prototype.hasOwnProperty.call(wsMap, compKey)) continue;
-        var ws = wsMap[compKey];
-        if (!ws || !ws.spreadsheetId || String(ws.status || '').toLowerCase() === 'inactive') continue;
-        var sid = String(ws.spreadsheetId).trim();
-        if (!sid || seenIds[sid]) continue;
-        seenIds[sid] = true;
-        try {
-          var clientSs = SpreadsheetApp.openById(sid);
-          if (clientSs) spreadsheets.push(clientSs);
-        } catch (_openErr) {
-          // Skip inaccessible tenant spreadsheet during scheduled batch.
+  if (optAuth && typeof getTenantSpreadsheetsForScope_ === 'function') {
+    var scopeInfo = getTenantSpreadsheetsForScope_(optAuth, companyScope, masterSs);
+    spreadsheets = scopeInfo && Array.isArray(scopeInfo.spreadsheets) ? scopeInfo.spreadsheets : [masterSs];
+  } else {
+    var seenIds = {};
+    if (masterSs && typeof masterSs.getId === 'function') {
+      seenIds[String(masterSs.getId())] = true;
+    }
+
+    if (typeof readClientWorkspacesMap_ === 'function' && typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.openById === 'function') {
+      try {
+        var wsMap = readClientWorkspacesMap_(masterSs);
+        for (var compKey in wsMap) {
+          if (!Object.prototype.hasOwnProperty.call(wsMap, compKey)) continue;
+          var ws = wsMap[compKey];
+          if (!ws || !ws.spreadsheetId || String(ws.status || '').toLowerCase() === 'inactive') continue;
+          var sid = String(ws.spreadsheetId).trim();
+          if (!sid || seenIds[sid]) continue;
+          seenIds[sid] = true;
+          try {
+            var clientSs = SpreadsheetApp.openById(sid);
+            if (clientSs) spreadsheets.push(clientSs);
+          } catch (_openErr) {
+            // Skip inaccessible tenant spreadsheet during scheduled batch.
+          }
         }
+      } catch (_wsErr) {
+        // Fall back to master spreadsheet only if workspace map is unavailable.
       }
-    } catch (_wsErr) {
-      // Fall back to master spreadsheet only if workspace map is unavailable.
     }
   }
 
@@ -2764,6 +2779,7 @@ function runScheduledFollowUpsInternal_(actorLabel) {
       if (!rule.enabled) continue;
       var ruleComp = String(rule.companyId || '').trim() || iaLegacyCompanyFallback_();
       if (!ruleComp) continue;
+      if (companyScope && ruleComp !== companyScope) continue;
       var delayMs = Math.max(0, Number(rule.delayMinutes || 0)) * 60000;
 
       for (var j = 0; j < profiles.length; j++) {

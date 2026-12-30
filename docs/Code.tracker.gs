@@ -3044,14 +3044,7 @@ function handleTrackerGetMonthlyTargets_(filters, auth) {
   var allowedRecruiterIds = null;
 
   if (auth) {
-    if (auth.role === TRACKER_ROLES.SUPER_ADMIN) {
-      effectiveCompanyId = requestedCompanyId;
-    } else {
-      if (requestedCompanyId && requestedCompanyId !== auth.companyId) {
-        throw trackerError_('FORBIDDEN', 'Cannot view monthly targets for another organization.');
-      }
-      effectiveCompanyId = auth.companyId;
-    }
+    effectiveCompanyId = resolveEffectiveCompanyScope_(auth, requestedCompanyId);
 
     if (isRecruiterRole_(auth.role)) {
       if (requestedRecruiterId && requestedRecruiterId !== auth.userId) {
@@ -3109,11 +3102,15 @@ function handleTrackerGetMonthlyTargets_(filters, auth) {
 
 function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
   var requestedRecruiterId = input && input.recruiterId ? String(input.recruiterId).trim() : '';
+  var requestedCompanyId = input && input.companyId ? String(input.companyId).trim() : '';
+  var scopedCompanyId = auth
+    ? resolveEffectiveCompanyScope_(auth, requestedCompanyId)
+    : requestedCompanyId;
   var masterSs = getTrackerSpreadsheet_();
   var usersSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
   var users = readUsersRows_(usersSheet);
 
-  if (auth && auth.role === TRACKER_ROLES.RECRUITER) {
+  if (auth && isRecruiterRole_(auth.role)) {
     if (requestedRecruiterId && requestedRecruiterId !== auth.userId) {
       throw trackerError_(
         'FORBIDDEN',
@@ -3142,6 +3139,12 @@ function handleTrackerGetRecruiterMonthlyPerformance_(input, auth) {
       throw trackerError_(
         'FORBIDDEN',
         'You do not have permission to view performance for this recruiter.'
+      );
+    }
+    if (scopedCompanyId && targetUser.companyId !== scopedCompanyId) {
+      throw trackerError_(
+        'FORBIDDEN',
+        'Recruiter does not belong to the selected organization.'
       );
     }
   }
@@ -4524,7 +4527,7 @@ function scopeTrackerStateForAuth_(fullState, auth, requestedCompanyId) {
       companies: allCompanies,
       activeCompanyId: filterCompId,
       users: fullState.users.filter(function (u) {
-        return u.companyId === filterCompId;
+        return u.companyId === filterCompId && u.role !== TRACKER_ROLES.SUPER_ADMIN;
       }),
       requirements: fullState.requirements.filter(function (r) {
         return r.companyId === filterCompId;
@@ -4565,7 +4568,7 @@ function scopeTrackerStateForAuth_(fullState, auth, requestedCompanyId) {
       companies: ownCompanies,
       activeCompanyId: companyId,
       users: fullState.users.filter(function (u) {
-        return u.companyId === companyId;
+        return u.companyId === companyId && u.role !== TRACKER_ROLES.SUPER_ADMIN;
       }),
       requirements: fullState.requirements.filter(function (r) {
         return r.companyId === companyId;
@@ -4793,7 +4796,9 @@ function readMonthlyTargetsRows_(sheet) {
       createdAt: normalizeTimestamp_(values[r][5]),
       updatedAt: normalizeTimestamp_(values[r][6]),
       updatedBy: unescapeCell_(values[r][7]),
-      companyId: String(values[r][8] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID,
+      companyId:
+        String(values[r][8] || '').trim() ||
+        (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID),
     });
   }
   return out;
@@ -4832,7 +4837,9 @@ function readSubmissionsRows_(sheet) {
       profilesSubmitted: Math.max(0, parseInt(values[r][4], 10) || 0),
       notes: unescapeCell_(values[r][5]),
       updatedAt: normalizeTimestamp_(values[r][6]),
-      companyId: String(values[r][7] || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID,
+      companyId:
+        String(values[r][7] || '').trim() ||
+        (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID),
     });
   }
   return out;

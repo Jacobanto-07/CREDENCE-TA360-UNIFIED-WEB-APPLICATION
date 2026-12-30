@@ -39,6 +39,7 @@ export function RequirementFormPage() {
     state,
     companies,
     selectedCompanyId,
+    isCompanyReadOnly,
     loading: trackerLoading,
     error: trackerError,
     backendSynced,
@@ -234,6 +235,13 @@ export function RequirementFormPage() {
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (isCompanyReadOnly) {
+      setFeedback({
+        type: 'error',
+        text: 'Read-only company inspection mode: switch back to All Companies before creating or modifying requirements.',
+      });
+      return;
+    }
     setFeedback(null);
 
     if (!jobTitle.trim() || !department.trim() || !location.trim()) {
@@ -362,6 +370,15 @@ export function RequirementFormPage() {
         aria-label={isEditMode ? 'Edit requirement form' : 'Create requirement form'}
         className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6"
       >
+        {isCompanyReadOnly && (
+          <div
+            role="status"
+            className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950"
+          >
+            Read-only company inspection mode is active. Switch back to All Companies in the top bar before creating or editing requirements.
+          </div>
+        )}
+
         {feedback && (
           <div
             role="status"
@@ -794,18 +811,20 @@ export function RequirementFormPage() {
             >
               Cancel
             </Link>
-            <button
-              type="submit"
-              disabled={saving}
-              className="min-h-[42px] px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
-            >
-              {isEditMode ? (
-                <Save className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <Plus className="h-4 w-4" aria-hidden="true" />
-              )}
-              <span>{isEditMode ? 'Save Changes' : 'Create Requirement'}</span>
-            </button>
+            {!isCompanyReadOnly && (
+              <button
+                type="submit"
+                disabled={saving}
+                className="min-h-[42px] px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
+              >
+                {isEditMode ? (
+                  <Save className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>{isEditMode ? 'Save Changes' : 'Create Requirement'}</span>
+              </button>
+            )}
           </div>
         </form>
       </section>

@@ -62,13 +62,18 @@ export async function fetchProfileSubmissions(
 
 export async function fetchProfileSubmissionById(
   token: string,
-  submissionId: string
+  submissionId: string,
+  companyId?: string
 ): Promise<{ profile: ProfileSubmission; history: ProfileStageHistoryEntry[] }> {
   requireToken(token);
   const res = await postAppsScriptTracker<{
     profile: ProfileSubmission;
     history: ProfileStageHistoryEntry[];
-  }>('tracker.profile.getById', { token, submissionId });
+  }>('tracker.profile.getById', {
+    token,
+    submissionId,
+    ...(companyId ? { companyId } : {}),
+  });
   return {
     profile: res.profile,
     history: Array.isArray(res.history) ? res.history : [],
@@ -77,7 +82,8 @@ export async function fetchProfileSubmissionById(
 
 export async function fetchProfilesByRequirement(
   token: string,
-  requirementId: string
+  requirementId: string,
+  companyId?: string
 ): Promise<{
   requirementId: string;
   counts: ProfileStageCounts;
@@ -88,7 +94,11 @@ export async function fetchProfilesByRequirement(
     requirementId: string;
     counts: ProfileStageCounts;
     profiles: ProfileSubmission[];
-  }>('tracker.profile.listByRequirement', { token, requirementId });
+  }>('tracker.profile.listByRequirement', {
+    token,
+    requirementId,
+    ...(companyId ? { companyId } : {}),
+  });
   return {
     requirementId: res.requirementId || requirementId,
     counts: res.counts,
@@ -119,13 +129,18 @@ export async function updateProfileStage(
 
 export async function fetchProfileStageHistory(
   token: string,
-  submissionId: string
+  submissionId: string,
+  companyId?: string
 ): Promise<ProfileStageHistoryEntry[]> {
   requireToken(token);
   const res = await postAppsScriptTracker<{
     submissionId: string;
     history: ProfileStageHistoryEntry[];
-  }>('tracker.profile.getStageHistory', { token, submissionId });
+  }>('tracker.profile.getStageHistory', {
+    token,
+    submissionId,
+    ...(companyId ? { companyId } : {}),
+  });
   return Array.isArray(res.history) ? res.history : [];
 }
 

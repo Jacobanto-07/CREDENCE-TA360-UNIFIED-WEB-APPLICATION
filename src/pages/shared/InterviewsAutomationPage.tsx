@@ -77,7 +77,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
   const location = useLocation();
   const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
   const { token, user, handleAuthFailure } = useAuth();
-  const { state, selectedCompanyId } = useTracker();
+  const { state, selectedCompanyId, isCompanyReadOnly } = useTracker();
   const companyScopeFilter = user?.role === 'SUPER_ADMIN' ? selectedCompanyId : undefined;
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('schedule');
@@ -117,6 +117,13 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
   useEffect(() => {
     document.title = `Interviews & Follow-up — ${portalLabel} | Credence TA360`;
   }, [portalLabel]);
+
+  useEffect(() => {
+    setSchedulerOpen(false);
+    setEditingSchedule(null);
+    setCancelTarget(null);
+    setCompleteTarget(null);
+  }, [companyScopeFilter]);
 
   const loadWorkspace = useCallback(async () => {
     if (!token) return;
@@ -184,7 +191,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
   }, [schedules, statusFilter, searchQuery, requirementMap]);
 
   async function handleConnectProvider(provider: CalendarProvider) {
-    if (!token) return;
+    if (!token || isCompanyReadOnly) return;
     setError(null);
     setBanner(null);
     try {
@@ -199,7 +206,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
   }
 
   async function handleDisconnectProvider(provider?: CalendarProvider) {
-    if (!token) return;
+    if (!token || isCompanyReadOnly) return;
     setError(null);
     setBanner(null);
     try {
@@ -215,6 +222,9 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
     input: UpsertInterviewScheduleInput,
     isReschedule: boolean
   ) {
+    if (isCompanyReadOnly) {
+      throw new Error('Company inspection view is read-only.');
+    }
     if (!token) return;
     setBanner(null);
     setError(null);
@@ -254,7 +264,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
   }
 
   async function handleConfirmCancel() {
-    if (!token || !cancelTarget) return;
+    if (!token || !cancelTarget || isCompanyReadOnly) return;
     setCancelling(true);
     setError(null);
     setBanner(null);
@@ -287,7 +297,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
   }
 
   async function handleConfirmComplete() {
-    if (!token || !completeTarget) return;
+    if (!token || !completeTarget || isCompanyReadOnly) return;
     setCompleting(true);
     setError(null);
     try {
@@ -331,17 +341,19 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
             <span>Refresh</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setEditingSchedule(null);
-              setSchedulerOpen(true);
-            }}
-            className="min-h-[40px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
-          >
-            <CalendarPlus className="h-4 w-4" aria-hidden="true" />
-            <span>Schedule Interview</span>
-          </button>
+          {!isCompanyReadOnly && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingSchedule(null);
+                setSchedulerOpen(true);
+              }}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <CalendarPlus className="h-4 w-4" aria-hidden="true" />
+              <span>Schedule Interview</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -401,6 +413,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
             connection={calendarConnection}
             capabilities={capabilities}
             busy={loading}
+            readOnly={isCompanyReadOnly}
             onConnect={handleConnectProvider}
             onDisconnect={handleDisconnectProvider}
           />
@@ -465,11 +478,14 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
               <InterviewCalendarView
                 schedules={filteredSchedules}
                 requirementMap={requirementMap}
+                readOnly={isCompanyReadOnly}
                 onScheduleClick={(s) => {
+                  if (isCompanyReadOnly) return;
                   setEditingSchedule(s);
                   setSchedulerOpen(true);
                 }}
                 onNewSchedule={() => {
+                  if (isCompanyReadOnly) return;
                   setEditingSchedule(null);
                   setSchedulerOpen(true);
                 }}
@@ -552,7 +568,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
                                 </span>
                               </td>
                               <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
-                                {isActive && (
+                                {isActive && !isCompanyReadOnly ? (
                                   <>
                                     <button
                                       type="button"
@@ -580,7 +596,9 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
                                       <span>Cancel</span>
                                     </button>
                                   </>
-                                )}
+                                ) : isCompanyReadOnly ? (
+                                  <span className="text-[11px] text-slate-400">Read-only</span>
+                                ) : null}
                               </td>
                             </tr>
                           );
@@ -597,6 +615,8 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
         <FollowupAutomationPanel
           token={token}
           isAdmin={isAdmin}
+          readOnly={isCompanyReadOnly}
+          companyId={companyScopeFilter}
           candidates={candidates}
           overview={followupOverview}
           onRefreshOverview={loadWorkspace}
@@ -604,7 +624,7 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
       ) : null}
 
       <InterviewSchedulerModal
-        open={schedulerOpen}
+        open={schedulerOpen && !isCompanyReadOnly}
         candidates={candidates}
         requirements={state.requirements}
         editingSchedule={editingSchedule}
@@ -613,7 +633,9 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
           setSchedulerOpen(false);
           setEditingSchedule(null);
         }}
-        onCheckAvailability={(input) => checkInterviewAvailability(token || '', input)}
+        onCheckAvailability={(input) =>
+          checkInterviewAvailability(token || '', { ...input, companyId: companyScopeFilter })
+        }
         onSave={handleSaveSchedule}
       />
 

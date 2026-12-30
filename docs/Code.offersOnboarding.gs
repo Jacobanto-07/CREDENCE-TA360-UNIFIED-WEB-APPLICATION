@@ -365,6 +365,7 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
     return !companyScope || (r.companyId || ooLegacyCompanyFallback_()) === companyScope;
   });
   var users = readUsersRows_(userSheet).filter(function (u) {
+    if (String(u.role || '').trim().toUpperCase() === 'SUPER_ADMIN') return false;
     return !companyScope || u.companyId === companyScope;
   });
 

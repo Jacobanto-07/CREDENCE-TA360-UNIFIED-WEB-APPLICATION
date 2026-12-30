@@ -262,6 +262,7 @@ export async function checkInterviewAvailability(
     submissionId?: string;
     interviewerEmail?: string;
     excludeScheduleId?: string;
+    companyId?: string;
   }
 ): Promise<AvailabilityCheckResult> {
   requireToken(token);
@@ -439,11 +440,15 @@ export async function sendManualFollowupMessage(
 }
 
 export async function runScheduledFollowupsNow(
-  token: string
+  token: string,
+  companyId?: string
 ): Promise<{ evaluated: number; dispatched: number; executedAt: string }> {
   requireToken(token);
   return postInterviewAutomationAction<{ evaluated: number; dispatched: number; executedAt: string }>(
     'tracker.followup.runScheduler',
-    { token }
+    {
+      token,
+      ...(companyId ? { companyId } : {}),
+    }
   );
 }

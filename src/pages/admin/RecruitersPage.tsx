@@ -1,30 +1,33 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useLocation } from 'react-router-dom';
-import { AlertCircle, Building2, CheckCircle2, Edit3, Plus, Trash2, X } from 'lucide-react';
+import { AlertCircle, Building2, CheckCircle2, Edit3, Eye, Plus, Trash2, X } from 'lucide-react';
 import { DeleteConfirmModal } from '../../components/tracker/DeleteConfirmModal';
 import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
-import { fetchTrackerState } from '../../services/trackerApi';
 import type { TrackerUser, UpsertUserRole, UserStatus } from '../../types/tracker';
 import {
   getMemberRoleDisplayLabel,
   isAdminManagerRole,
   isCredenceInternalUser,
   isRecruiterRole,
+  isSuperAdminRole,
   normalizeAuthRole,
   resolveCredenceCompanyId,
   toBackendUserRole,
 } from '../../utils/authAccess';
 
 export function RecruitersPage() {
-  const { user, token, hasRole, handleAuthFailure } = useAuth();
+  const { user, hasRole } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const isAdmin = hasRole(['SUPER_ADMIN', 'ADMIN_MANAGER']);
   const {
     state,
     companies,
     selectedCompanyId,
+    selectedCompany,
+    isInspectingCompany,
+    isCompanyReadOnly,
     saveUser,
     removeUser,
   } = useTracker();
@@ -36,7 +39,6 @@ export function RecruitersPage() {
     [companies]
   );
 
-  const [internalUsersOverride, setInternalUsersOverride] = useState<TrackerUser[] | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingOriginalRole, setEditingOriginalRole] = useState<UpsertUserRole | null>(null);
   const [name, setName] = useState('');
@@ -56,31 +58,26 @@ export function RecruitersPage() {
     [companies]
   );
 
-  const loadCredenceInternalUsers = useCallback(async () => {
-    if (!isSuperAdmin || !token) return;
-    try {
-      const res = await fetchTrackerState(token, 'ALL');
-      setInternalUsersOverride(res.state.users);
-    } catch (err) {
-      handleAuthFailure(err);
-    }
-  }, [isSuperAdmin, token, handleAuthFailure]);
+  useEffect(() => {
+    setEditingId(null);
+    setEditingOriginalRole(null);
+    setName('');
+    setEmail('');
+    setRole('Recruiter');
+    setStatus('Active');
+    setDeletingUser(null);
+    setDeleteError(null);
+    setFeedback(null);
+  }, [selectedCompanyId]);
 
   useEffect(() => {
-    if (!isSuperAdmin) {
-      setInternalUsersOverride(null);
-      return;
-    }
-    if (selectedCompanyId === 'ALL' || selectedCompanyId === credenceCompanyId) {
-      setInternalUsersOverride(null);
-      return;
-    }
-    void loadCredenceInternalUsers();
-  }, [isSuperAdmin, selectedCompanyId, credenceCompanyId, loadCredenceInternalUsers]);
-
-  useEffect(() => {
-    document.title = `${isSuperAdmin ? 'Credence Internal Team' : 'Recruiters'} — ${portalLabel} | Credence TA360`;
-  }, [portalLabel, isSuperAdmin]);
+    const titlePrefix = isSuperAdmin
+      ? isInspectingCompany
+        ? `${selectedCompany?.companyName || selectedCompanyId} Team`
+        : 'Credence Internal Team'
+      : 'Recruiters';
+    document.title = `${titlePrefix} — ${portalLabel} | Credence TA360`;
+  }, [portalLabel, isSuperAdmin, isInspectingCompany, selectedCompany, selectedCompanyId]);
 
   const assignedCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -103,6 +100,7 @@ export function RecruitersPage() {
   }
 
   function startEdit(u: TrackerUser) {
+    if (isCompanyReadOnly) return;
     const formRole = toBackendUserRole(u.storedRole ?? u.role);
     setEditingId(u.userId);
     setEditingOriginalRole(formRole);
@@ -116,6 +114,7 @@ export function RecruitersPage() {
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (isCompanyReadOnly) return;
     setFeedback(null);
 
     if (!name.trim() || !email.trim()) {
@@ -135,9 +134,6 @@ export function RecruitersPage() {
           ? { companyId: credenceCompanyId }
           : {}),
       });
-      if (isSuperAdmin && internalUsersOverride) {
-        await loadCredenceInternalUsers();
-      }
       setFeedback({
         type: 'success',
         text: editingId ? 'Team member updated.' : 'Credence team member added successfully.',
@@ -154,6 +150,7 @@ export function RecruitersPage() {
   }
 
   async function handleToggleStatus(u: TrackerUser) {
+    if (isCompanyReadOnly) return;
     const nextStatus: UserStatus = u.status === 'Active' ? 'Inactive' : 'Active';
     setFeedback(null);
     try {
@@ -167,9 +164,6 @@ export function RecruitersPage() {
           ? { companyId: credenceCompanyId }
           : {}),
       });
-      if (isSuperAdmin && internalUsersOverride) {
-        await loadCredenceInternalUsers();
-      }
       setFeedback({
         type: 'success',
         text: `${nextStatus === 'Active' ? 'Activated' : 'Deactivated'} ${u.name}.`,
@@ -186,12 +180,16 @@ export function RecruitersPage() {
     if (!isSuperAdmin) {
       return state.users;
     }
-    const sourceUsers = internalUsersOverride ?? state.users;
-    return sourceUsers.filter((u) => isCredenceInternalUser(u, companies));
-  }, [state.users, internalUsersOverride, isSuperAdmin, companies]);
+    if (isInspectingCompany) {
+      return state.users.filter(
+        (u) => u.companyId === selectedCompanyId && !isSuperAdminRole(u.role)
+      );
+    }
+    return state.users.filter((u) => isCredenceInternalUser(u, companies));
+  }, [state.users, isSuperAdmin, isInspectingCompany, selectedCompanyId, companies]);
 
   async function handleDeleteConfirm() {
-    if (!deletingUser) return;
+    if (!deletingUser || isCompanyReadOnly) return;
     setDeleting(true);
     setDeleteError(null);
     try {
@@ -199,9 +197,6 @@ export function RecruitersPage() {
         deletingUser.userId,
         isSuperAdmin ? deletingUser.companyId || credenceCompanyId : deletingUser.companyId
       );
-      if (isSuperAdmin && internalUsersOverride) {
-        await loadCredenceInternalUsers();
-      }
       setFeedback({
         type: 'success',
         text: `Deleted team member "${deletingUser.name}".`,
@@ -214,19 +209,34 @@ export function RecruitersPage() {
     }
   }
 
+  const displayedCompanyId = isInspectingCompany ? selectedCompanyId : credenceCompanyId;
+  const displayedCompanyName =
+    companyNameMap.get(displayedCompanyId) ||
+    (isInspectingCompany ? displayedCompanyId : 'Credence Bright Labs');
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {isSuperAdmin ? 'Credence Internal Employees' : 'Team Directory'}
+            {isSuperAdmin
+              ? isInspectingCompany
+                ? 'Company Account Team (Read-Only)'
+                : 'Credence Internal Employees'
+              : 'Team Directory'}
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight mt-1">
-            {isSuperAdmin ? 'Users & Recruiters' : 'Recruiters & Team Access'}
+            {isSuperAdmin
+              ? isInspectingCompany
+                ? `${displayedCompanyName} Team`
+                : 'Users & Recruiters'
+              : 'Recruiters & Team Access'}
           </h1>
           {isSuperAdmin && (
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Manage Credence Bright Labs internal employees here. Client company teams are managed from Clients → Manage Team.
+              {isInspectingCompany
+                ? 'Showing only recruiters, Admins, and Managers belonging to this selected company in read-only inspection mode.'
+                : 'Manage Credence Bright Labs internal employees here. Client company teams are managed from Clients → Manage Team.'}
             </p>
           )}
         </div>
@@ -235,141 +245,153 @@ export function RecruitersPage() {
           <div className="flex items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 shadow-xs">
             <Building2 className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
             <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              {companyNameMap.get(credenceCompanyId) || 'Credence Bright Labs'}
+              {displayedCompanyName}
             </span>
             <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              ({credenceCompanyId})
+              ({displayedCompanyId})
             </span>
           </div>
         )}
       </div>
 
-      <section
-        aria-label={editingId ? 'Edit team member' : 'Add recruiter'}
-        className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6"
-      >
-        <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200">
-          <h2 className="font-display text-base font-semibold text-slate-900">
-            {editingId
-              ? 'Edit Team Member'
-              : isSuperAdmin
-                ? 'Add Recruiter / Admin / Manager'
-                : 'Add Recruiter'}
-          </h2>
-          {editingId && (
-            <button
-              type="button"
-              onClick={resetForm}
-              className="min-h-[34px] px-3 py-1 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1"
-            >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Cancel</span>
-            </button>
-          )}
-        </div>
-
-        {feedback && (
-          <div
-            role="status"
-            className={`mt-4 rounded-xl border p-3.5 text-xs flex items-center gap-2.5 ${
-              feedback.type === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                : 'border-red-200 bg-red-50 text-red-900'
-            }`}
-          >
-            {feedback.type === 'success' ? (
-              <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
-            ) : (
-              <AlertCircle className="h-4 w-4 text-red-700 shrink-0" aria-hidden="true" />
-            )}
-            <span>{feedback.text}</span>
-          </div>
-        )}
-
-        <form
-          onSubmit={handleSubmit}
-          className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end"
+      {isCompanyReadOnly ? (
+        <section
+          aria-label="Read-only company team inspection notice"
+          className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 p-4 flex items-center gap-3 text-xs text-amber-950 dark:text-amber-200"
         >
-          <div>
-            <label htmlFor="user-name" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Full Name <span className="text-red-600">*</span>
-            </label>
-            <input
-              id="user-name"
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Ananya Verma"
-              className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-            />
+          <Eye className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
+          <span>
+            Read-only company view: adding, editing, activating, deactivating, or deleting team members is disabled while inspecting {displayedCompanyName}. Switch back to All Companies to manage Credence internal staff or use Clients → Manage Team.
+          </span>
+        </section>
+      ) : (
+        <section
+          aria-label={editingId ? 'Edit team member' : 'Add recruiter'}
+          className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6"
+        >
+          <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200">
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              {editingId
+                ? 'Edit Team Member'
+                : isSuperAdmin
+                  ? 'Add Recruiter / Admin / Manager'
+                  : 'Add Recruiter'}
+            </h2>
+            {editingId && (
+              <button
+                type="button"
+                onClick={resetForm}
+                className="min-h-[34px] px-3 py-1 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cancel</span>
+              </button>
+            )}
           </div>
 
-          <div>
-            <label htmlFor="user-email" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Email <span className="text-red-600">*</span>
-            </label>
-            <input
-              id="user-email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="ananya@company.com"
-              className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="user-role" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Role
-            </label>
-            <select
-              id="user-role"
-              value={role}
-              disabled={Boolean(editingId && editingOriginalRole === 'SUPER_ADMIN')}
-              onChange={(e) => setRole(e.target.value as UpsertUserRole)}
-              className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+          {feedback && (
+            <div
+              role="status"
+              className={`mt-4 rounded-xl border p-3.5 text-xs flex items-center gap-2.5 ${
+                feedback.type === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-red-200 bg-red-50 text-red-900'
+              }`}
             >
-              <option value="Recruiter">Recruiter</option>
-              {isSuperAdmin && <option value="Manager">Manager</option>}
-              {isSuperAdmin && <option value="Admin">Admin</option>}
-              {isSuperAdmin && (
-                <option
-                  value="SUPER_ADMIN"
-                  disabled={!editingId || editingOriginalRole !== 'SUPER_ADMIN'}
-                >
-                  Super Admin (SUPER_ADMIN)
-                </option>
+              {feedback.type === 'success' ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="h-4 w-4 text-red-700 shrink-0" aria-hidden="true" />
               )}
-            </select>
-          </div>
+              <span>{feedback.text}</span>
+            </div>
+          )}
 
-          <div>
-            <label htmlFor="user-status" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Status
-            </label>
-            <select
-              id="user-status"
-              value={status}
-              onChange={(e) => setStatus(e.target.value as UserStatus)}
-              className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-            >
-              <option value="Active">Active</option>
-              <option value="Inactive">Inactive</option>
-            </select>
-          </div>
-
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+          <form
+            onSubmit={handleSubmit}
+            className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end"
           >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            <span>{editingId ? 'Update' : 'Add Member'}</span>
-          </button>
-        </form>
-      </section>
+            <div>
+              <label htmlFor="user-name" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Full Name <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="user-name"
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Ananya Verma"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="user-email" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Email <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="user-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="ananya@company.com"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="user-role" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Role
+              </label>
+              <select
+                id="user-role"
+                value={role}
+                disabled={Boolean(editingId && editingOriginalRole === 'SUPER_ADMIN')}
+                onChange={(e) => setRole(e.target.value as UpsertUserRole)}
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+              >
+                <option value="Recruiter">Recruiter</option>
+                {isSuperAdmin && <option value="Manager">Manager</option>}
+                {isSuperAdmin && <option value="Admin">Admin</option>}
+                {isSuperAdmin && (
+                  <option
+                    value="SUPER_ADMIN"
+                    disabled={!editingId || editingOriginalRole !== 'SUPER_ADMIN'}
+                  >
+                    Super Admin (SUPER_ADMIN)
+                  </option>
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="user-status" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Status
+              </label>
+              <select
+                id="user-status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as UserStatus)}
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+              >
+                <option value="Active">Active</option>
+                <option value="Inactive">Inactive</option>
+              </select>
+            </div>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>{editingId ? 'Update' : 'Add Member'}</span>
+            </button>
+          </form>
+        </section>
+      )}
 
       <section
         aria-label="Team members table"
@@ -395,7 +417,9 @@ export function RecruitersPage() {
                     className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400"
                   >
                     {isSuperAdmin
-                      ? 'No Credence internal team members found.'
+                      ? isInspectingCompany
+                        ? `No team members found for ${displayedCompanyName}.`
+                        : 'No Credence internal team members found.'
                       : 'No team members found for this organization.'}
                   </td>
                 </tr>
@@ -434,6 +458,9 @@ export function RecruitersPage() {
                     </td>
                     <td className="py-3.5 px-6 text-right whitespace-nowrap">
                       {(() => {
+                        if (isCompanyReadOnly) {
+                          return <span className="text-xs text-slate-400">Read-only</span>;
+                        }
                         const targetCanonicalRole = normalizeAuthRole(u.role);
                         const isTargetSuperAdmin = targetCanonicalRole === 'SUPER_ADMIN';
                         const isSelf = user?.id === u.userId;

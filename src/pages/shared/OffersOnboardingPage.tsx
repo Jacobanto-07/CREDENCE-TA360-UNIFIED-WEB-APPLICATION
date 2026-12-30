@@ -100,7 +100,8 @@ const EMPTY_WORKSPACE: OffersOnboardingWorkspace = {
 export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   const isAdmin = mode === 'admin';
   const { token, user, handleAuthFailure } = useAuth();
-  const { selectedCompanyId } = useTracker();
+  const { selectedCompanyId, isCompanyReadOnly } = useTracker();
+  const canMutate = !isCompanyReadOnly;
   const companyScopeFilter = user?.role === 'SUPER_ADMIN' ? selectedCompanyId : undefined;
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedSubmissionId = searchParams.get('submissionId')?.trim() || '';
@@ -159,6 +160,14 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  useEffect(() => {
+    setInterviewRow(null);
+    setOfferModalOpen(false);
+    setEditingOffer(null);
+    setDocumentsRow(null);
+    setOnboardingRow(null);
+  }, [companyScopeFilter]);
 
   useEffect(() => {
     if (linkedSubmissionId) {
@@ -315,6 +324,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   );
 
   async function handleSaveInterview(input: UpsertInterviewInput) {
+    if (!canMutate) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const saved = await upsertInterviewRecord(token, input);
     setWorkspace((prev) => {
@@ -344,6 +354,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   }
 
   async function handleSaveOffer(input: SaveOfferInput): Promise<OfferRecord> {
+    if (!canMutate) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const res = await saveOfferRecord(token, input);
     mergeOfferMutation(res.offer, res.auditHistory);
@@ -351,6 +362,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   }
 
   async function handleSubmitOfferForApproval(offerId: string, notes?: string): Promise<OfferRecord> {
+    if (!canMutate) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const res = await submitOfferForApproval(token, offerId, notes);
     mergeOfferMutation(res.offer, res.auditHistory);
@@ -358,6 +370,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   }
 
   async function handleApproveOffer(offerId: string, notes?: string): Promise<OfferRecord> {
+    if (!canMutate) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const res = await approveOffer(token, offerId, notes);
     mergeOfferMutation(res.offer, res.auditHistory);
@@ -365,6 +378,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   }
 
   async function handleRejectOffer(offerId: string, notes: string): Promise<OfferRecord> {
+    if (!canMutate) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const res = await rejectOffer(token, offerId, notes);
     mergeOfferMutation(res.offer, res.auditHistory);
@@ -372,6 +386,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   }
 
   async function handleGeneratePdf(offerId: string): Promise<OfferRecord> {
+    if (!canMutate) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const res = await generateOfferLetterPdf(token, offerId);
     mergeOfferMutation(res.offer, res.auditHistory);
@@ -379,6 +394,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   }
 
   async function handleMarkSent(offerId: string, notes?: string): Promise<OfferRecord> {
+    if (!canMutate) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const res = await markOfferAsSent(token, offerId, notes);
     mergeOfferMutation(res.offer, res.auditHistory);
@@ -390,6 +406,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
     response: CandidateOfferResponse,
     notes?: string
   ): Promise<OfferRecord> {
+    if (!canMutate) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const res = await recordCandidateOfferResponse(token, offerId, response, notes);
     mergeOfferMutation(res.offer, res.auditHistory);
@@ -397,6 +414,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   }
 
   async function handleSaveDocument(input: UpsertDocumentInput) {
+    if (!canMutate) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const saved = await upsertOnboardingDocument(token, input);
     setWorkspace((prev) => {
@@ -408,6 +426,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
   }
 
   async function handleSaveOnboarding(input: UpsertOnboardingInput) {
+    if (!canMutate) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const saved = await upsertEmployeeOnboarding(token, input);
     setWorkspace((prev) => {
@@ -539,7 +558,7 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
             <span>Refresh</span>
           </button>
 
-          {isAdmin && (
+          {isAdmin && canMutate && (
             <button
               type="button"
               disabled={moduleMissing || workspace.candidates.length === 0}
@@ -556,6 +575,15 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
           )}
         </div>
       </div>
+
+      {isCompanyReadOnly && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+        >
+          Read-only inspection mode: Offers, interviews, documents, and onboarding records for this client company cannot be modified.
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {banner && (
@@ -925,49 +953,53 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
                       </td>
 
                       <td className="py-3.5 px-4 text-right">
-                        <div className="inline-flex flex-wrap justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setInterviewRow(row)}
-                            className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
-                          >
-                            Interview
-                          </button>
-
-                          {isAdmin && (
+                        {canMutate ? (
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => {
-                                setEditingOffer(row.latestOffer);
-                                setOfferInitialSubmissionId(row.candidate.submissionId);
-                                setOfferModalOpen(true);
-                              }}
-                              className="h-8 px-2.5 rounded-lg border border-slate-900 bg-slate-900 hover:bg-slate-800 text-xs font-medium text-white"
+                              onClick={() => setInterviewRow(row)}
+                              className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
                             >
-                              {row.latestOffer ? 'Offer' : 'Create Offer'}
+                              Interview
                             </button>
-                          )}
 
-                          {row.isAccepted && row.latestOffer && (
-                            <button
-                              type="button"
-                              onClick={() => setDocumentsRow(row)}
-                              className="h-8 px-2.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-900"
-                            >
-                              Documents
-                            </button>
-                          )}
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingOffer(row.latestOffer);
+                                  setOfferInitialSubmissionId(row.candidate.submissionId);
+                                  setOfferModalOpen(true);
+                                }}
+                                className="h-8 px-2.5 rounded-lg border border-slate-900 bg-slate-900 hover:bg-slate-800 text-xs font-medium text-white"
+                              >
+                                {row.latestOffer ? 'Offer' : 'Create Offer'}
+                              </button>
+                            )}
 
-                          {isAdmin && row.isAccepted && row.latestOffer && (
-                            <button
-                              type="button"
-                              onClick={() => setOnboardingRow(row)}
-                              className="h-8 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-medium text-emerald-900"
-                            >
-                              Onboarding
-                            </button>
-                          )}
-                        </div>
+                            {row.isAccepted && row.latestOffer && (
+                              <button
+                                type="button"
+                                onClick={() => setDocumentsRow(row)}
+                                className="h-8 px-2.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-900"
+                              >
+                                Documents
+                              </button>
+                            )}
+
+                            {isAdmin && row.isAccepted && row.latestOffer && (
+                              <button
+                                type="button"
+                                onClick={() => setOnboardingRow(row)}
+                                className="h-8 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-medium text-emerald-900"
+                              >
+                                Onboarding
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400">Read-only</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -979,17 +1011,19 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
       </div>
 
       {/* Modals */}
-      <InterviewModal
-        open={Boolean(activeInterviewRow)}
-        candidate={activeInterviewRow?.candidate ?? null}
-        requirementTitle={activeInterviewRow?.requirementTitle ?? ''}
-        interviews={activeInterviewRow?.interviews ?? []}
-        editingInterview={activeInterviewRow?.latestInterview ?? null}
-        onClose={() => setInterviewRow(null)}
-        onSave={handleSaveInterview}
-      />
+      {canMutate && (
+        <InterviewModal
+          open={Boolean(activeInterviewRow)}
+          candidate={activeInterviewRow?.candidate ?? null}
+          requirementTitle={activeInterviewRow?.requirementTitle ?? ''}
+          interviews={activeInterviewRow?.interviews ?? []}
+          editingInterview={activeInterviewRow?.latestInterview ?? null}
+          onClose={() => setInterviewRow(null)}
+          onSave={handleSaveInterview}
+        />
+      )}
 
-      {isAdmin && (
+      {isAdmin && canMutate && (
         <OfferFormModal
           open={offerModalOpen}
           candidates={workspace.candidates}
@@ -1010,17 +1044,19 @@ export function OffersOnboardingPage({ mode }: OffersOnboardingPageProps) {
         />
       )}
 
-      <DocumentsModal
-        open={Boolean(activeDocumentsRow)}
-        isAdmin={isAdmin}
-        candidate={activeDocumentsRow?.candidate ?? null}
-        offer={activeDocumentsRow?.latestOffer ?? null}
-        documents={activeDocumentsRow?.documents ?? []}
-        onClose={() => setDocumentsRow(null)}
-        onSaveDocument={handleSaveDocument}
-      />
+      {canMutate && (
+        <DocumentsModal
+          open={Boolean(activeDocumentsRow)}
+          isAdmin={isAdmin}
+          candidate={activeDocumentsRow?.candidate ?? null}
+          offer={activeDocumentsRow?.latestOffer ?? null}
+          documents={activeDocumentsRow?.documents ?? []}
+          onClose={() => setDocumentsRow(null)}
+          onSaveDocument={handleSaveDocument}
+        />
+      )}
 
-      {isAdmin && (
+      {isAdmin && canMutate && (
         <OnboardingModal
           open={Boolean(activeOnboardingRow)}
           candidate={activeOnboardingRow?.candidate ?? null}

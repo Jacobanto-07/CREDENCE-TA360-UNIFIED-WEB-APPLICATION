@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -41,8 +41,12 @@ export function DashboardResumeSearchCard({
   const navigate = useNavigate();
   const location = useLocation();
   const basePath = getWorkspaceBasePath(location.pathname);
-  const { token, handleAuthFailure } = useAuth();
-  const { state } = useTracker();
+  const { token, user, handleAuthFailure } = useAuth();
+  const { state, selectedCompanyId, isCompanyReadOnly } = useTracker();
+  const companyScopeFilter =
+    user?.role === 'SUPER_ADMIN' && selectedCompanyId !== 'ALL'
+      ? selectedCompanyId
+      : undefined;
 
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -50,6 +54,12 @@ export function DashboardResumeSearchCard({
   const [result, setResult] = useState<CandidateMatchResponse | null>(null);
   const [detailProfile, setDetailProfile] = useState<ProfileSubmission | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(false);
+
+  useEffect(() => {
+    setResult(null);
+    setDetailProfile(null);
+    setError(null);
+  }, [selectedCompanyId]);
 
   const recruiterNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -86,6 +96,7 @@ export function DashboardResumeSearchCard({
       const response = await matchCandidates(token, {
         mode: 'keyword',
         query: trimmed,
+        companyId: companyScopeFilter,
         refreshCache,
       });
       setResult(response);
@@ -117,7 +128,7 @@ export function DashboardResumeSearchCard({
     setLoadingProfile(true);
     setError(null);
     try {
-      const res = await fetchProfileSubmissionById(token, match.submissionId);
+      const res = await fetchProfileSubmissionById(token, match.submissionId, companyScopeFilter);
       setDetailProfile(res.profile);
     } catch (err) {
       handleAuthFailure(err);
@@ -282,6 +293,7 @@ export function DashboardResumeSearchCard({
       {detailProfile && (
         <ProfileDetailModal
           profile={detailProfile}
+          readOnly={isCompanyReadOnly}
           recruiterName={
             recruiterNameMap.get(detailProfile.recruiterId) ?? detailProfile.recruiterId
           }

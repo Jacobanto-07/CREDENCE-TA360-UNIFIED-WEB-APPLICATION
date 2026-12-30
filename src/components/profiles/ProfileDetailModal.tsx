@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
+import { useTracker } from '../../context/TrackerContext';
 import { fetchProfileStageHistory } from '../../services/profileSubmissionApi';
 import type {
   InterviewStatus,
@@ -39,6 +40,7 @@ interface ProfileDetailModalProps {
   profile: ProfileSubmission | null;
   recruiterName: string;
   requirementTitle: string;
+  readOnly?: boolean;
   onClose: () => void;
   onEdit: (profile: ProfileSubmission) => void;
   onUpdateStage: (
@@ -50,14 +52,21 @@ export function ProfileDetailModal({
   profile,
   recruiterName,
   requirementTitle,
+  readOnly = false,
   onClose,
   onEdit,
   onUpdateStage,
 }: ProfileDetailModalProps) {
   const { token, user, hasRole } = useAuth();
+  const { selectedCompanyId, isCompanyReadOnly } = useTracker();
   const location = useLocation();
   const basePath = getWorkspaceBasePath(location.pathname);
   const canManageOffers = hasRole(['SUPER_ADMIN', 'ADMIN_MANAGER']);
+  const effectiveReadOnly = Boolean(readOnly || isCompanyReadOnly);
+  const companyScopeFilter =
+    user?.role === 'SUPER_ADMIN' && selectedCompanyId !== 'ALL'
+      ? selectedCompanyId
+      : undefined;
   const [shortlistStatus, setShortlistStatus] = useState<ShortlistStatus>('Pending');
   const [interviewStatus, setInterviewStatus] = useState<InterviewStatus>('Pending');
   const [selectionStatus, setSelectionStatus] = useState<SelectionStatus>('Pending');
@@ -86,7 +95,7 @@ export function ProfileDetailModal({
     let active = true;
     if (token) {
       setLoadingHistory(true);
-      fetchProfileStageHistory(token, profile.submissionId)
+      fetchProfileStageHistory(token, profile.submissionId, companyScopeFilter)
         .then((items) => {
           if (active) setHistory(items);
         })
@@ -100,7 +109,7 @@ export function ProfileDetailModal({
     return () => {
       active = false;
     };
-  }, [profile, token]);
+  }, [profile, token, companyScopeFilter]);
 
   if (!profile) return null;
 
@@ -109,7 +118,7 @@ export function ProfileDetailModal({
 
   async function handleSaveStage(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!profile) return;
+    if (!profile || effectiveReadOnly) return;
     setStageFeedback(null);
     setSavingStage(true);
     try {
@@ -169,14 +178,16 @@ export function ProfileDetailModal({
               <FileSignature className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{canManageOffers ? 'Offers & Onboarding' : 'Interview & Documents'}</span>
             </Link>
-            <button
-              type="button"
-              onClick={() => onEdit(profile)}
-              className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
-            >
-              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Edit Profile</span>
-            </button>
+            {!effectiveReadOnly && (
+              <button
+                type="button"
+                onClick={() => onEdit(profile)}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
+              >
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Edit Profile</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -270,7 +281,9 @@ export function ProfileDetailModal({
                 Recruitment Stage Status
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Each stage is tracked independently. Changes are recorded with timestamps.
+                {effectiveReadOnly
+                  ? 'Read-only inspection view of current candidate recruitment stages.'
+                  : 'Each stage is tracked independently. Changes are recorded with timestamps.'}
               </p>
             </div>
 
@@ -302,9 +315,10 @@ export function ProfileDetailModal({
                 </label>
                 <select
                   id="stage-shortlist"
+                  disabled={effectiveReadOnly}
                   value={shortlistStatus}
                   onChange={(e) => setShortlistStatus(e.target.value as ShortlistStatus)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
                 >
                   {SHORTLIST_STATUS_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
@@ -323,9 +337,10 @@ export function ProfileDetailModal({
                 </label>
                 <select
                   id="stage-interview"
+                  disabled={effectiveReadOnly}
                   value={interviewStatus}
                   onChange={(e) => setInterviewStatus(e.target.value as InterviewStatus)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
                 >
                   {INTERVIEW_STATUS_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
@@ -344,9 +359,10 @@ export function ProfileDetailModal({
                 </label>
                 <select
                   id="stage-selection"
+                  disabled={effectiveReadOnly}
                   value={selectionStatus}
                   onChange={(e) => setSelectionStatus(e.target.value as SelectionStatus)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
                 >
                   {SELECTION_STATUS_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
@@ -365,9 +381,10 @@ export function ProfileDetailModal({
                 </label>
                 <select
                   id="stage-offer"
+                  disabled={effectiveReadOnly}
                   value={offerStatus}
                   onChange={(e) => setOfferStatus(e.target.value as OfferStatus)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
                 >
                   {OFFER_STATUS_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
@@ -387,40 +404,45 @@ export function ProfileDetailModal({
                 <input
                   id="stage-doj"
                   type="date"
+                  disabled={effectiveReadOnly}
                   value={doj}
                   onChange={(e) => setDoj(e.target.value)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-mono text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
                 />
               </div>
 
-              <div className="sm:col-span-2 lg:col-span-1">
-                <label
-                  htmlFor="stage-notes"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+              {!effectiveReadOnly && (
+                <div className="sm:col-span-2 lg:col-span-1">
+                  <label
+                    htmlFor="stage-notes"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Update Note (Optional)
+                  </label>
+                  <input
+                    id="stage-notes"
+                    type="text"
+                    value={stageNotes}
+                    onChange={(e) => setStageNotes(e.target.value)}
+                    placeholder="Reason or feedback"
+                    className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                  />
+                </div>
+              )}
+            </div>
+
+            {!effectiveReadOnly && (
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingStage}
+                  className="min-h-[38px] px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-2 disabled:opacity-50"
                 >
-                  Update Note (Optional)
-                </label>
-                <input
-                  id="stage-notes"
-                  type="text"
-                  value={stageNotes}
-                  onChange={(e) => setStageNotes(e.target.value)}
-                  placeholder="Reason or feedback"
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-                />
+                  {savingStage && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                  <span>Save Stage Update</span>
+                </button>
               </div>
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={savingStage}
-                className="min-h-[38px] px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-2 disabled:opacity-50"
-              >
-                {savingStage && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                <span>Save Stage Update</span>
-              </button>
-            </div>
+            )}
           </form>
 
           {/* Stage Change History */}

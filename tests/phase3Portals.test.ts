@@ -181,3 +181,27 @@ test('getActiveRecruiters includes canonical RECRUITER and safely handles legacy
     ['U1', 'U2']
   );
 });
+
+test('Super Admin company inspection enforces read-only guards across shared portal pages and widgets', () => {
+  for (const relPath of [
+    'src/pages/admin/AdminDashboardPage.tsx',
+    'src/pages/admin/RequirementsPage.tsx',
+    'src/pages/admin/RequirementFormPage.tsx',
+    'src/pages/shared/RequirementDetailsPage.tsx',
+    'src/pages/shared/ProfileSubmissionsPage.tsx',
+    'src/pages/shared/InterviewsAutomationPage.tsx',
+    'src/pages/shared/OffersOnboardingPage.tsx',
+  ]) {
+    assert.match(read(relPath), /isCompanyReadOnly/, `Expected isCompanyReadOnly check in ${relPath}`);
+  }
+
+  for (const relPath of [
+    'src/components/profiles/ProfileDetailModal.tsx',
+    'src/components/profiles/RequirementMatchModal.tsx',
+    'src/components/interviews/CalendarConnectionCard.tsx',
+    'src/components/interviews/InterviewCalendarView.tsx',
+    'src/components/interviews/FollowupAutomationPanel.tsx',
+  ]) {
+    assert.match(read(relPath), /readOnly\?: boolean|readOnly = false/, `Expected readOnly prop in ${relPath}`);
+  }
+});

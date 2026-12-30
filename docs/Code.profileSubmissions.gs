@@ -1603,53 +1603,62 @@ var RESUME_CORPUS_MAX_CANDIDATES = 120;
 
 function handleProfileGetResumeCorpus_(body, auth) {
   var masterSs = getTrackerSpreadsheet_();
-  var reqCompanyId = body && body.companyId ? String(body.companyId).trim() : '';
-  var ss =
-    reqCompanyId && reqCompanyId !== 'ALL' && typeof getTenantSpreadsheetForCompany_ === 'function'
-      ? getTenantSpreadsheetForCompany_(reqCompanyId, masterSs)
-      : masterSs;
-  var profileSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-  var cacheSheet = ensureTrackerSheet_(ss, PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE, PROFILE_HEADERS.RESUME_TEXT_CACHE);
-  var reqSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
-
-  var allProfiles = readProfileSubmissionRows_(profileSheet);
-  var requirements = readRequirementsRows_(reqSheet);
-  var reqTitleMap = {};
-  for (var ri = 0; ri < requirements.length; ri++) {
-    reqTitleMap[requirements[ri].requirementId] = requirements[ri].jobTitle || requirements[ri].requirementId;
-  }
-
-  // Strict RBAC + Tenant Isolation:
-  // - SUPER_ADMIN: all companies (optional body.companyId filter)
-  // - Manager/Admin: own companyId only
-  // - Recruiter: own companyId + own submitted candidates only
   var corpusCompanyScope =
     typeof resolveEffectiveCompanyScope_ === 'function'
       ? resolveEffectiveCompanyScope_(auth, body && body.companyId)
       : '';
+  var scopeInfo =
+    typeof getTenantSpreadsheetsForScope_ === 'function'
+      ? getTenantSpreadsheetsForScope_(auth, corpusCompanyScope, masterSs)
+      : { masterSs: masterSs, spreadsheets: [masterSs] };
+
   var isCorpusRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth && auth.role)
       : Boolean(auth && (auth.role === 'RECRUITER'));
-  var rbacProfiles = allProfiles.filter(function (p) {
-    if (corpusCompanyScope && (p.companyId || profileLegacyCompanyFallback_()) !== corpusCompanyScope) return false;
-    if (isCorpusRecruiter && p.recruiterId !== auth.userId) return false;
-    return true;
-  });
-
   var filterReqId = body && body.requirementId ? String(body.requirementId).trim() : '';
-  var scopedProfiles = filterReqId
-    ? rbacProfiles.filter(function (p) { return p.requirementId === filterReqId; })
-    : rbacProfiles;
+  var refreshCache = Boolean(body && body.refreshCache);
 
-  scopedProfiles.sort(function (a, b) {
-    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  var reqTitleMap = {};
+  var scopedEntries = [];
+
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var tenantSs = scopeInfo.spreadsheets[si];
+    var profileSheet = ensureTrackerSheet_(tenantSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
+    var cacheSheet = ensureTrackerSheet_(tenantSs, PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE, PROFILE_HEADERS.RESUME_TEXT_CACHE);
+    var reqSheet = ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+
+    var requirements = readRequirementsRows_(reqSheet);
+    for (var ri = 0; ri < requirements.length; ri++) {
+      reqTitleMap[requirements[ri].requirementId] = requirements[ri].jobTitle || requirements[ri].requirementId;
+    }
+
+    var tenantCacheBucket = {
+      cacheSheet: cacheSheet,
+      cacheState: readResumeTextCache_(cacheSheet),
+      dirtyRows: [],
+      appendRows: [],
+    };
+
+    var tenantProfiles = readProfileSubmissionRows_(profileSheet);
+    for (var pi = 0; pi < tenantProfiles.length; pi++) {
+      var prof = tenantProfiles[pi];
+      if (corpusCompanyScope && (prof.companyId || profileLegacyCompanyFallback_()) !== corpusCompanyScope) continue;
+      if (isCorpusRecruiter && prof.recruiterId !== auth.userId) continue;
+      if (filterReqId && prof.requirementId !== filterReqId) continue;
+      scopedEntries.push({
+        profile: prof,
+        cacheBucket: tenantCacheBucket,
+      });
+    }
+  }
+
+  scopedEntries.sort(function (a, b) {
+    return String(b.profile.createdAt || '').localeCompare(String(a.profile.createdAt || ''));
   });
 
-  var refreshCache = Boolean(body && body.refreshCache);
-  var cacheState = readResumeTextCache_(cacheSheet);
   var summary = {
-    totalCandidates: scopedProfiles.length,
+    totalCandidates: scopedEntries.length,
     extractedOk: 0,
     cachedHits: 0,
     reprocessed: 0,
@@ -1660,12 +1669,13 @@ function handleProfileGetResumeCorpus_(body, auth) {
   };
 
   var candidates = [];
-  var cacheDirtyRows = [];
-  var cacheAppendRows = [];
+  var touchedBuckets = [];
 
-  for (var i = 0; i < scopedProfiles.length; i++) {
-    var p = scopedProfiles[i];
-    var extraction = extractAndCacheResumeText_(p, cacheState, refreshCache);
+  for (var i = 0; i < scopedEntries.length; i++) {
+    var entry = scopedEntries[i];
+    var p = entry.profile;
+    var bucket = entry.cacheBucket;
+    var extraction = extractAndCacheResumeText_(p, bucket.cacheState, refreshCache);
 
     if (extraction.cacheHit) summary.cachedHits += 1;
     if (extraction.reprocessed) summary.reprocessed += 1;
@@ -1677,16 +1687,19 @@ function handleProfileGetResumeCorpus_(body, auth) {
     else summary.unreadable += 1;
 
     if (extraction.shouldPersist && extraction.cacheRecord) {
+      if (touchedBuckets.indexOf(bucket) === -1) {
+        touchedBuckets.push(bucket);
+      }
       if (extraction.existingRowNumber > 0) {
-        cacheDirtyRows.push({
+        bucket.dirtyRows.push({
           rowNumber: extraction.existingRowNumber,
           record: extraction.cacheRecord,
         });
       } else {
-        cacheAppendRows.push(extraction.cacheRecord);
+        bucket.appendRows.push(extraction.cacheRecord);
       }
       // Update in-memory map so duplicate references to same Drive file reuse result
-      cacheState.byFileId[extraction.cacheRecord.resumeFileId] = {
+      bucket.cacheState.byFileId[extraction.cacheRecord.resumeFileId] = {
         rowNumber: extraction.existingRowNumber,
         record: extraction.cacheRecord,
       };
@@ -1723,13 +1736,16 @@ function handleProfileGetResumeCorpus_(body, auth) {
   }
 
   // Persist cache changes without touching existing candidate records
-  for (var u = 0; u < cacheDirtyRows.length; u++) {
-    cacheSheet
-      .getRange(cacheDirtyRows[u].rowNumber, 1, 1, PROFILE_HEADERS.RESUME_TEXT_CACHE.length)
-      .setValues([resumeCacheRecordToRow_(cacheDirtyRows[u].record)]);
-  }
-  for (var a = 0; a < cacheAppendRows.length; a++) {
-    cacheSheet.appendRow(resumeCacheRecordToRow_(cacheAppendRows[a]));
+  for (var b = 0; b < touchedBuckets.length; b++) {
+    var bkt = touchedBuckets[b];
+    for (var u = 0; u < bkt.dirtyRows.length; u++) {
+      bkt.cacheSheet
+        .getRange(bkt.dirtyRows[u].rowNumber, 1, 1, PROFILE_HEADERS.RESUME_TEXT_CACHE.length)
+        .setValues([resumeCacheRecordToRow_(bkt.dirtyRows[u].record)]);
+    }
+    for (var a = 0; a < bkt.appendRows.length; a++) {
+      bkt.cacheSheet.appendRow(resumeCacheRecordToRow_(bkt.appendRows[a]));
+    }
   }
 
   return {

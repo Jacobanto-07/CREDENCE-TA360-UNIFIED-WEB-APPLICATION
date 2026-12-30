@@ -25,7 +25,7 @@ function meetingBadgeLabel(provider: string): string {
 
 export function UpcomingInterviewsWidget({ mode }: UpcomingInterviewsWidgetProps) {
   const { token, user } = useAuth();
-  const { selectedCompanyId } = useTracker();
+  const { selectedCompanyId, isCompanyReadOnly } = useTracker();
   const location = useLocation();
   const basePath = getWorkspaceBasePath(location.pathname);
   const companyScopeFilter = user?.role === 'SUPER_ADMIN' ? selectedCompanyId : undefined;
@@ -114,7 +114,7 @@ export function UpcomingInterviewsWidget({ mode }: UpcomingInterviewsWidgetProps
             to={targetPath}
             className="min-h-[38px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap"
           >
-            <span>Schedule Interview</span>
+            <span>{isCompanyReadOnly ? 'View Interviews' : 'Schedule Interview'}</span>
           </Link>
         </div>
       ) : (

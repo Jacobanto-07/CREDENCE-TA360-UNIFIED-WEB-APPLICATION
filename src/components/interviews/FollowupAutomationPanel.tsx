@@ -24,6 +24,8 @@ import {
 interface FollowupAutomationPanelProps {
   token: string;
   isAdmin: boolean;
+  readOnly?: boolean;
+  companyId?: string;
   candidates: ProfileSubmission[];
   overview: FollowupOverviewResponse;
   onRefreshOverview: () => Promise<void>;
@@ -32,10 +34,14 @@ interface FollowupAutomationPanelProps {
 export function FollowupAutomationPanel({
   token,
   isAdmin,
+  readOnly = false,
+  companyId,
   candidates,
   overview,
   onRefreshOverview,
 }: FollowupAutomationPanelProps) {
+  const canManageRules = isAdmin && !readOnly;
+  const canEditCommunications = !readOnly;
   const [selectedSubmissionId, setSelectedSubmissionId] = useState<string>(
     candidates[0]?.submissionId || ''
   );
@@ -107,7 +113,7 @@ export function FollowupAutomationPanel({
   }, [consentBySubId, selectedCandidate]);
 
   async function handleConsentToggle(field: 'emailConsent' | 'whatsappConsent', value: boolean) {
-    if (!selectedSubmissionId) return;
+    if (!selectedSubmissionId || readOnly) return;
     setBanner(null);
     try {
       await updateCandidateConsent(token, {
@@ -129,7 +135,7 @@ export function FollowupAutomationPanel({
 
   async function handleSendManual(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!selectedSubmissionId || !manualBody.trim()) return;
+    if (readOnly || !selectedSubmissionId || !manualBody.trim()) return;
     setBanner(null);
     setSendingManual(true);
     try {
@@ -164,6 +170,7 @@ export function FollowupAutomationPanel({
   }
 
   async function handleSaveRule(ruleId: string) {
+    if (!canManageRules) return;
     const draft = ruleDrafts[ruleId];
     if (!draft) return;
     setBanner(null);
@@ -190,10 +197,11 @@ export function FollowupAutomationPanel({
   }
 
   async function handleRunSchedulerNow() {
+    if (!canManageRules) return;
     setBanner(null);
     setRunningScheduler(true);
     try {
-      const res = await runScheduledFollowupsNow(token);
+      const res = await runScheduledFollowupsNow(token, companyId);
       await onRefreshOverview();
       setBanner({
         type: 'success',
@@ -240,7 +248,7 @@ export function FollowupAutomationPanel({
               Automate follow-ups at Profile Submission, Interview Scheduling, Interview Completion, Offer, and Joining with strict duplicate prevention.
             </p>
           </div>
-          {isAdmin && (
+          {canManageRules && (
             <button
               type="button"
               disabled={runningScheduler}
@@ -270,7 +278,7 @@ export function FollowupAutomationPanel({
                     <label className="inline-flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        disabled={!isAdmin}
+                        disabled={!canManageRules}
                         checked={draft.enabled}
                         onChange={(e) =>
                           setRuleDrafts((prev) => ({
@@ -293,7 +301,7 @@ export function FollowupAutomationPanel({
                         type="number"
                         min={0}
                         max={43200}
-                        disabled={!isAdmin}
+                        disabled={!canManageRules}
                         value={draft.delayMinutes}
                         onChange={(e) =>
                           setRuleDrafts((prev) => ({
@@ -310,7 +318,7 @@ export function FollowupAutomationPanel({
 
                     <select
                       aria-label={`Channel for ${rule.stage}`}
-                      disabled={!isAdmin}
+                      disabled={!canManageRules}
                       value={draft.channel}
                       onChange={(e) =>
                         setRuleDrafts((prev) => ({
@@ -328,7 +336,7 @@ export function FollowupAutomationPanel({
                       <option value="both">Email + WhatsApp</option>
                     </select>
 
-                    {isAdmin && (
+                    {canManageRules && (
                       <button
                         type="button"
                         disabled={savingRuleId === rule.ruleId}
@@ -347,7 +355,7 @@ export function FollowupAutomationPanel({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <input
                     type="text"
-                    disabled={!isAdmin}
+                    disabled={!canManageRules}
                     value={draft.subjectTemplate}
                     onChange={(e) =>
                       setRuleDrafts((prev) => ({
@@ -360,7 +368,7 @@ export function FollowupAutomationPanel({
                   />
                   <textarea
                     rows={2}
-                    disabled={!isAdmin}
+                    disabled={!canManageRules}
                     value={draft.templateText}
                     onChange={(e) =>
                       setRuleDrafts((prev) => ({
@@ -416,18 +424,20 @@ export function FollowupAutomationPanel({
           {selectedConsent && (
             <div className="pt-2 border-t border-slate-100 space-y-2 text-xs">
               <p className="font-semibold text-slate-700">Notification Consent</p>
-              <label className="flex items-center gap-2 cursor-pointer">
+              <label className={`flex items-center gap-2 ${canEditCommunications ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'}`}>
                 <input
                   type="checkbox"
+                  disabled={!canEditCommunications}
                   checked={selectedConsent.emailConsent}
                   onChange={(e) => void handleConsentToggle('emailConsent', e.target.checked)}
                   className="rounded border-slate-300 text-blue-700"
                 />
                 <span>Email Follow-ups</span>
               </label>
-              <label className="flex items-center gap-2 cursor-pointer">
+              <label className={`flex items-center gap-2 ${canEditCommunications ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'}`}>
                 <input
                   type="checkbox"
+                  disabled={!canEditCommunications}
                   checked={selectedConsent.whatsappConsent}
                   onChange={(e) => void handleConsentToggle('whatsappConsent', e.target.checked)}
                   className="rounded border-slate-300 text-emerald-700"
@@ -447,17 +457,23 @@ export function FollowupAutomationPanel({
           onSubmit={(e) => void handleSendManual(e)}
           className="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-4 space-y-3"
         >
-          <div className="flex items-center gap-2">
-            <MessageSquare className="h-4 w-4 text-emerald-700 shrink-0" />
-            <h3 className="font-display text-sm font-semibold text-slate-900">
-              Direct Recruiter Follow-up Message
-            </h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="h-4 w-4 text-emerald-700 shrink-0" />
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Direct Recruiter Follow-up Message
+              </h3>
+            </div>
+            {readOnly && (
+              <span className="text-[11px] text-slate-500">Disabled in read-only inspection</span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={!canEditCommunications}
               onClick={() => setManualChannel('email')}
-              className={`flex-1 h-8 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1 ${
+              className={`flex-1 h-8 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1 disabled:opacity-60 ${
                 manualChannel === 'email'
                   ? 'bg-slate-900 text-white border-slate-900'
                   : 'bg-white text-slate-700 border-slate-300'
@@ -468,8 +484,9 @@ export function FollowupAutomationPanel({
             </button>
             <button
               type="button"
+              disabled={!canEditCommunications}
               onClick={() => setManualChannel('whatsapp')}
-              className={`flex-1 h-8 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1 ${
+              className={`flex-1 h-8 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1 disabled:opacity-60 ${
                 manualChannel === 'whatsapp'
                   ? 'bg-emerald-700 text-white border-emerald-700'
                   : 'bg-white text-slate-700 border-slate-300'
@@ -482,30 +499,38 @@ export function FollowupAutomationPanel({
           {manualChannel === 'email' && (
             <input
               type="text"
+              disabled={!canEditCommunications}
               value={manualSubject}
               onChange={(e) => setManualSubject(e.target.value)}
               placeholder="Email subject"
-              className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs focus:border-blue-700 focus:outline-none"
+              className="w-full h-9 rounded-lg border border-slate-300 px-2.5 text-xs focus:border-blue-700 focus:outline-none disabled:bg-slate-50"
             />
           )}
           <textarea
             rows={3}
+            disabled={!canEditCommunications}
             value={manualBody}
             onChange={(e) => setManualBody(e.target.value)}
-            placeholder="Write a personal update for the selected candidate..."
-            className="w-full rounded-lg border border-slate-300 p-2.5 text-xs focus:border-blue-700 focus:outline-none"
+            placeholder={
+              readOnly
+                ? 'Sending direct follow-ups is disabled while inspecting a client company.'
+                : 'Write a personal update for the selected candidate...'
+            }
+            className="w-full rounded-lg border border-slate-300 p-2.5 text-xs focus:border-blue-700 focus:outline-none disabled:bg-slate-50"
             required
           />
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={sendingManual || !selectedSubmissionId}
-              className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
-            >
-              {sendingManual ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-              <span>Send {manualChannel === 'whatsapp' ? 'WhatsApp' : 'Email'}</span>
-            </button>
-          </div>
+          {canEditCommunications && (
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={sendingManual || !selectedSubmissionId}
+                className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {sendingManual ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                <span>Send {manualChannel === 'whatsapp' ? 'WhatsApp' : 'Email'}</span>
+              </button>
+            </div>
+          )}
         </form>
       </div>
 

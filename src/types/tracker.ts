@@ -77,6 +77,7 @@ export interface DailyTarget {
   dailyTarget: number;
   updatedBy: string;
   updatedAt: string;
+  companyId?: string;
 }
 
 export interface MonthlyTarget {
@@ -88,6 +89,7 @@ export interface MonthlyTarget {
   createdAt: string;
   updatedAt: string;
   updatedBy: string;
+  companyId?: string;
 }
 
 export interface DailySubmission {
@@ -98,6 +100,7 @@ export interface DailySubmission {
   profilesSubmitted: number;
   notes: string;
   updatedAt: string;
+  companyId?: string;
 }
 
 export interface TrackerState {

@@ -615,6 +615,23 @@ test('Clients sidebar entry sits directly below Offers & Onboarding and is guard
   assert.match(appSrc, /path="\/admin\/clients"/);
   assert.match(appSrc, /path="clients" element=\{<ClientsPage \/>\}/);
   assert.match(appSrc, /allowedEmails=\{\[CLIENTS_SUPER_ADMIN_EMAIL\]\}/);
+
+  // Client KPI statistics exclude Credence Bright Labs / COMP-DEFAULT
+  const clientsSrc = read('src/pages/superAdmin/ClientsPage.tsx');
+  assert.match(clientsSrc, /const externalCompanies = useMemo\(\s*\(\) => companies\.filter\(\(c\) => !isCredenceBrightLabs\(c\)\)/);
+  assert.match(clientsSrc, /const total = externalCompanies\.length/);
+
+  // Top-right company view banner + TrackerContext read-only scoping + RecruitersPage separation
+  const saLayoutSrc = read('src/layouts/SuperAdminLayout.tsx');
+  assert.match(saLayoutSrc, /Viewing:\s*\{selectedCompany\?\.companyName \|\| selectedCompanyId\}/);
+  assert.match(saLayoutSrc, /onClick=\{\(\) => setSelectedCompanyId\('ALL'\)\}/);
+  const trackerCtxSrc = read('src/context/TrackerContext.tsx');
+  assert.match(trackerCtxSrc, /isInspectingCompany/);
+  assert.match(trackerCtxSrc, /isCompanyReadOnly/);
+  assert.match(trackerCtxSrc, /u\.companyId === targetCompanyId && !isSuperAdminRole\(u\.role\)/);
+  const recruitersSrc = read('src/pages/admin/RecruitersPage.tsx');
+  assert.match(recruitersSrc, /u\.companyId === selectedCompanyId && !isSuperAdminRole\(u\.role\)/);
+  assert.match(recruitersSrc, /isCompanyReadOnly/);
 });
 
 test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isolated Drive/Sheet workspaces idempotently, and preserves Credence Bright Labs', () => {
@@ -1299,5 +1316,195 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
   assert.match(
     fs.readFileSync(path.resolve(process.cwd(), 'src/services/trackerApi.ts'), 'utf8'),
     /isUnsupportedTrackerActionError/
+  );
+
+  // 10. Backend company-level view filtering & cross-tenant authorization enforcement
+  const scopedAlphaState = h.callDoPost({
+    action: 'tracker.getState',
+    token: saToken,
+    companyId: clientA.companyId,
+  });
+  assert.equal(scopedAlphaState.success, true, scopedAlphaState.message);
+  assert.equal(scopedAlphaState.data.activeCompanyId, clientA.companyId);
+  assert.ok(scopedAlphaState.data.users.length >= 2);
+  assert.ok(
+    scopedAlphaState.data.users.every(
+      (u: any) =>
+        u.companyId === clientA.companyId &&
+        String(u.role || '').toUpperCase() !== 'SUPER_ADMIN'
+    )
+  );
+  assert.ok(
+    !scopedAlphaState.data.users.some(
+      (u: any) => u.companyId === 'COMP-DEFAULT' || u.companyId === 'PLATFORM' || u.companyId === clientB.companyId
+    )
+  );
+  assert.ok(
+    scopedAlphaState.data.requirements.every((r: any) => r.companyId === clientA.companyId)
+  );
+  assert.ok(
+    !scopedAlphaState.data.requirements.some((r: any) => r.companyId === clientB.companyId)
+  );
+
+  // Platform-wide ALL companies view includes Credence internal team and client data
+  const allCompaniesState = h.callDoPost({
+    action: 'tracker.getState',
+    token: saToken,
+    companyId: 'ALL',
+  });
+  assert.equal(allCompaniesState.success, true);
+  assert.ok(allCompaniesState.data.users.some((u: any) => u.companyId === 'COMP-DEFAULT'));
+  assert.ok(allCompaniesState.data.users.some((u: any) => u.companyId === clientA.companyId));
+
+  // Client Admin/Manager cannot inspect another company via tracker.getState
+  const crossStateAttempt = h.callDoPost({
+    action: 'tracker.getState',
+    token: mgrAToken,
+    companyId: clientB.companyId,
+  });
+  assert.equal(crossStateAttempt.success, false);
+  assert.equal(crossStateAttempt.code, 'FORBIDDEN');
+
+  // Monthly targets and recruiter performance respect companyId filtering and block cross-company reads
+  const reactRecA = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      userId: recAId,
+      name: 'Alpha Recruiter',
+      email: 'rec.a@alphatech.io',
+      role: 'Recruiter',
+      status: 'Active',
+      companyId: clientA.companyId,
+    },
+  });
+  assert.equal(reactRecA.success, true, reactRecA.message);
+
+  const setMtA = h.callDoPost({
+    action: 'tracker.setMonthlyTarget',
+    token: saToken,
+    target: {
+      companyId: clientA.companyId,
+      recruiterId: recAId,
+      targetMonth: 4,
+      targetYear: 2026,
+      monthlyTarget: 20,
+    },
+  });
+  assert.equal(setMtA.success, true, setMtA.message);
+
+  const mtScopedA = h.callDoPost({
+    action: 'tracker.getMonthlyTargets',
+    token: saToken,
+    companyId: clientA.companyId,
+    targetMonth: 4,
+    targetYear: 2026,
+  });
+  assert.equal(mtScopedA.success, true);
+  assert.ok(mtScopedA.data.monthlyTargets.every((mt: any) => mt.companyId === clientA.companyId));
+
+  const mtScopedB = h.callDoPost({
+    action: 'tracker.getMonthlyTargets',
+    token: saToken,
+    companyId: clientB.companyId,
+    targetMonth: 4,
+    targetYear: 2026,
+  });
+  assert.equal(mtScopedB.success, true);
+  assert.equal(mtScopedB.data.monthlyTargets.length, 0);
+
+  const mtCrossAttempt = h.callDoPost({
+    action: 'tracker.getMonthlyTargets',
+    token: mgrAToken,
+    companyId: clientB.companyId,
+  });
+  assert.equal(mtCrossAttempt.success, false);
+  assert.equal(mtCrossAttempt.code, 'FORBIDDEN');
+
+  const perfCrossCompanyMismatch = h.callDoPost({
+    action: 'tracker.getRecruiterMonthlyPerformance',
+    token: saToken,
+    companyId: clientB.companyId,
+    recruiterId: recAId,
+    targetMonth: 4,
+    targetYear: 2026,
+  });
+  assert.equal(perfCrossCompanyMismatch.success, false);
+  assert.equal(perfCrossCompanyMismatch.code, 'FORBIDDEN');
+
+  const perfScopedA = h.callDoPost({
+    action: 'tracker.getRecruiterMonthlyPerformance',
+    token: saToken,
+    companyId: clientA.companyId,
+    recruiterId: recAId,
+    targetMonth: 4,
+    targetYear: 2026,
+  });
+  assert.equal(perfScopedA.success, true, perfScopedA.message);
+  assert.equal(perfScopedA.data.recruiterId, recAId);
+
+  // Resume corpus & candidate matching enforce companyId scope and deny cross-tenant access
+  const corpusScopedA = h.callDoPost({
+    action: 'tracker.profile.getResumeCorpus',
+    token: saToken,
+    companyId: clientA.companyId,
+  });
+  assert.equal(corpusScopedA.success, true, corpusScopedA.message);
+  assert.ok(
+    corpusScopedA.data.candidates.some((m: any) => m.submissionId === profA.data.profile.submissionId)
+  );
+
+  const corpusScopedB = h.callDoPost({
+    action: 'tracker.profile.getResumeCorpus',
+    token: saToken,
+    companyId: clientB.companyId,
+  });
+  assert.equal(corpusScopedB.success, true, corpusScopedB.message);
+  assert.ok(
+    !corpusScopedB.data.candidates.some((m: any) => m.submissionId === profA.data.profile.submissionId)
+  );
+
+  const matchCrossAttempt = h.callDoPost({
+    action: 'tracker.profile.getResumeCorpus',
+    token: mgrAToken,
+    companyId: clientB.companyId,
+  });
+  assert.equal(matchCrossAttempt.success, false);
+  assert.equal(matchCrossAttempt.code, 'FORBIDDEN');
+
+  // Follow-up scheduler enforces companyId scoping and blocks cross-company triggers
+  const schedScopedB = h.callDoPost({
+    action: 'tracker.followup.runScheduler',
+    token: saToken,
+    companyId: clientB.companyId,
+  });
+  assert.equal(schedScopedB.success, true, schedScopedB.message);
+  assert.equal(schedScopedB.data.evaluated, 0);
+
+  const schedCrossAttempt = h.callDoPost({
+    action: 'tracker.followup.runScheduler',
+    token: mgrAToken,
+    companyId: clientB.companyId,
+  });
+  assert.equal(schedCrossAttempt.success, false);
+  assert.equal(schedCrossAttempt.code, 'FORBIDDEN');
+
+  // Offers workspace excludes SUPER_ADMIN users and scopes strictly to requested companyId
+  const ooAlpha = h.callDoPost({
+    action: 'tracker.offer.getWorkspace',
+    token: saToken,
+    companyId: clientA.companyId,
+  });
+  assert.equal(ooAlpha.success, true, ooAlpha.message);
+  assert.ok(
+    ooAlpha.data.users.every(
+      (u: any) => String(u.role || '').toUpperCase() !== 'SUPER_ADMIN'
+    )
+  );
+  assert.ok(
+    ooAlpha.data.candidates.every((c: any) => c.companyId === clientA.companyId)
+  );
+  assert.ok(
+    ooAlpha.data.requirements.every((r: any) => r.companyId === clientA.companyId)
   );
 });

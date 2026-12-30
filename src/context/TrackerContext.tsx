@@ -40,6 +40,9 @@ interface TrackerContextValue {
   state: TrackerState;
   companies: CompanyRecord[];
   selectedCompanyId: string;
+  selectedCompany: CompanyRecord | null;
+  isInspectingCompany: boolean;
+  isCompanyReadOnly: boolean;
   setSelectedCompanyId: (companyId: string) => void;
   loading: boolean;
   error: string | null;
@@ -80,6 +83,47 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     () => (Array.isArray(state.companies) ? state.companies : []),
     [state.companies]
   );
+
+  const selectedCompany = useMemo<CompanyRecord | null>(() => {
+    if (!isSuperAdmin || !selectedCompanyId || selectedCompanyId === 'ALL') {
+      return null;
+    }
+    return companies.find((c) => c.companyId === selectedCompanyId) ?? null;
+  }, [isSuperAdmin, selectedCompanyId, companies]);
+
+  const isInspectingCompany = Boolean(
+    isSuperAdmin && selectedCompanyId && selectedCompanyId !== 'ALL'
+  );
+  const isCompanyReadOnly = isInspectingCompany;
+
+  useEffect(() => {
+    if (!isInspectingCompany) return;
+    if (companies.length > 0 && !companies.some((c) => c.companyId === selectedCompanyId)) {
+      setSelectedCompanyId('ALL');
+    }
+  }, [isInspectingCompany, companies, selectedCompanyId]);
+
+  const scopedState = useMemo<TrackerState>(() => {
+    if (!isInspectingCompany) {
+      return state;
+    }
+    const targetCompanyId = selectedCompanyId;
+    return {
+      ...state,
+      activeCompanyId: targetCompanyId,
+      users: state.users.filter(
+        (u) => u.companyId === targetCompanyId && !isSuperAdminRole(u.role)
+      ),
+      requirements: state.requirements.filter((r) => r.companyId === targetCompanyId),
+      targets: state.targets.filter((t) => !t.companyId || t.companyId === targetCompanyId),
+      monthlyTargets: state.monthlyTargets.filter(
+        (mt) => !mt.companyId || mt.companyId === targetCompanyId
+      ),
+      submissions: state.submissions.filter(
+        (s) => !s.companyId || s.companyId === targetCompanyId
+      ),
+    };
+  }, [state, isInspectingCompany, selectedCompanyId]);
 
   const refresh = useCallback(async () => {
     if (!isAuthenticated || !token) {
@@ -170,15 +214,19 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       }
       try {
         const res = await upsertRequirement(token, input);
-        setState(res.state);
-        setBackendSynced(res.meta.backendSynced);
+        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+          await refresh();
+        } else {
+          setState(res.state);
+          setBackendSynced(res.meta.backendSynced);
+        }
         return res.requirement;
       } catch (err) {
         handleAuthFailure(err);
         throw err;
       }
     },
-    [token, handleAuthFailure]
+    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const removeRequirement = useCallback(
@@ -188,14 +236,18 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       }
       try {
         const res = await deleteRequirement(token, requirementId);
-        setState(res.state);
-        setBackendSynced(res.meta.backendSynced);
+        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+          await refresh();
+        } else {
+          setState(res.state);
+          setBackendSynced(res.meta.backendSynced);
+        }
       } catch (err) {
         handleAuthFailure(err);
         throw err;
       }
     },
-    [token, handleAuthFailure]
+    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const generateJd = useCallback(
@@ -220,14 +272,18 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       }
       try {
         const res = await setDailyTarget(token, input);
-        setState(res.state);
-        setBackendSynced(res.meta.backendSynced);
+        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+          await refresh();
+        } else {
+          setState(res.state);
+          setBackendSynced(res.meta.backendSynced);
+        }
       } catch (err) {
         handleAuthFailure(err);
         throw err;
       }
     },
-    [token, handleAuthFailure]
+    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const saveMonthlyTarget = useCallback(
@@ -237,15 +293,19 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       }
       try {
         const res = await setMonthlyTarget(token, input);
-        setState(res.state);
-        setBackendSynced(res.meta.backendSynced);
+        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+          await refresh();
+        } else {
+          setState(res.state);
+          setBackendSynced(res.meta.backendSynced);
+        }
         return res.monthlyTarget;
       } catch (err) {
         handleAuthFailure(err);
         throw err;
       }
     },
-    [token, handleAuthFailure]
+    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const editMonthlyTarget = useCallback(
@@ -255,15 +315,19 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       }
       try {
         const res = await updateMonthlyTarget(token, input);
-        setState(res.state);
-        setBackendSynced(res.meta.backendSynced);
+        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+          await refresh();
+        } else {
+          setState(res.state);
+          setBackendSynced(res.meta.backendSynced);
+        }
         return res.monthlyTarget;
       } catch (err) {
         handleAuthFailure(err);
         throw err;
       }
     },
-    [token, handleAuthFailure]
+    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const saveDailySubmission = useCallback(
@@ -273,21 +337,28 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       }
       try {
         const res = await upsertDailySubmission(token, input);
-        setState(res.state);
-        setBackendSynced(res.meta.backendSynced);
+        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+          await refresh();
+        } else {
+          setState(res.state);
+          setBackendSynced(res.meta.backendSynced);
+        }
       } catch (err) {
         handleAuthFailure(err);
         throw err;
       }
     },
-    [token, handleAuthFailure]
+    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const value = useMemo<TrackerContextValue>(
     () => ({
-      state,
+      state: scopedState,
       companies,
       selectedCompanyId,
+      selectedCompany,
+      isInspectingCompany,
+      isCompanyReadOnly,
       setSelectedCompanyId,
       loading,
       error,
@@ -304,9 +375,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       saveDailySubmission,
     }),
     [
-      state,
+      scopedState,
       companies,
       selectedCompanyId,
+      selectedCompany,
+      isInspectingCompany,
+      isCompanyReadOnly,
       loading,
       error,
       backendSynced,

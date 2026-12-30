@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useTracker } from '../../context/TrackerContext';
 import { matchCandidates } from '../../services/candidateMatchingApi';
 import { fetchProfileSubmissionById } from '../../services/profileSubmissionApi';
 import type {
@@ -16,6 +17,7 @@ interface RequirementMatchModalProps {
   requirement: HiringRequirement | null;
   recruiterNameMap: Map<string, string>;
   requirementTitleMap: Map<string, string>;
+  readOnly?: boolean;
   onClose: () => void;
   onUpdateStage?: Parameters<typeof ProfileDetailModal>[0]['onUpdateStage'];
   onEditProfile?: (profile: ProfileSubmission) => void;
@@ -25,11 +27,17 @@ export function RequirementMatchModal({
   requirement,
   recruiterNameMap,
   requirementTitleMap,
+  readOnly = false,
   onClose,
   onUpdateStage,
   onEditProfile,
 }: RequirementMatchModalProps) {
-  const { token, handleAuthFailure } = useAuth();
+  const { token, user, handleAuthFailure } = useAuth();
+  const { selectedCompanyId, isCompanyReadOnly } = useTracker();
+  const effectiveReadOnly = Boolean(readOnly || isCompanyReadOnly);
+  const companyScopeFilter =
+    requirement?.companyId ||
+    (user?.role === 'SUPER_ADMIN' && selectedCompanyId !== 'ALL' ? selectedCompanyId : undefined);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CandidateMatchResponse | null>(null);
@@ -72,6 +80,7 @@ export function RequirementMatchModal({
       const response = await matchCandidates(token, {
         mode: 'jd',
         query: jdQuery,
+        companyId: companyScopeFilter,
         requirementId: requirement.requirementId,
         refreshCache,
       });
@@ -104,7 +113,7 @@ export function RequirementMatchModal({
     if (!token) return;
     setLoadingProfile(true);
     try {
-      const res = await fetchProfileSubmissionById(token, match.submissionId);
+      const res = await fetchProfileSubmissionById(token, match.submissionId, companyScopeFilter);
       setDetailProfile(res.profile);
     } catch (err) {
       handleAuthFailure(err);
@@ -210,6 +219,7 @@ export function RequirementMatchModal({
       {detailProfile && (
         <ProfileDetailModal
           profile={detailProfile}
+          readOnly={effectiveReadOnly}
           recruiterName={
             recruiterNameMap.get(detailProfile.recruiterId) ?? detailProfile.recruiterId
           }

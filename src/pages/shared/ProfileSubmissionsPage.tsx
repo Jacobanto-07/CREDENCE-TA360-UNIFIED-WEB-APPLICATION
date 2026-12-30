@@ -56,7 +56,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
   const location = useLocation();
   const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
   const { token, user, handleAuthFailure } = useAuth();
-  const { state, selectedCompanyId } = useTracker();
+  const { state, selectedCompanyId, isCompanyReadOnly } = useTracker();
   const companyScopeFilter = user?.role === 'SUPER_ADMIN' ? selectedCompanyId : undefined;
 
   const [profiles, setProfiles] = useState<ProfileSubmission[]>([]);
@@ -96,6 +96,14 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
   useEffect(() => {
     document.title = `Profile Submissions — ${portalLabel} | Credence TA360`;
   }, [portalLabel]);
+
+  useEffect(() => {
+    setFilterRecruiterId('all');
+    setFilterRequirementId('all');
+    setFormOpen(false);
+    setEditingProfile(null);
+    setDetailProfile(null);
+  }, [companyScopeFilter]);
 
   const userNameMap = useMemo(
     () => new Map(state.users.map((u) => [u.userId, u.name])),
@@ -360,6 +368,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
   }
 
   async function handleCreate(input: CreateProfileSubmissionInput) {
+    if (isCompanyReadOnly) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const created = await createProfileSubmission(token, input);
     setProfiles((prev) => [created, ...prev]);
@@ -370,6 +379,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
   }
 
   async function handleUpdate(input: UpdateProfileSubmissionInput) {
+    if (isCompanyReadOnly) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const updated = await updateProfileSubmission(token, input);
     setProfiles((prev) =>
@@ -385,6 +395,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
   }
 
   async function handleStageUpdate(input: UpdateProfileStageInput) {
+    if (isCompanyReadOnly) throw new Error('Company inspection view is read-only.');
     if (!token) throw new Error('Authentication required.');
     const result = await updateProfileStage(token, input);
     setProfiles((prev) =>
@@ -417,18 +428,20 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setEditingProfile(null);
-            setFormOpen(true);
-          }}
-          disabled={moduleMissing}
-          className="min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto disabled:opacity-50"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>Add Candidate Profile</span>
-        </button>
+        {!isCompanyReadOnly && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingProfile(null);
+              setFormOpen(true);
+            }}
+            disabled={moduleMissing}
+            className="min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto disabled:opacity-50"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Add Candidate Profile</span>
+          </button>
+        )}
       </div>
 
       {loadError && (
@@ -909,7 +922,9 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
                 ? 'Deploy ProfileSubmissions.gs to enable live profile submission storage.'
                 : hasActiveFilters
                   ? 'No submitted profiles match your current filters.'
-                  : 'No candidate profiles submitted yet. Click "Add Candidate Profile" to get started.'}
+                  : isCompanyReadOnly
+                    ? 'No candidate profiles submitted yet for this company.'
+                    : 'No candidate profiles submitted yet. Click "Add Candidate Profile" to get started.'}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -988,18 +1003,20 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
                                 -
                               </span>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingProfile(p);
-                                setFormOpen(true);
-                              }}
-                              aria-label={`Edit ${p.candidateName}`}
-                              title="Edit Profile"
-                              className="min-h-[32px] px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
-                            >
-                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                            {!isCompanyReadOnly && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingProfile(p);
+                                  setFormOpen(true);
+                                }}
+                                aria-label={`Edit ${p.candidateName}`}
+                                title="Edit Profile"
+                                className="min-h-[32px] px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
+                              >
+                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1042,7 +1059,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
       )}
 
       <ProfileFormModal
-        isOpen={formOpen}
+        isOpen={formOpen && !isCompanyReadOnly}
         editingProfile={editingProfile}
         defaultRequirementId={filterRequirementId !== 'all' ? filterRequirementId : undefined}
         onClose={() => {
@@ -1055,6 +1072,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
 
       <ProfileDetailModal
         profile={detailProfile}
+        readOnly={isCompanyReadOnly}
         recruiterName={
           detailProfile ? userNameMap.get(detailProfile.recruiterId) ?? detailProfile.recruiterId : ''
         }
@@ -1065,6 +1083,7 @@ export function ProfileSubmissionsPage({ mode }: ProfileSubmissionsPageProps) {
         }
         onClose={() => setDetailProfile(null)}
         onEdit={(prof) => {
+          if (isCompanyReadOnly) return;
           setDetailProfile(null);
           setEditingProfile(prof);
           setFormOpen(true);

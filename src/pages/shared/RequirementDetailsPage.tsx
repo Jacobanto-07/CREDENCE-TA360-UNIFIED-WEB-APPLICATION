@@ -49,10 +49,16 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
   const { token, user, handleAuthFailure } = useAuth();
   const {
     state,
+    selectedCompanyId,
+    isCompanyReadOnly,
     loading: trackerLoading,
     error: trackerError,
     backendSynced,
   } = useTracker();
+  const companyScopeFilter =
+    user?.role === 'SUPER_ADMIN' && selectedCompanyId !== 'ALL'
+      ? selectedCompanyId
+      : undefined;
 
   const [activeTab, setActiveTab] = useState<'overview' | 'profiles'>('profiles');
   const [profiles, setProfiles] = useState<ProfileSubmission[]>([]);
@@ -86,13 +92,20 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
       : `Requirement Details | Credence TA360`;
   }, [requirement]);
 
+  useEffect(() => {
+    setFormOpen(false);
+    setEditingProfile(null);
+    setDetailProfile(null);
+    setMatchOpen(false);
+  }, [companyScopeFilter]);
+
   const loadRequirementProfiles = useCallback(async () => {
     if (!token || !decodedReqId) return;
     setLoading(true);
     setLoadError(null);
     setModuleMissing(false);
     try {
-      const res = await fetchProfilesByRequirement(token, decodedReqId);
+      const res = await fetchProfilesByRequirement(token, decodedReqId, companyScopeFilter);
       setProfiles(res.profiles);
     } catch (err) {
       handleAuthFailure(err);
@@ -110,7 +123,7 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
     } finally {
       setLoading(false);
     }
-  }, [token, decodedReqId, handleAuthFailure]);
+  }, [token, decodedReqId, companyScopeFilter, handleAuthFailure]);
 
   useEffect(() => {
     void loadRequirementProfiles();
@@ -187,6 +200,7 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
   }
 
   const canSubmitForReq =
+    !isCompanyReadOnly &&
     requirement.status === 'Open' &&
     (!scopedToSelf || (user?.id ? requirement.assignedRecruiterIds.includes(user.id) : false));
 
@@ -484,17 +498,19 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
                               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>Details</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingProfile(p);
-                                setFormOpen(true);
-                              }}
-                              aria-label={`Edit ${p.candidateName}`}
-                              className="min-h-[32px] px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
-                            >
-                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                            {!isCompanyReadOnly && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingProfile(p);
+                                  setFormOpen(true);
+                                }}
+                                aria-label={`Edit ${p.candidateName}`}
+                                className="min-h-[32px] px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
+                              >
+                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -508,7 +524,7 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
       )}
 
       <ProfileFormModal
-        isOpen={formOpen}
+        isOpen={formOpen && !isCompanyReadOnly}
         editingProfile={editingProfile}
         defaultRequirementId={requirement.requirementId}
         onClose={() => {
@@ -521,6 +537,7 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
 
       <ProfileDetailModal
         profile={detailProfile}
+        readOnly={isCompanyReadOnly}
         recruiterName={
           detailProfile ? userNameMap.get(detailProfile.recruiterId) ?? detailProfile.recruiterId : ''
         }
@@ -537,6 +554,7 @@ export function RequirementDetailsPage({ scopedToSelf = false }: RequirementDeta
       {!scopedToSelf && (
         <RequirementMatchModal
           requirement={matchOpen ? requirement : null}
+          readOnly={isCompanyReadOnly}
           recruiterNameMap={userNameMap}
           requirementTitleMap={requirementTitleMap}
           onClose={() => setMatchOpen(false)}

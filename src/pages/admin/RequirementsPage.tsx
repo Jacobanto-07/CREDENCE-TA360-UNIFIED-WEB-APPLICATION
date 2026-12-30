@@ -34,7 +34,7 @@ interface RequirementsLocationState {
 export function RequirementsPage() {
   const { token, hasRole } = useAuth();
   const isAdmin = hasRole(['SUPER_ADMIN', 'ADMIN_MANAGER']);
-  const { state, removeRequirement, refresh } = useTracker();
+  const { state, selectedCompanyId, isCompanyReadOnly, removeRequirement, refresh } = useTracker();
   const location = useLocation();
   const navigate = useNavigate();
   const basePath = getWorkspaceBasePath(location.pathname);
@@ -67,6 +67,14 @@ export function RequirementsPage() {
   }, [portalLabel]);
 
   useEffect(() => {
+    setViewingJdReq(null);
+    setEditingReq(null);
+    setMatchingReq(null);
+    setDeletingReq(null);
+    setDeleteError(null);
+  }, [selectedCompanyId]);
+
+  useEffect(() => {
     const navState = location.state as RequirementsLocationState | null;
     if (navState?.feedback?.text) {
       setFeedback(navState.feedback);
@@ -90,7 +98,7 @@ export function RequirementsPage() {
   }, [state.requirements, filterStatus, searchQuery]);
 
   async function handleConfirmDelete() {
-    if (!deletingReq || deleting) return;
+    if (!deletingReq || deleting || isCompanyReadOnly) return;
     if (!isAdmin || !token) {
       const msg = 'Only authenticated Admin users can delete job posts.';
       setDeleteError(msg);
@@ -155,13 +163,15 @@ export function RequirementsPage() {
           </h1>
         </div>
 
-        <Link
-          to={`${basePath}/requirements/new`}
-          className="min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap self-start sm:self-auto"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>Create Requirement</span>
-        </Link>
+        {!isCompanyReadOnly && (
+          <Link
+            to={`${basePath}/requirements/new`}
+            className="min-h-[42px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap self-start sm:self-auto"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Create Requirement</span>
+          </Link>
+        )}
       </div>
 
       {feedback && (
@@ -336,15 +346,17 @@ export function RequirementsPage() {
                               <span>Find Matches</span>
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => setEditingReq(req)}
-                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Edit</span>
-                          </button>
-                          {isAdmin && (
+                          {!isCompanyReadOnly && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingReq(req)}
+                              className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Edit</span>
+                            </button>
+                          )}
+                          {isAdmin && !isCompanyReadOnly && (
                             <button
                               type="button"
                               disabled={deleting}
@@ -387,6 +399,7 @@ export function RequirementsPage() {
 
       <RequirementMatchModal
         requirement={isAdmin ? matchingReq : null}
+        readOnly={isCompanyReadOnly}
         recruiterNameMap={userNameMap}
         requirementTitleMap={requirementTitleMap}
         onClose={() => setMatchingReq(null)}
@@ -398,7 +411,7 @@ export function RequirementsPage() {
       />
 
       <DeleteConfirmModal
-        isOpen={Boolean(deletingReq && isAdmin)}
+        isOpen={Boolean(deletingReq && isAdmin && !isCompanyReadOnly)}
         title="Delete Requirement"
         itemLabel={deletingReq?.jobTitle ?? ''}
         itemMeta={deletingReq ? `Requirement ID: ${deletingReq.requirementId}` : undefined}

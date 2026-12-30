@@ -11,6 +11,7 @@ interface CalendarConnectionCardProps {
   connection: CalendarConnectionMeta | null;
   capabilities: BackendAutomationCapabilities;
   busy?: boolean;
+  readOnly?: boolean;
   onConnect: (provider: CalendarProvider) => Promise<void>;
   onDisconnect: (provider?: CalendarProvider) => Promise<void>;
 }
@@ -20,6 +21,7 @@ export function CalendarConnectionCard({
   connection,
   capabilities,
   busy = false,
+  readOnly = false,
   onConnect,
   onDisconnect,
 }: CalendarConnectionCardProps) {
@@ -28,6 +30,7 @@ export function CalendarConnectionCard({
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
 
   async function handleConnect(provider: CalendarProvider) {
+    if (readOnly) return;
     setConnectingProvider(provider);
     try {
       await onConnect(provider);
@@ -37,6 +40,7 @@ export function CalendarConnectionCard({
   }
 
   async function handleDisconnect() {
+    if (readOnly) return;
     setDisconnecting(true);
     try {
       await onDisconnect(connection?.provider);
@@ -82,41 +86,43 @@ export function CalendarConnectionCard({
                   · <span className="font-mono">{connection.accountEmail}</span>
                 </span>
               </div>
-              {confirmDisconnect ? (
-                <div className="flex items-center gap-1.5">
+              {!readOnly && (
+                confirmDisconnect ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={disconnecting || busy}
+                      onClick={() => void handleDisconnect()}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium inline-flex items-center gap-1 disabled:opacity-60"
+                    >
+                      {disconnecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                      <span>Confirm Disconnect</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disconnecting}
+                      onClick={() => setConfirmDisconnect(false)}
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    disabled={disconnecting || busy}
-                    onClick={() => void handleDisconnect()}
-                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium inline-flex items-center gap-1 disabled:opacity-60"
+                    disabled={busy}
+                    onClick={() => setConfirmDisconnect(true)}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
                   >
-                    {disconnecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                    <span>Confirm Disconnect</span>
+                    <Unlink className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Disconnect</span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={disconnecting}
-                    onClick={() => setConfirmDisconnect(false)}
-                    className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setConfirmDisconnect(true)}
-                  className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
-                >
-                  <Unlink className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Disconnect</span>
-                </button>
+                )
               )}
             </div>
           ) : null}
 
-          {!isGoogleConnected && (
+          {!readOnly && !isGoogleConnected && (
             <button
               type="button"
               disabled={busy || connectingProvider !== null}
@@ -132,7 +138,7 @@ export function CalendarConnectionCard({
             </button>
           )}
 
-          {!isMicrosoftConnected && (
+          {!readOnly && !isMicrosoftConnected && (
             <button
               type="button"
               disabled={busy || connectingProvider !== null}

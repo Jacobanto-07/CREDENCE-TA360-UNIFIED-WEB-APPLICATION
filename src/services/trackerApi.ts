@@ -115,6 +115,7 @@ export interface UpdateMonthlyTargetInput {
 }
 
 export interface MonthlyTargetFilters {
+  companyId?: string;
   recruiterId?: string;
   targetMonth?: number;
   targetYear?: number;
@@ -864,7 +865,12 @@ export async function fetchMonthlyTargets(
 
 export async function fetchRecruiterMonthlyPerformance(
   token: string,
-  input: { recruiterId?: string; targetMonth: number; targetYear: number }
+  input: {
+    companyId?: string;
+    recruiterId?: string;
+    targetMonth: number;
+    targetYear: number;
+  }
 ): Promise<RecruiterMonthlyPerformanceApiResult> {
   if (!token) {
     throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');

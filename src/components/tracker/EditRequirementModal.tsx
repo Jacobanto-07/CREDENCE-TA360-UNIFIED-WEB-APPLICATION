@@ -32,7 +32,7 @@ export function EditRequirementModal({
   onClose,
   onSaved,
 }: EditRequirementModalProps) {
-  const { state, saveRequirement, generateJd } = useTracker();
+  const { state, isCompanyReadOnly, saveRequirement, generateJd } = useTracker();
   const activeRecruiters = useMemo(
     () => getActiveRecruiters(state.users),
     [state.users]
@@ -189,7 +189,7 @@ export function EditRequirementModal({
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!requirement) return;
+    if (!requirement || isCompanyReadOnly) return;
     setFeedback(null);
 
     if (!jobTitle.trim() || !department.trim() || !location.trim()) {
@@ -567,18 +567,20 @@ export function EditRequirementModal({
             >
               Cancel
             </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="min-h-[38px] px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
-            >
-              {saving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Save className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>Save Changes</span>
-            </button>
+            {!isCompanyReadOnly && (
+              <button
+                type="submit"
+                disabled={saving}
+                className="min-h-[38px] px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {saving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>Save Changes</span>
+              </button>
+            )}
           </div>
         </form>
       </div>

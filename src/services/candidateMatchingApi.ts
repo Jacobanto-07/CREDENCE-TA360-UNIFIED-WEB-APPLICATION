@@ -29,6 +29,7 @@ export async function matchCandidates(
   const payload: CandidateMatchRequest = {
     mode: input.mode,
     query: input.query.trim(),
+    companyId: input.companyId?.trim() || undefined,
     requirementId: input.requirementId?.trim() || undefined,
     refreshCache: Boolean(input.refreshCache),
     limit: input.limit ?? 50,
@@ -49,6 +50,7 @@ export async function matchCandidates(
       token,
       mode: payload.mode,
       query: payload.query,
+      ...(payload.companyId ? { companyId: payload.companyId } : {}),
       requirementId: payload.requirementId,
       refreshCache: payload.refreshCache,
     }

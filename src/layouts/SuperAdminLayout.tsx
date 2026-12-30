@@ -5,6 +5,7 @@ import {
   Briefcase,
   Building2,
   Calendar,
+  Eye,
   FileSignature,
   LayoutDashboard,
   LogOut,
@@ -46,7 +47,13 @@ export function SuperAdminLayout() {
     return false;
   });
   const { user, signOut } = useAuth();
-  const { companies, selectedCompanyId, setSelectedCompanyId } = useTracker();
+  const {
+    companies,
+    selectedCompanyId,
+    selectedCompany,
+    isInspectingCompany,
+    setSelectedCompanyId,
+  } = useTracker();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -239,6 +246,35 @@ export function SuperAdminLayout() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {isInspectingCompany && (
+            <div
+              role="status"
+              aria-label="Active company inspection scope"
+              className="mb-5 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Eye
+                  className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-amber-950 dark:text-amber-100 truncate">
+                    Viewing: {selectedCompany?.companyName || selectedCompanyId}
+                  </p>
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                    Read-only company inspection mode — client data and settings cannot be modified here.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedCompanyId('ALL')}
+                className="min-h-[34px] px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 hover:bg-amber-100/70 dark:hover:bg-slate-800 text-xs font-semibold text-amber-900 dark:text-amber-200 whitespace-nowrap shrink-0 transition-colors"
+              >
+                All Companies
+              </button>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>

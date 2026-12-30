@@ -15,7 +15,7 @@ import {
 } from '../../utils/trackerCalculations';
 
 export function AdminDashboardPage() {
-  const { state, loading } = useTracker();
+  const { state, loading, isCompanyReadOnly } = useTracker();
   const [selectedDate, setSelectedDate] = useState<string>(getTodayIsoDate);
   const location = useLocation();
   const basePath = getWorkspaceBasePath(location.pathname);
@@ -76,13 +76,15 @@ export function AdminDashboardPage() {
             onChange={(e) => setSelectedDate(e.target.value || getTodayIsoDate())}
             className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
           />
-          <Link
-            to={`${basePath}/requirements`}
-            className="min-h-[40px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>New Requirement</span>
-          </Link>
+          {!isCompanyReadOnly && (
+            <Link
+              to={`${basePath}/requirements`}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>New Requirement</span>
+            </Link>
+          )}
         </div>
       </div>
 
@@ -134,7 +136,7 @@ export function AdminDashboardPage() {
             to={`${basePath}/recruiters`}
             className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
           >
-            <span>Manage Recruiters</span>
+            <span>{isCompanyReadOnly ? 'View Team' : 'Manage Recruiters'}</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
         </div>
@@ -143,14 +145,18 @@ export function AdminDashboardPage() {
           <div className="p-8 text-center">
             <p className="text-sm font-medium text-slate-900">No recruiters added yet</p>
             <p className="text-xs text-slate-500 mt-1">
-              Add active recruiters to assign hiring requirements and track submissions.
+              {isCompanyReadOnly
+                ? 'No active recruiters are configured for this company yet.'
+                : 'Add active recruiters to assign hiring requirements and track submissions.'}
             </p>
-            <Link
-              to={`${basePath}/recruiters`}
-              className="mt-4 min-h-[38px] px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium inline-flex items-center gap-1.5"
-            >
-              <span>Manage Recruiters</span>
-            </Link>
+            {!isCompanyReadOnly && (
+              <Link
+                to={`${basePath}/recruiters`}
+                className="mt-4 min-h-[38px] px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <span>Manage Recruiters</span>
+              </Link>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -201,7 +207,7 @@ export function AdminDashboardPage() {
             to={`${basePath}/requirements`}
             className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
           >
-            <span>Manage Requirements</span>
+            <span>{isCompanyReadOnly ? 'View Requirements' : 'Manage Requirements'}</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
         </div>
@@ -210,14 +216,18 @@ export function AdminDashboardPage() {
           <div className="p-8 text-center">
             <p className="text-sm font-medium text-slate-900">No requirements created yet</p>
             <p className="text-xs text-slate-500 mt-1">
-              Create your first hiring requirement and assign recruiters to start tracking submissions.
+              {isCompanyReadOnly
+                ? 'No hiring requirements have been created for this company yet.'
+                : 'Create your first hiring requirement and assign recruiters to start tracking submissions.'}
             </p>
-            <Link
-              to={`${basePath}/requirements`}
-              className="mt-4 min-h-[38px] px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium inline-flex items-center gap-1.5"
-            >
-              <span>Create Requirement</span>
-            </Link>
+            {!isCompanyReadOnly && (
+              <Link
+                to={`${basePath}/requirements`}
+                className="mt-4 min-h-[38px] px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <span>Create Requirement</span>
+              </Link>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">

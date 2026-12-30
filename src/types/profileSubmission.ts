@@ -192,6 +192,7 @@ export interface CandidateMatchResultItem {
 export interface CandidateMatchRequest {
   mode: CandidateMatchMode;
   query: string;
+  companyId?: string;
   requirementId?: string;
   refreshCache?: boolean;
   limit?: number;

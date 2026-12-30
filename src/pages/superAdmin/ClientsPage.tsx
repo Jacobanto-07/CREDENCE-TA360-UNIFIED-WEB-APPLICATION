@@ -157,13 +157,18 @@ export function ClientsPage() {
     [companies, detailCompanyId]
   );
 
+  const externalCompanies = useMemo(
+    () => companies.filter((c) => !isCredenceBrightLabs(c)),
+    [companies]
+  );
+
   const stats = useMemo(() => {
-    const total = companies.length;
-    const active = companies.filter((c) => c.status === 'Active').length;
+    const total = externalCompanies.length;
+    const active = externalCompanies.filter((c) => c.status === 'Active').length;
     const inactive = total - active;
-    const provisioned = companies.filter((c) => isWorkspaceProvisioned(c)).length;
+    const provisioned = externalCompanies.filter((c) => isWorkspaceProvisioned(c)).length;
     return { total, active, inactive, provisioned };
-  }, [companies]);
+  }, [externalCompanies]);
 
   const filteredCompanies = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
