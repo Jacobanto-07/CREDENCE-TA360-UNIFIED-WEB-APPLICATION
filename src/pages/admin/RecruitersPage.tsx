@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   AlertCircle,
@@ -144,41 +144,73 @@ export function RecruitersPage() {
     null
   );
 
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    if (
+      teamCompanyId &&
+      companyOptions.all.length > 0 &&
+      !companyOptions.all.some((c) => c.companyId === teamCompanyId)
+    ) {
+      setTeamCompanyId(credenceCompanyId);
+    }
+  }, [isSuperAdmin, teamCompanyId, companyOptions.all, credenceCompanyId]);
+
+  const companiesRef = useRef(companies);
+  companiesRef.current = companies;
+  const isSelectedCredenceRef = useRef(isSelectedCredence);
+  isSelectedCredenceRef.current = isSelectedCredence;
+  const loadRequestIdRef = useRef(0);
+
   const filterUsersForCompany = useCallback(
-    (users: TrackerUser[]) => {
+    (users: TrackerUser[], targetCompanyId: string = activeTeamCompanyId) => {
       if (!isSuperAdmin) {
         return users;
       }
-      if (isSelectedCredence) {
-        return users.filter((u) => isCredenceInternalUser(u, companies));
+      const isTargetCredence =
+        targetCompanyId === activeTeamCompanyId
+          ? isSelectedCredenceRef.current
+          : targetCompanyId === credenceCompanyId ||
+            isCredenceCompanyRecord(
+              companiesRef.current.find((c) => c.companyId === targetCompanyId)
+            );
+      if (isTargetCredence) {
+        return users.filter((u) => isCredenceInternalUser(u, companiesRef.current));
       }
       return users.filter(
-        (u) => u.companyId === activeTeamCompanyId && !isSuperAdminRole(u.role)
+        (u) => u.companyId === targetCompanyId && !isSuperAdminRole(u.role)
       );
     },
-    [isSuperAdmin, isSelectedCredence, companies, activeTeamCompanyId]
+    [isSuperAdmin, activeTeamCompanyId, credenceCompanyId]
   );
 
-  const loadSelectedCompanyTeam = useCallback(async () => {
-    if (!isSuperAdmin || !token || !activeTeamCompanyId) return;
-    setTeamLoading(true);
-    setFeedback(null);
-    try {
-      const res = await fetchTrackerState(token, activeTeamCompanyId);
-      setTeamUsers(filterUsersForCompany(res.state.users));
-      setTeamRequirements(res.state.requirements);
-    } catch (err) {
-      handleAuthFailure(err);
-      setTeamUsers([]);
-      setTeamRequirements([]);
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to load team members for this company.',
-      });
-    } finally {
-      setTeamLoading(false);
-    }
-  }, [isSuperAdmin, token, activeTeamCompanyId, filterUsersForCompany, handleAuthFailure]);
+  const loadSelectedCompanyTeam = useCallback(
+    async (companyIdOverride?: string) => {
+      const targetCompanyId = companyIdOverride ?? activeTeamCompanyId;
+      if (!isSuperAdmin || !token || !targetCompanyId) return;
+      const requestId = ++loadRequestIdRef.current;
+      setTeamLoading(true);
+      try {
+        const res = await fetchTrackerState(token, targetCompanyId);
+        if (requestId !== loadRequestIdRef.current) return;
+        setTeamUsers(filterUsersForCompany(res.state.users, targetCompanyId));
+        setTeamRequirements(res.state.requirements);
+      } catch (err) {
+        if (requestId !== loadRequestIdRef.current) return;
+        handleAuthFailure(err);
+        setTeamUsers([]);
+        setTeamRequirements([]);
+        setFeedback({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Unable to load team members for this company.',
+        });
+      } finally {
+        if (requestId === loadRequestIdRef.current) {
+          setTeamLoading(false);
+        }
+      }
+    },
+    [isSuperAdmin, token, activeTeamCompanyId, filterUsersForCompany, handleAuthFailure]
+  );
 
   useEffect(() => {
     setEditingId(null);
@@ -190,13 +222,15 @@ export function RecruitersPage() {
     setDeletingUser(null);
     setDeleteError(null);
     setFeedback(null);
-    if (isSuperAdmin) {
-      void loadSelectedCompanyTeam();
+    if (isSuperAdmin && token && activeTeamCompanyId) {
+      void loadSelectedCompanyTeam(activeTeamCompanyId);
     }
-  }, [isSuperAdmin, activeTeamCompanyId, loadSelectedCompanyTeam]);
+    // Intentionally scoped to company/auth changes so background refresh() does not wipe feedback or form state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSuperAdmin, token, activeTeamCompanyId]);
 
   useEffect(() => {
-    document.title = `Team — ${portalLabel} | Credence TA360`;
+    document.title = `Team management — ${portalLabel} | Credence TA360`;
   }, [portalLabel]);
 
   const effectiveUsers = useMemo(
@@ -392,7 +426,7 @@ export function RecruitersPage() {
               : 'Team Directory'}
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight mt-1">
-            Team
+            Team management
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {isSuperAdmin

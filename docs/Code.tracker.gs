@@ -71,6 +71,15 @@ var TRACKER_HEADERS = {
     'legacyCompanyId',
     'updatedAt',
     'updatedBy',
+    'poc1Name',
+    'poc1Email',
+    'poc1Contact',
+    'poc2Name',
+    'poc2Email',
+    'poc2Contact',
+    'officeWorkingDays',
+    'officeOpeningTime',
+    'officeClosingTime',
   ],
   PLATFORM_SETTINGS: [
     'settingKey',
@@ -3445,6 +3454,15 @@ function readClientWorkspacesMap_(masterSs) {
       legacyCompanyId: String(values[r][13] || '').trim(),
       updatedAt: normalizeTimestamp_(values[r][14]),
       updatedBy: unescapeCell_(values[r][15]),
+      poc1Name: unescapeCell_(values[r][16]),
+      poc1Email: unescapeCell_(values[r][17]),
+      poc1Contact: unescapeCell_(values[r][18]),
+      poc2Name: unescapeCell_(values[r][19]),
+      poc2Email: unescapeCell_(values[r][20]),
+      poc2Contact: unescapeCell_(values[r][21]),
+      officeWorkingDays: unescapeCell_(values[r][22]),
+      officeOpeningTime: unescapeCell_(values[r][23]),
+      officeClosingTime: unescapeCell_(values[r][24]),
     };
   }
   return map;
@@ -3456,6 +3474,11 @@ function upsertClientWorkspaceRow_(masterSs, record) {
     TRACKER_SHEET_NAMES.CLIENT_WORKSPACES,
     TRACKER_HEADERS.CLIENT_WORKSPACES
   );
+  // Append any newly added trailing headers on existing live sheets without shifting existing columns.
+  var headers = TRACKER_HEADERS.CLIENT_WORKSPACES;
+  if (typeof sheet.getLastColumn === 'function' && sheet.getLastColumn() < headers.length) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  }
   var existingMap = readClientWorkspacesMap_(masterSs);
   var existing = existingMap[record.companyId] || null;
   var row = [
@@ -3475,6 +3498,15 @@ function upsertClientWorkspaceRow_(masterSs, record) {
     String(record.legacyCompanyId || '').trim(),
     record.updatedAt || new Date().toISOString(),
     sanitizeCell_(record.updatedBy || ''),
+    sanitizeCell_(record.poc1Name || ''),
+    sanitizeCell_(record.poc1Email || ''),
+    sanitizeCell_(record.poc1Contact || ''),
+    sanitizeCell_(record.poc2Name || ''),
+    sanitizeCell_(record.poc2Email || ''),
+    sanitizeCell_(record.poc2Contact || ''),
+    sanitizeCell_(record.officeWorkingDays || ''),
+    sanitizeCell_(record.officeOpeningTime || ''),
+    sanitizeCell_(record.officeClosingTime || ''),
   ];
   if (existing && existing.rowNum > 1) {
     sheet.getRange(existing.rowNum, 1, 1, row.length).setValues([row]);
@@ -3533,6 +3565,15 @@ function mergeCompanyWithWorkspace_(company, workspace, masterSs) {
     if (workspace.recruiterRole) out.recruiterRole = workspace.recruiterRole;
     if (workspace.companyWebsite) out.companyWebsite = workspace.companyWebsite;
     if (workspace.interviewDateTime) out.interviewDateTime = workspace.interviewDateTime;
+    if (workspace.poc1Name) out.poc1Name = workspace.poc1Name;
+    if (workspace.poc1Email) out.poc1Email = workspace.poc1Email;
+    if (workspace.poc1Contact) out.poc1Contact = workspace.poc1Contact;
+    if (workspace.poc2Name) out.poc2Name = workspace.poc2Name;
+    if (workspace.poc2Email) out.poc2Email = workspace.poc2Email;
+    if (workspace.poc2Contact) out.poc2Contact = workspace.poc2Contact;
+    if (workspace.officeWorkingDays) out.officeWorkingDays = workspace.officeWorkingDays;
+    if (workspace.officeOpeningTime) out.officeOpeningTime = workspace.officeOpeningTime;
+    if (workspace.officeClosingTime) out.officeClosingTime = workspace.officeClosingTime;
     if (workspace.legacyCompanyId) out.legacyCompanyId = workspace.legacyCompanyId;
   } else if (isCredenceBrightLabsCompany_(company.companyId, company.companyName, null)) {
     var props = PropertiesService.getScriptProperties();
@@ -3748,6 +3789,15 @@ function syncCompaniesJsonRegistry_(masterSs, optRootFolder) {
       if (comp.recruiterRole !== undefined) entry.recruiterRole = comp.recruiterRole || '';
       if (comp.companyWebsite !== undefined) entry.companyWebsite = comp.companyWebsite || '';
       if (comp.interviewDateTime !== undefined) entry.interviewDateTime = comp.interviewDateTime || '';
+      if (comp.poc1Name !== undefined) entry.poc1Name = comp.poc1Name || '';
+      if (comp.poc1Email !== undefined) entry.poc1Email = comp.poc1Email || '';
+      if (comp.poc1Contact !== undefined) entry.poc1Contact = comp.poc1Contact || '';
+      if (comp.poc2Name !== undefined) entry.poc2Name = comp.poc2Name || '';
+      if (comp.poc2Email !== undefined) entry.poc2Email = comp.poc2Email || '';
+      if (comp.poc2Contact !== undefined) entry.poc2Contact = comp.poc2Contact || '';
+      if (comp.officeWorkingDays !== undefined) entry.officeWorkingDays = comp.officeWorkingDays || '';
+      if (comp.officeOpeningTime !== undefined) entry.officeOpeningTime = comp.officeOpeningTime || '';
+      if (comp.officeClosingTime !== undefined) entry.officeClosingTime = comp.officeClosingTime || '';
       if (comp.primaryAdminEmail !== undefined) entry.primaryAdminEmail = comp.primaryAdminEmail || '';
       if (comp.domain !== undefined) entry.domain = comp.domain || '';
       merged.push(entry);
@@ -3803,6 +3853,42 @@ function provisionClientCompanyInfrastructure_(masterSs, savedCompany, inputDeta
       details.interviewDateTime !== undefined
         ? String(details.interviewDateTime || '').trim()
         : (existingWs && existingWs.interviewDateTime) || '',
+    poc1Name:
+      details.poc1Name !== undefined
+        ? String(details.poc1Name || '').trim()
+        : (existingWs && existingWs.poc1Name) || '',
+    poc1Email:
+      details.poc1Email !== undefined
+        ? normalizeEmail_(details.poc1Email || '')
+        : (existingWs && existingWs.poc1Email) || '',
+    poc1Contact:
+      details.poc1Contact !== undefined
+        ? String(details.poc1Contact || '').trim()
+        : (existingWs && existingWs.poc1Contact) || '',
+    poc2Name:
+      details.poc2Name !== undefined
+        ? String(details.poc2Name || '').trim()
+        : (existingWs && existingWs.poc2Name) || '',
+    poc2Email:
+      details.poc2Email !== undefined
+        ? normalizeEmail_(details.poc2Email || '')
+        : (existingWs && existingWs.poc2Email) || '',
+    poc2Contact:
+      details.poc2Contact !== undefined
+        ? String(details.poc2Contact || '').trim()
+        : (existingWs && existingWs.poc2Contact) || '',
+    officeWorkingDays:
+      details.officeWorkingDays !== undefined
+        ? String(details.officeWorkingDays || '').trim()
+        : (existingWs && existingWs.officeWorkingDays) || '',
+    officeOpeningTime:
+      details.officeOpeningTime !== undefined
+        ? String(details.officeOpeningTime || '').trim()
+        : (existingWs && existingWs.officeOpeningTime) || '',
+    officeClosingTime:
+      details.officeClosingTime !== undefined
+        ? String(details.officeClosingTime || '').trim()
+        : (existingWs && existingWs.officeClosingTime) || '',
     legacyCompanyId:
       details.legacyCompanyId !== undefined
         ? String(details.legacyCompanyId || '').trim()
@@ -3861,6 +3947,15 @@ function provisionClientCompanyInfrastructure_(masterSs, savedCompany, inputDeta
       details.recruiterRole !== undefined ||
       details.companyWebsite !== undefined ||
       details.interviewDateTime !== undefined ||
+      details.poc1Name !== undefined ||
+      details.poc1Email !== undefined ||
+      details.poc1Contact !== undefined ||
+      details.poc2Name !== undefined ||
+      details.poc2Email !== undefined ||
+      details.poc2Contact !== undefined ||
+      details.officeWorkingDays !== undefined ||
+      details.officeOpeningTime !== undefined ||
+      details.officeClosingTime !== undefined ||
       details.legacyCompanyId !== undefined;
     if (hasMetadataUpdates) {
       upsertClientWorkspaceRow_(masterSs, baseRecord);
@@ -4107,6 +4202,16 @@ function handleTrackerCompanyUpsert_(input, auth) {
   var primaryAdminEmail = input.primaryAdminEmail ? normalizeEmail_(input.primaryAdminEmail) : '';
   if (primaryAdminEmail && !isValidEmail_(primaryAdminEmail)) {
     throw trackerError_('VALIDATION_ERROR', 'primaryAdminEmail must be a valid email address.');
+  }
+
+  var poc1Email = input.poc1Email ? normalizeEmail_(input.poc1Email) : '';
+  if (poc1Email && !isValidEmail_(poc1Email)) {
+    throw trackerError_('VALIDATION_ERROR', 'POC 1 Email ID must be a valid email address.');
+  }
+
+  var poc2Email = input.poc2Email ? normalizeEmail_(input.poc2Email) : '';
+  if (poc2Email && !isValidEmail_(poc2Email)) {
+    throw trackerError_('VALIDATION_ERROR', 'POC 2 Email ID must be a valid email address.');
   }
 
   var domain = input.domain ? String(input.domain).trim() : '';

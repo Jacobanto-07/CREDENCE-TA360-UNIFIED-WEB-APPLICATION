@@ -438,6 +438,15 @@ export interface UpsertCompanyInput {
   recruiterRole?: string;
   companyWebsite?: string;
   interviewDateTime?: string;
+  poc1Name?: string;
+  poc1Email?: string;
+  poc1Contact?: string;
+  poc2Name?: string;
+  poc2Email?: string;
+  poc2Contact?: string;
+  officeWorkingDays?: string;
+  officeOpeningTime?: string;
+  officeClosingTime?: string;
   notes?: string;
   provisionResources?: boolean;
 }
@@ -511,6 +520,15 @@ export async function provisionCompanyResources(
       recruiterName: targetCompany.recruiterName,
       recruiterRole: targetCompany.recruiterRole,
       interviewDateTime: targetCompany.interviewDateTime,
+      poc1Name: targetCompany.poc1Name,
+      poc1Email: targetCompany.poc1Email,
+      poc1Contact: targetCompany.poc1Contact,
+      poc2Name: targetCompany.poc2Name,
+      poc2Email: targetCompany.poc2Email,
+      poc2Contact: targetCompany.poc2Contact,
+      officeWorkingDays: targetCompany.officeWorkingDays,
+      officeOpeningTime: targetCompany.officeOpeningTime,
+      officeClosingTime: targetCompany.officeClosingTime,
       notes: targetCompany.notes,
       provisionResources: true,
     });

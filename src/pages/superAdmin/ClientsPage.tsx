@@ -83,16 +83,44 @@ async function copyText(text: string): Promise<boolean> {
   return false;
 }
 
+function formatOfficeTimeDisplay(value?: string): string {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  const match = raw.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return raw;
+  const hour24 = Number(match[1]);
+  const minutes = match[2];
+  if (Number.isNaN(hour24) || hour24 < 0 || hour24 > 23) return raw;
+  const period = hour24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hour24 % 12 || 12;
+  return `${hour12}:${minutes} ${period}`;
+}
+
+function formatOfficeTimings(company: CompanyRecord): string {
+  const days = String(company.officeWorkingDays || '').trim();
+  const open = formatOfficeTimeDisplay(company.officeOpeningTime);
+  const close = formatOfficeTimeDisplay(company.officeClosingTime);
+  const hours = open && close ? `${open} – ${close}` : open || close;
+  if (days && hours) return `${days}, ${hours}`;
+  if (days) return days;
+  if (hours) return hours;
+  return String(company.interviewDateTime || '').trim();
+}
+
 interface ClientFormState {
   companyId: string;
   companyName: string;
   status: CompanyStatus;
-  primaryAdminEmail: string;
-  domain: string;
   companyWebsite: string;
-  recruiterName: string;
-  recruiterRole: string;
-  interviewDateTime: string;
+  poc1Name: string;
+  poc1Email: string;
+  poc1Contact: string;
+  poc2Name: string;
+  poc2Email: string;
+  poc2Contact: string;
+  officeWorkingDays: string;
+  officeOpeningTime: string;
+  officeClosingTime: string;
   notes: string;
 }
 
@@ -100,12 +128,16 @@ const EMPTY_FORM: ClientFormState = {
   companyId: '',
   companyName: '',
   status: 'Active',
-  primaryAdminEmail: '',
-  domain: '',
   companyWebsite: '',
-  recruiterName: '',
-  recruiterRole: '',
-  interviewDateTime: '',
+  poc1Name: '',
+  poc1Email: '',
+  poc1Contact: '',
+  poc2Name: '',
+  poc2Email: '',
+  poc2Contact: '',
+  officeWorkingDays: '',
+  officeOpeningTime: '',
+  officeClosingTime: '',
   notes: '',
 };
 
@@ -148,6 +180,10 @@ export function ClientsPage() {
   useEffect(() => {
     void loadCompanies();
   }, [loadCompanies]);
+
+  useEffect(() => {
+    document.title = 'Clients management — Super Admin Portal | Credence TA360';
+  }, []);
 
   const detailCompany = useMemo(
     () => companies.find((c) => c.companyId === detailCompanyId) ?? null,
@@ -197,12 +233,16 @@ export function ClientsPage() {
       companyId: company.companyId,
       companyName: company.companyName,
       status: isCredenceBrightLabs(company) ? 'Active' : company.status,
-      primaryAdminEmail: company.primaryAdminEmail || '',
-      domain: company.domain || '',
       companyWebsite: company.companyWebsite || '',
-      recruiterName: company.recruiterName || '',
-      recruiterRole: company.recruiterRole || '',
-      interviewDateTime: company.interviewDateTime || '',
+      poc1Name: company.poc1Name || '',
+      poc1Email: company.poc1Email || '',
+      poc1Contact: company.poc1Contact || '',
+      poc2Name: company.poc2Name || '',
+      poc2Email: company.poc2Email || '',
+      poc2Contact: company.poc2Contact || '',
+      officeWorkingDays: company.officeWorkingDays || '',
+      officeOpeningTime: company.officeOpeningTime || '',
+      officeClosingTime: company.officeClosingTime || '',
       notes: company.notes || '',
     });
     setFormOpen(true);
@@ -248,13 +288,17 @@ export function ClientsPage() {
         companyId: editingCompany ? editingCompany.companyId : form.companyId.trim() || undefined,
         companyName: trimmedName,
         status: isProtected ? 'Active' : form.status,
-        primaryAdminEmail: form.primaryAdminEmail.trim() || undefined,
-        domain: form.domain.trim() || undefined,
-        companyWebsite: form.companyWebsite.trim() || undefined,
-        recruiterName: form.recruiterName.trim() || undefined,
-        recruiterRole: form.recruiterRole.trim() || undefined,
-        interviewDateTime: form.interviewDateTime.trim() || undefined,
-        notes: form.notes.trim() || undefined,
+        companyWebsite: form.companyWebsite.trim(),
+        poc1Name: form.poc1Name.trim(),
+        poc1Email: form.poc1Email.trim(),
+        poc1Contact: form.poc1Contact.trim(),
+        poc2Name: form.poc2Name.trim(),
+        poc2Email: form.poc2Email.trim(),
+        poc2Contact: form.poc2Contact.trim(),
+        officeWorkingDays: form.officeWorkingDays.trim(),
+        officeOpeningTime: form.officeOpeningTime.trim(),
+        officeClosingTime: form.officeClosingTime.trim(),
+        notes: form.notes.trim(),
         provisionResources: !editingCompany,
       });
 
@@ -292,6 +336,15 @@ export function ClientsPage() {
         recruiterName: company.recruiterName,
         recruiterRole: company.recruiterRole,
         interviewDateTime: company.interviewDateTime,
+        poc1Name: company.poc1Name,
+        poc1Email: company.poc1Email,
+        poc1Contact: company.poc1Contact,
+        poc2Name: company.poc2Name,
+        poc2Email: company.poc2Email,
+        poc2Contact: company.poc2Contact,
+        officeWorkingDays: company.officeWorkingDays,
+        officeOpeningTime: company.officeOpeningTime,
+        officeClosingTime: company.officeClosingTime,
         notes: company.notes,
       });
       setSuccess(
@@ -335,7 +388,7 @@ export function ClientsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Clients</h1>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Clients management</h1>
           <p className="text-sm text-slate-600 mt-1">
             Manage client companies, isolated Drive folders, tracker spreadsheets, and registration links.
           </p>
@@ -420,8 +473,8 @@ export function ClientsPage() {
           onSubmit={(e) => void handleSubmit(e)}
           className="bg-white border border-slate-200 rounded-xl p-5 space-y-5"
         >
-          <div className="flex items-start justify-between gap-3">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
               <h2 className="text-sm font-semibold text-slate-900">
                 {editingCompany
                   ? `Edit Client · ${editingCompany.companyName}`
@@ -435,17 +488,33 @@ export function ClientsPage() {
                   : 'Automatically creates a company Drive folder, tracker spreadsheet, and Resumes, Offers, Onboarding_Documents, and Backups subfolders.'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={closeForm}
-              aria-label="Close form"
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <div className="flex items-end gap-2 shrink-0">
+              <div className="w-48 sm:w-52">
+                <label htmlFor="client-company-id" className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Company ID <span className="font-normal text-slate-400">(auto if blank)</span>
+                </label>
+                <input
+                  id="client-company-id"
+                  type="text"
+                  disabled={Boolean(editingCompany)}
+                  value={form.companyId}
+                  onChange={(e) => setForm((prev) => ({ ...prev, companyId: e.target.value }))}
+                  placeholder="COMP-ACME"
+                  className="w-full min-h-[34px] rounded-lg border border-slate-300 bg-slate-50/70 px-2.5 py-1 text-xs font-mono text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={closeForm}
+                aria-label="Close form"
+                className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label htmlFor="client-company-name" className="block text-xs font-medium text-slate-700 mb-1">
                 Company Name *
@@ -458,21 +527,6 @@ export function ClientsPage() {
                 onChange={(e) => setForm((prev) => ({ ...prev, companyName: e.target.value }))}
                 placeholder="Acme Staffing Pvt Ltd"
                 className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="client-company-id" className="block text-xs font-medium text-slate-700 mb-1">
-                Company ID (auto-generated if blank)
-              </label>
-              <input
-                id="client-company-id"
-                type="text"
-                disabled={Boolean(editingCompany)}
-                value={form.companyId}
-                onChange={(e) => setForm((prev) => ({ ...prev, companyId: e.target.value }))}
-                placeholder="COMP-ACME"
-                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
               />
             </div>
 
@@ -495,36 +549,6 @@ export function ClientsPage() {
             </div>
 
             <div>
-              <label htmlFor="client-admin-email" className="block text-xs font-medium text-slate-700 mb-1">
-                Primary Admin Email
-              </label>
-              <input
-                id="client-admin-email"
-                type="email"
-                value={form.primaryAdminEmail}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, primaryAdminEmail: e.target.value }))
-                }
-                placeholder="admin@clientcompany.com"
-                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="client-domain" className="block text-xs font-medium text-slate-700 mb-1">
-                Company Domain
-              </label>
-              <input
-                id="client-domain"
-                type="text"
-                value={form.domain}
-                onChange={(e) => setForm((prev) => ({ ...prev, domain: e.target.value }))}
-                placeholder="clientcompany.com"
-                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
-              />
-            </div>
-
-            <div>
               <label htmlFor="client-website" className="block text-xs font-medium text-slate-700 mb-1">
                 Company Website
               </label>
@@ -540,52 +564,154 @@ export function ClientsPage() {
               />
             </div>
 
+          </div>
+
+          <div className="space-y-4 pt-2 border-t border-slate-100">
             <div>
-              <label htmlFor="client-recruiter-name" className="block text-xs font-medium text-slate-700 mb-1">
-                Primary Recruiter Name
-              </label>
-              <input
-                id="client-recruiter-name"
-                type="text"
-                value={form.recruiterName}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, recruiterName: e.target.value }))
-                }
-                placeholder="Hiring Lead"
-                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
-              />
+              <h3 className="text-xs font-semibold text-slate-900">
+                POC 1 – Head <span className="font-normal text-slate-500">(Optional)</span>
+              </h3>
+              <div className="mt-2 grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label htmlFor="client-poc1-name" className="block text-xs font-medium text-slate-700 mb-1">
+                    Name
+                  </label>
+                  <input
+                    id="client-poc1-name"
+                    type="text"
+                    value={form.poc1Name}
+                    onChange={(e) => setForm((prev) => ({ ...prev, poc1Name: e.target.value }))}
+                    placeholder="e.g. Priya Sharma"
+                    className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="client-poc1-email" className="block text-xs font-medium text-slate-700 mb-1">
+                    Email ID
+                  </label>
+                  <input
+                    id="client-poc1-email"
+                    type="email"
+                    value={form.poc1Email}
+                    onChange={(e) => setForm((prev) => ({ ...prev, poc1Email: e.target.value }))}
+                    placeholder="head@clientcompany.com"
+                    className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="client-poc1-contact" className="block text-xs font-medium text-slate-700 mb-1">
+                    Contact Number
+                  </label>
+                  <input
+                    id="client-poc1-contact"
+                    type="tel"
+                    value={form.poc1Contact}
+                    onChange={(e) => setForm((prev) => ({ ...prev, poc1Contact: e.target.value }))}
+                    placeholder="+91 98765 43210"
+                    className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                  />
+                </div>
+              </div>
             </div>
 
             <div>
-              <label htmlFor="client-recruiter-role" className="block text-xs font-medium text-slate-700 mb-1">
-                Primary Recruiter Role
-              </label>
-              <input
-                id="client-recruiter-role"
-                type="text"
-                value={form.recruiterRole}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, recruiterRole: e.target.value }))
-                }
-                placeholder="Talent Acquisition Manager"
-                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
-              />
+              <h3 className="text-xs font-semibold text-slate-900">
+                POC 2 – Manager <span className="font-normal text-slate-500">(Optional)</span>
+              </h3>
+              <div className="mt-2 grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label htmlFor="client-poc2-name" className="block text-xs font-medium text-slate-700 mb-1">
+                    Name
+                  </label>
+                  <input
+                    id="client-poc2-name"
+                    type="text"
+                    value={form.poc2Name}
+                    onChange={(e) => setForm((prev) => ({ ...prev, poc2Name: e.target.value }))}
+                    placeholder="e.g. Rohan Mehta"
+                    className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="client-poc2-email" className="block text-xs font-medium text-slate-700 mb-1">
+                    Email ID
+                  </label>
+                  <input
+                    id="client-poc2-email"
+                    type="email"
+                    value={form.poc2Email}
+                    onChange={(e) => setForm((prev) => ({ ...prev, poc2Email: e.target.value }))}
+                    placeholder="manager@clientcompany.com"
+                    className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="client-poc2-contact" className="block text-xs font-medium text-slate-700 mb-1">
+                    Contact Number
+                  </label>
+                  <input
+                    id="client-poc2-contact"
+                    type="tel"
+                    value={form.poc2Contact}
+                    onChange={(e) => setForm((prev) => ({ ...prev, poc2Contact: e.target.value }))}
+                    placeholder="+91 98765 43211"
+                    className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                  />
+                </div>
+              </div>
             </div>
 
-            <div>
-              <label htmlFor="client-interview-dt" className="block text-xs font-medium text-slate-700 mb-1">
-                Default Interview Date / Time
-              </label>
-              <input
-                id="client-interview-dt"
-                type="text"
-                value={form.interviewDateTime}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, interviewDateTime: e.target.value }))
-                }
-                placeholder="Weekdays, 10:00 AM - 6:00 PM IST"
-                className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
-              />
+            <p className="text-[11px] text-slate-500">
+              POC details are stored as client reference contacts only and do not create recruiter or user accounts.
+            </p>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100">
+            <h3 className="text-xs font-semibold text-slate-900">Office Timings</h3>
+            <div className="mt-2 grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label htmlFor="client-office-working-days" className="block text-xs font-medium text-slate-700 mb-1">
+                  Working Days
+                </label>
+                <input
+                  id="client-office-working-days"
+                  type="text"
+                  value={form.officeWorkingDays}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, officeWorkingDays: e.target.value }))
+                  }
+                  placeholder="e.g. Mon – Fri"
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                />
+              </div>
+              <div>
+                <label htmlFor="client-office-opening-time" className="block text-xs font-medium text-slate-700 mb-1">
+                  Opening Time
+                </label>
+                <input
+                  id="client-office-opening-time"
+                  type="time"
+                  value={form.officeOpeningTime}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, officeOpeningTime: e.target.value }))
+                  }
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                />
+              </div>
+              <div>
+                <label htmlFor="client-office-closing-time" className="block text-xs font-medium text-slate-700 mb-1">
+                  Closing Time
+                </label>
+                <input
+                  id="client-office-closing-time"
+                  type="time"
+                  value={form.officeClosingTime}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, officeClosingTime: e.target.value }))
+                  }
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                />
+              </div>
             </div>
           </div>
 
@@ -867,16 +993,38 @@ export function ClientsPage() {
                   <dd className="text-slate-900 truncate">{detailCompany.companyWebsite || '—'}</dd>
                 </div>
                 <div className="py-2 flex justify-between gap-3">
-                  <dt className="text-slate-500">Recruiter</dt>
-                  <dd className="text-slate-900 truncate">
-                    {detailCompany.recruiterName
-                      ? `${detailCompany.recruiterName}${detailCompany.recruiterRole ? ` (${detailCompany.recruiterRole})` : ''}`
-                      : '—'}
+                  <dt className="text-slate-500 shrink-0">POC 1 – Head</dt>
+                  <dd className="text-slate-900 text-right min-w-0">
+                    {detailCompany.poc1Name || detailCompany.poc1Email || detailCompany.poc1Contact ? (
+                      <div className="space-y-0.5">
+                        {detailCompany.poc1Name && <p className="font-medium truncate">{detailCompany.poc1Name}</p>}
+                        {detailCompany.poc1Email && <p className="text-[11px] text-slate-600 truncate">{detailCompany.poc1Email}</p>}
+                        {detailCompany.poc1Contact && <p className="text-[11px] text-slate-600 truncate">{detailCompany.poc1Contact}</p>}
+                      </div>
+                    ) : (
+                      '—'
+                    )}
                   </dd>
                 </div>
                 <div className="py-2 flex justify-between gap-3">
-                  <dt className="text-slate-500">Interview Window</dt>
-                  <dd className="text-slate-900 truncate">{detailCompany.interviewDateTime || '—'}</dd>
+                  <dt className="text-slate-500 shrink-0">POC 2 – Manager</dt>
+                  <dd className="text-slate-900 text-right min-w-0">
+                    {detailCompany.poc2Name || detailCompany.poc2Email || detailCompany.poc2Contact ? (
+                      <div className="space-y-0.5">
+                        {detailCompany.poc2Name && <p className="font-medium truncate">{detailCompany.poc2Name}</p>}
+                        {detailCompany.poc2Email && <p className="text-[11px] text-slate-600 truncate">{detailCompany.poc2Email}</p>}
+                        {detailCompany.poc2Contact && <p className="text-[11px] text-slate-600 truncate">{detailCompany.poc2Contact}</p>}
+                      </div>
+                    ) : (
+                      '—'
+                    )}
+                  </dd>
+                </div>
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-slate-500 shrink-0">Office Timings</dt>
+                  <dd className="text-slate-900 text-right min-w-0 truncate">
+                    {formatOfficeTimings(detailCompany) || '—'}
+                  </dd>
                 </div>
                 {detailCompany.legacyCompanyId && (
                   <div className="py-2 flex justify-between gap-3">

@@ -10,8 +10,8 @@ export const SUPER_ADMIN_NAV_ITEMS: PortalNavItem[] = [
   { id: 'profiles', label: 'Profile Submissions', path: '/super-admin/profiles' },
   { id: 'interviews', label: 'Interviews & Follow-ups', path: '/super-admin/interviews' },
   { id: 'offers-onboarding', label: 'Offers & Onboarding', path: '/super-admin/offers-onboarding' },
-  { id: 'clients', label: 'Clients', path: '/super-admin/clients' },
-  { id: 'recruiters', label: 'Team', path: '/super-admin/recruiters' },
+  { id: 'clients', label: 'Clients management', path: '/super-admin/clients' },
+  { id: 'recruiters', label: 'Team management', path: '/super-admin/recruiters' },
   { id: 'reports', label: 'Reports', path: '/super-admin/reports' },
   { id: 'settings', label: 'Platform Settings', path: '/super-admin/settings' },
 ];
@@ -22,7 +22,7 @@ export const ADMIN_MANAGER_NAV_ITEMS: PortalNavItem[] = [
   { id: 'profiles', label: 'Profile Submissions', path: '/manager/profiles' },
   { id: 'interviews', label: 'Interviews & Follow-ups', path: '/manager/interviews' },
   { id: 'offers-onboarding', label: 'Offers & Onboarding', path: '/manager/offers-onboarding' },
-  { id: 'recruiters', label: 'Team', path: '/manager/recruiters' },
+  { id: 'recruiters', label: 'Team management', path: '/manager/recruiters' },
   { id: 'reports', label: 'Performance Reports', path: '/manager/reports' },
 ];
 

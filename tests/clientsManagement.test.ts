@@ -581,7 +581,7 @@ test('Clients sidebar entry sits directly below Offers & Onboarding and is guard
   const saClientsIdx = SUPER_ADMIN_NAV_ITEMS.findIndex((i) => i.id === 'clients');
   assert.ok(saOffersIdx >= 0);
   assert.equal(saClientsIdx, saOffersIdx + 1);
-  assert.equal(SUPER_ADMIN_NAV_ITEMS[saClientsIdx].label, 'Clients');
+  assert.equal(SUPER_ADMIN_NAV_ITEMS[saClientsIdx].label, 'Clients management');
   assert.equal(SUPER_ADMIN_NAV_ITEMS[saClientsIdx].path, '/super-admin/clients');
 
   // Strict email + role guard (including safe whitespace/casing/label normalization for SUPER_ADMIN only)
@@ -620,6 +620,23 @@ test('Clients sidebar entry sits directly below Offers & Onboarding and is guard
   const clientsSrc = read('src/pages/superAdmin/ClientsPage.tsx');
   assert.match(clientsSrc, /const externalCompanies = useMemo\(\s*\(\) => companies\.filter\(\(c\) => !isCredenceBrightLabs\(c\)\)/);
   assert.match(clientsSrc, /const total = externalCompanies\.length/);
+  assert.match(clientsSrc, /POC 1 – Head/);
+  assert.match(clientsSrc, /POC 2 – Manager/);
+  assert.match(clientsSrc, /Office Timings/);
+  assert.match(clientsSrc, /id="client-poc1-name"/);
+  assert.match(clientsSrc, /id="client-poc1-email"/);
+  assert.match(clientsSrc, /id="client-poc1-contact"/);
+  assert.match(clientsSrc, /id="client-poc2-name"/);
+  assert.match(clientsSrc, /id="client-poc2-email"/);
+  assert.match(clientsSrc, /id="client-poc2-contact"/);
+  assert.match(clientsSrc, /id="client-office-working-days"/);
+  assert.match(clientsSrc, /id="client-office-opening-time"/);
+  assert.match(clientsSrc, /id="client-office-closing-time"/);
+  assert.ok(!clientsSrc.includes('id="client-recruiter-name"'));
+  assert.ok(!clientsSrc.includes('id="client-recruiter-role"'));
+  assert.ok(!clientsSrc.includes('id="client-interview-dt"'));
+  assert.ok(!clientsSrc.includes('id="client-admin-email"'));
+  assert.ok(!clientsSrc.includes('id="client-domain"'));
 
   // Top-right company view banner + TrackerContext read-only scoping + RecruitersPage separation
   const saLayoutSrc = read('src/layouts/SuperAdminLayout.tsx');
@@ -631,7 +648,7 @@ test('Clients sidebar entry sits directly below Offers & Onboarding and is guard
   assert.match(trackerCtxSrc, /u\.companyId === targetCompanyId && !isSuperAdminRole\(u\.role\)/);
   const recruitersSrc = read('src/pages/admin/RecruitersPage.tsx');
   assert.match(recruitersSrc, /id="team-company-selector"/);
-  assert.match(recruitersSrc, /u\.companyId === activeTeamCompanyId && !isSuperAdminRole\(u\.role\)/);
+  assert.match(recruitersSrc, /u\.companyId === targetCompanyId && !isSuperAdminRole\(u\.role\)/);
   assert.match(recruitersSrc, /isCredenceInternalUser/);
 });
 
@@ -740,6 +757,7 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
   assert.equal(h.masterSs.sheets.get('Candidates')!.length, 2);
 
   // 3. Create Client A with blank companyId -> auto-generates COMP-..., folder, spreadsheet & 4 subfolders
+  const usersCountBeforeA = h.masterSs.sheets.get('Tracker_Users')!.length;
   const createA = h.callDoPost({
     action: 'tracker.company.upsert',
     token: saToken,
@@ -749,15 +767,32 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
       primaryAdminEmail: 'admin@alphatech.io',
       domain: 'alphatech.io',
       companyWebsite: 'https://alphatech.io',
-      recruiterName: 'Ria Mehta',
-      recruiterRole: 'TA Lead',
-      interviewDateTime: 'Mon-Fri 10am-5pm',
+      poc1Name: 'Priya Sharma',
+      poc1Email: 'priya.head@alphatech.io',
+      poc1Contact: '+91 98765 43210',
+      poc2Name: 'Rohan Mehta',
+      poc2Email: 'rohan.manager@alphatech.io',
+      poc2Contact: '+91 98765 43211',
+      officeWorkingDays: 'Mon – Fri',
+      officeOpeningTime: '09:30',
+      officeClosingTime: '18:30',
       notes: 'Enterprise client A',
       provisionResources: true,
     },
   });
   assert.equal(createA.success, true);
+  // POC details must never automatically create recruiter/user accounts
+  assert.equal(h.masterSs.sheets.get('Tracker_Users')!.length, usersCountBeforeA);
   const clientA = createA.data.company;
+  assert.equal(clientA.poc1Name, 'Priya Sharma');
+  assert.equal(clientA.poc1Email, 'priya.head@alphatech.io');
+  assert.equal(clientA.poc1Contact, '+91 98765 43210');
+  assert.equal(clientA.poc2Name, 'Rohan Mehta');
+  assert.equal(clientA.poc2Email, 'rohan.manager@alphatech.io');
+  assert.equal(clientA.poc2Contact, '+91 98765 43211');
+  assert.equal(clientA.officeWorkingDays, 'Mon – Fri');
+  assert.equal(clientA.officeOpeningTime, '09:30');
+  assert.equal(clientA.officeClosingTime, '18:30');
   assert.match(clientA.companyId, /^COMP-/);
   assert.ok(clientA.folderId);
   assert.ok(clientA.spreadsheetId);
@@ -805,6 +840,21 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
   // 4. Idempotency: edit + explicit re-provision do NOT duplicate folders or spreadsheets
   const folderCountAfterA = h.folders.size;
   const sheetCountAfterA = h.spreadsheets.size;
+  // Verify invalid POC email is rejected
+  const badPocEmail = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: clientA.companyId,
+      companyName: 'Alpha Tech Solutions',
+      status: 'Active',
+      poc1Email: 'not-an-email',
+    },
+  });
+  assert.equal(badPocEmail.success, false);
+  assert.equal(badPocEmail.code, 'VALIDATION_ERROR');
+
+  // Verify edit preserves omitted POC fields, and explicitly empty string clears optional POC
   const editA = h.callDoPost({
     action: 'tracker.company.upsert',
     token: saToken,
@@ -812,10 +862,18 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
       companyId: clientA.companyId,
       companyName: 'Alpha Tech Solutions',
       status: 'Active',
+      poc2Name: '',
+      poc2Email: '',
+      poc2Contact: '',
       notes: 'Updated notes',
     },
   });
   assert.equal(editA.success, true);
+  assert.equal(editA.data.company.poc1Name, 'Priya Sharma');
+  assert.equal(editA.data.company.officeWorkingDays, 'Mon – Fri');
+  assert.equal(editA.data.company.poc2Name || '', '');
+  assert.equal(editA.data.company.poc2Email || '', '');
+  assert.equal(editA.data.company.poc2Contact || '', '');
   const reprovA = h.callDoPost({
     action: 'tracker.company.provision',
     token: saToken,

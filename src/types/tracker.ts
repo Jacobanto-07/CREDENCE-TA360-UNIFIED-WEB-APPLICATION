@@ -17,6 +17,15 @@ export interface CompanyRecord {
   recruiterRole?: string;
   companyWebsite?: string;
   interviewDateTime?: string;
+  poc1Name?: string;
+  poc1Email?: string;
+  poc1Contact?: string;
+  poc2Name?: string;
+  poc2Email?: string;
+  poc2Contact?: string;
+  officeWorkingDays?: string;
+  officeOpeningTime?: string;
+  officeClosingTime?: string;
   notes?: string;
   folderId?: string;
   spreadsheetId?: string;
