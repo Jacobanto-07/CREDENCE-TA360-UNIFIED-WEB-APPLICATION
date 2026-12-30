@@ -527,6 +527,30 @@ export async function upsertTrackerUser(
   };
 }
 
+export async function deleteTrackerUser(
+  token: string,
+  userId: string,
+  companyId?: string
+): Promise<{ state?: TrackerState; deletedUserId: string; meta: TrackerSyncMeta }> {
+  if (!token) {
+    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
+  }
+  const remote = await postAppsScriptTracker<{
+    state?: TrackerState;
+    deletedUserId?: string;
+  }>('tracker.deleteUser', {
+    token,
+    userId: userId.trim(),
+    ...(companyId?.trim() ? { companyId: companyId.trim() } : {}),
+  });
+
+  return {
+    state: remote.state ? normalizeTrackerState(remote.state) : undefined,
+    deletedUserId: remote.deletedUserId || userId,
+    meta: { backendSynced: true },
+  };
+}
+
 export async function upsertRequirement(
   token: string,
   input: UpsertRequirementInput

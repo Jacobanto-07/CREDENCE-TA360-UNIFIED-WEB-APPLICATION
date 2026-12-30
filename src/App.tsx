@@ -16,7 +16,6 @@ import { RecruitersPage } from './pages/admin/RecruitersPage';
 import { RequirementFormPage } from './pages/admin/RequirementFormPage';
 import { RequirementsPage } from './pages/admin/RequirementsPage';
 import { ClientsPage } from './pages/superAdmin/ClientsPage';
-import { CompaniesPage } from './pages/superAdmin/CompaniesPage';
 import { PlatformSettingsPage } from './pages/superAdmin/PlatformSettingsPage';
 import { LoginPage } from './pages/LoginPage';
 import { OAuthCalendarCallbackPage } from './pages/OAuthCalendarCallbackPage';
@@ -68,7 +67,7 @@ export default function App() {
             <Route element={<ProtectedRoute allowedRoles={['SUPER_ADMIN']} />}>
               <Route path="/super-admin" element={<SuperAdminLayout />}>
                 <Route index element={<AdminDashboardPage />} />
-                <Route path="companies" element={<CompaniesPage />} />
+                <Route path="companies" element={<Navigate to="/super-admin/clients" replace />} />
                 <Route path="requirements" element={<RequirementsPage />} />
                 <Route path="requirements/new" element={<RequirementFormPage />} />
                 <Route path="requirements/:requirementId/edit" element={<RequirementFormPage />} />
@@ -128,6 +127,7 @@ export default function App() {
                 <Route index element={<ClientsPage />} />
               </Route>
             </Route>
+            <Route path="/admin/companies" element={<Navigate to="/super-admin/clients" replace />} />
             <Route path="/admin/*" element={<Navigate to="/manager" replace />} />
 
             {/* Recruiter Portal — company-level assigned recruitment work */}

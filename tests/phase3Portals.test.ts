@@ -59,10 +59,10 @@ test('Portal routing maps canonical SUPER_ADMIN, ADMIN_MANAGER, and RECRUITER cl
 
 test('Role navigation menus expose SUPER_ADMIN, ADMIN_MANAGER, and RECRUITER without separate client Admin menu, targets, or Job Distribution', () => {
   assert.equal(MANAGER_NAV_ITEMS, ADMIN_MANAGER_NAV_ITEMS);
-  assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/companies'));
+  assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/clients'));
+  assert.ok(!SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/companies'));
   assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/settings'));
   assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/offers-onboarding'));
-  assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/clients'));
   assert.ok(ADMIN_MANAGER_NAV_ITEMS.some((i) => i.path === '/manager/offers-onboarding'));
   assert.ok(!ADMIN_MANAGER_NAV_ITEMS.some((i) => i.id === 'clients'));
   assert.ok(RECRUITER_NAV_ITEMS.some((i) => i.path === '/recruiter/offers-onboarding'));
@@ -86,6 +86,8 @@ test('App.tsx mounts /super-admin, /manager, and /recruiter portals with canonic
   assert.match(app, /path="\/admin" element=\{<Navigate to="\/manager" replace \/>\}/);
   assert.match(app, /allowedRoles=\{\['RECRUITER'\]\}/);
   assert.match(app, /path="offers-onboarding" element=\{<OffersOnboardingPage mode="recruiter" \/>\}/);
+  assert.match(app, /path="companies" element=\{<Navigate to="\/super-admin\/clients" replace \/>\}/);
+  assert.ok(!app.includes('CompaniesPage'));
 });
 
 test('Shared pages and widgets avoid hardcoded /admin links so SUPER_ADMIN and ADMIN_MANAGER stay in their own portals', () => {
@@ -117,6 +119,7 @@ test('Company selector scope flows to dashboard widgets, recruiter management, a
   assert.match(read('src/layouts/SuperAdminLayout.tsx'), /super-admin-company-selector/);
   assert.match(read('src/components/interviews/UpcomingInterviewsWidget.tsx'), /companyScopeFilter/);
   assert.match(read('src/components/profiles/ProfilePipelineSummaryCard.tsx'), /companyId: companyScopeFilter/);
+  assert.match(read('src/pages/admin/RecruitersPage.tsx'), /id="company-scope-select"/);
   assert.match(read('src/pages/admin/RecruitersPage.tsx'), /id="user-company"/);
   assert.match(read('src/pages/admin/RecruitersPage.tsx'), /value="ADMIN_MANAGER"/);
   assert.ok(!read('src/pages/admin/RecruitersPage.tsx').includes('Admin (Legacy)'));

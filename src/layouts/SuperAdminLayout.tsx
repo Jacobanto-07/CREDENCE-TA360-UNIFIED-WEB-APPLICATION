@@ -23,7 +23,6 @@ import { useTracker } from '../context/TrackerContext';
 
 const SUPER_ADMIN_ICONS: Record<string, typeof LayoutDashboard> = {
   dashboard: LayoutDashboard,
-  companies: Building2,
   requirements: Briefcase,
   profiles: UserCheck,
   interviews: Calendar,

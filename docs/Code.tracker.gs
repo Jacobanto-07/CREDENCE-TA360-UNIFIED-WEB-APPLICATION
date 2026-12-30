@@ -290,6 +290,13 @@ function dispatchTrackerAction_(body) {
         data: handleTrackerUpsertUser_(body.user || body, upsertUserAuth),
       });
     }
+    if (action === 'tracker.deleteUser') {
+      var delUserAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerDeleteUser_(body.userId || body, delUserAuth),
+      });
+    }
     if (action === 'tracker.upsertRequirement') {
       var upsertReqAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER']);
       return trackerJsonResponse_({
@@ -2288,6 +2295,112 @@ function handleTrackerDeleteRequirement_(input, auth) {
     return {
       deleted: true,
       requirementId: reqId,
+      state: scopedState,
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleTrackerDeleteUser_(input, auth) {
+  var targetUserId = '';
+  var targetCompanyHint = '';
+  if (typeof input === 'string') {
+    targetUserId = input.trim();
+  } else if (input && typeof input === 'object') {
+    targetUserId = String(input.userId || '').trim();
+    targetCompanyHint = String(input.companyId || '').trim();
+  }
+
+  if (!targetUserId) {
+    throw trackerError_('VALIDATION_ERROR', 'userId is required.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var effectiveAuth = normalizeCompatAuth_(auth);
+    if (!effectiveAuth || !effectiveAuth.role) {
+      throw trackerError_('UNAUTHORIZED', 'Authentication required.');
+    }
+
+    var ss = getTrackerSpreadsheet_();
+    var sheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var values = sheet.getDataRange().getValues();
+    var targetRowIndex = -1;
+    var targetUser = null;
+
+    for (var r = 1; r < values.length; r++) {
+      var rowUserId = String(values[r][0] || '').trim();
+      if (rowUserId === targetUserId) {
+        targetRowIndex = r + 1;
+        targetUser = {
+          userId: rowUserId,
+          name: unescapeCell_(values[r][1]),
+          email: unescapeCell_(values[r][2]),
+          role: normalizeTrackerRole_(values[r][3]),
+          status: String(values[r][4] || '').trim(),
+          companyId:
+            String(values[r][6] || '').trim() ||
+            (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID),
+        };
+        break;
+      }
+    }
+
+    if (targetRowIndex < 2 || !targetUser) {
+      throw trackerError_('NOT_FOUND', 'User not found: ' + targetUserId);
+    }
+
+    if (targetUser.role === TRACKER_ROLES.SUPER_ADMIN) {
+      throw trackerError_('FORBIDDEN', 'Super Admin account cannot be deleted.');
+    }
+
+    if (targetUser.userId === effectiveAuth.userId) {
+      throw trackerError_('FORBIDDEN', 'You cannot delete your own active account.');
+    }
+
+    var callerRole = normalizeTrackerRole_(effectiveAuth.role);
+    var callerCompanyId =
+      String(effectiveAuth.companyId || '').trim() ||
+      (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
+
+    if (callerRole === TRACKER_ROLES.ADMIN_MANAGER) {
+      if (targetUser.companyId !== callerCompanyId) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'You cannot delete users belonging to another organization.'
+        );
+      }
+      if (targetUser.role !== TRACKER_ROLES.RECRUITER) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Admin / Managers can only delete Recruiter accounts in their organization.'
+        );
+      }
+    } else if (callerRole !== TRACKER_ROLES.SUPER_ADMIN) {
+      throw trackerError_('FORBIDDEN', 'You do not have permission to delete users.');
+    }
+
+    sheet.deleteRow(targetRowIndex);
+    if (
+      typeof SpreadsheetApp !== 'undefined' &&
+      SpreadsheetApp &&
+      typeof SpreadsheetApp.flush === 'function'
+    ) {
+      SpreadsheetApp.flush();
+    }
+
+    var scopeCompany =
+      callerRole === TRACKER_ROLES.SUPER_ADMIN
+        ? targetCompanyHint || targetUser.companyId
+        : callerCompanyId;
+    var fullState = readAllTrackerState_(effectiveAuth, scopeCompany);
+    var scopedState = scopeTrackerStateForAuth_(fullState, effectiveAuth, scopeCompany);
+
+    return {
+      deleted: true,
+      deletedUserId: targetUserId,
       state: scopedState,
     };
   } finally {

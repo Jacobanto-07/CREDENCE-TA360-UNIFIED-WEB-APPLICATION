@@ -6,7 +6,6 @@ export interface PortalNavItem {
 
 export const SUPER_ADMIN_NAV_ITEMS: PortalNavItem[] = [
   { id: 'dashboard', label: 'Platform Overview', path: '/super-admin' },
-  { id: 'companies', label: 'Companies', path: '/super-admin/companies' },
   { id: 'requirements', label: 'Requirements', path: '/super-admin/requirements' },
   { id: 'profiles', label: 'Profile Submissions', path: '/super-admin/profiles' },
   { id: 'interviews', label: 'Interviews & Follow-ups', path: '/super-admin/interviews' },

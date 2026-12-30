@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useLocation } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Edit3, Plus, Trash2, X } from 'lucide-react';
+import { AlertCircle, Building2, CheckCircle2, Edit3, Plus, Trash2, X } from 'lucide-react';
 import { DeleteConfirmModal } from '../../components/tracker/DeleteConfirmModal';
 import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
 import { useAuth } from '../../context/AuthContext';
@@ -17,7 +17,14 @@ export function RecruitersPage() {
   const { user, hasRole } = useAuth();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const isAdmin = hasRole(['SUPER_ADMIN', 'ADMIN_MANAGER']);
-  const { state, companies, selectedCompanyId, saveUser } = useTracker();
+  const {
+    state,
+    companies,
+    selectedCompanyId,
+    setSelectedCompanyId,
+    saveUser,
+    removeUser,
+  } = useTracker();
   const location = useLocation();
   const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
 
@@ -29,6 +36,8 @@ export function RecruitersPage() {
   const [companyId, setCompanyId] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [deletingUser, setDeletingUser] = useState<TrackerUser | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -128,6 +137,7 @@ export function RecruitersPage() {
 
   async function handleToggleStatus(u: TrackerUser) {
     const nextStatus: UserStatus = u.status === 'Active' ? 'Inactive' : 'Active';
+    setFeedback(null);
     try {
       await saveUser({
         userId: u.userId,
@@ -137,6 +147,10 @@ export function RecruitersPage() {
         status: nextStatus,
         ...(isSuperAdmin && u.companyId ? { companyId: u.companyId } : {}),
       });
+      setFeedback({
+        type: 'success',
+        text: `${nextStatus === 'Active' ? 'Activated' : 'Deactivated'} ${u.name}.`,
+      });
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -145,18 +159,80 @@ export function RecruitersPage() {
     }
   }
 
+  const filteredUsers = useMemo(() => {
+    if (!isSuperAdmin || !selectedCompanyId || selectedCompanyId === 'ALL') {
+      return state.users;
+    }
+    return state.users.filter((u) => u.companyId === selectedCompanyId);
+  }, [state.users, isSuperAdmin, selectedCompanyId]);
+
+  function handleCompanyScopeChange(nextCompanyId: string) {
+    setSelectedCompanyId(nextCompanyId);
+    if (nextCompanyId !== 'ALL') {
+      setCompanyId(nextCompanyId);
+    } else if (companies.length > 0) {
+      setCompanyId(companies[0].companyId);
+    }
+  }
+
+  async function handleDeleteConfirm() {
+    if (!deletingUser) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await removeUser(
+        deletingUser.userId,
+        deletingUser.companyId || (selectedCompanyId !== 'ALL' ? selectedCompanyId : undefined)
+      );
+      setFeedback({
+        type: 'success',
+        text: `Deleted team member "${deletingUser.name}".`,
+      });
+      setDeletingUser(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete team member.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
-      <div>
-        <p className="text-xs font-medium text-slate-500">Team Directory</p>
-        <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
-          Recruiters & Team Access
-        </h1>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Team Directory</p>
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight mt-1">
+            Recruiters &amp; Team Access
+          </h1>
+        </div>
+
+        {isSuperAdmin && (
+          <div className="flex items-center gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 shadow-xs">
+            <Building2 className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
+            <label htmlFor="company-scope-select" className="text-xs font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+              Company:
+            </label>
+            <select
+              id="company-scope-select"
+              value={selectedCompanyId || 'ALL'}
+              onChange={(e) => handleCompanyScopeChange(e.target.value)}
+              className="min-h-[34px] rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 px-3 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+            >
+              <option value="ALL">All Companies ({companies.length})</option>
+              {companies.map((c) => (
+                <option key={c.companyId} value={c.companyId}>
+                  {c.companyName}
+                  {c.status === 'Inactive' ? ' (Inactive)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       <section
         aria-label={editingId ? 'Edit team member' : 'Add recruiter'}
-        className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6"
+        className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6"
       >
         <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200">
           <h2 className="font-display text-base font-semibold text-slate-900">
@@ -306,12 +382,12 @@ export function RecruitersPage() {
 
       <section
         aria-label="Team members table"
-        className="bg-white rounded-xl border border-slate-200 overflow-hidden"
+        className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
       >
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 text-xs font-medium text-slate-500 dark:text-slate-400">
                 <th className="py-3 px-6">Name</th>
                 <th className="py-3 px-4">Role</th>
                 {isSuperAdmin && <th className="py-3 px-4">Company</th>}
@@ -320,77 +396,99 @@ export function RecruitersPage() {
                 <th className="py-3 px-6 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 text-sm">
-              {state.users.map((u) => (
-                <tr key={u.userId} className="hover:bg-slate-50/70">
-                  <td className="py-3.5 px-6">
-                    <p className="font-medium text-slate-900">{u.name}</p>
-                    <p className="text-xs text-slate-500">{u.email}</p>
-                  </td>
-                  <td className="py-3.5 px-4 text-xs font-medium text-slate-700">
-                    {getRoleDisplayLabel(u.role)}
-                  </td>
-                  {isSuperAdmin && (
-                    <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                      {u.companyId === 'PLATFORM'
-                        ? 'Platform'
-                        : (u.companyId ? companyNameMap.get(u.companyId) : undefined) ??
-                          u.companyId ??
-                          '—'}
-                    </td>
-                  )}
-                  <td className="py-3.5 px-4 text-xs font-medium">
-                    <span
-                      className={
-                        u.status === 'Active' ? 'text-emerald-700' : 'text-slate-500'
-                      }
-                    >
-                      {u.status}
-                    </span>
-                  </td>
-                  <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-900">
-                    {isRecruiterRole(u.role) ? (assignedCounts.get(u.userId) ?? 0) : '—'}
-                  </td>
-                  <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                    {(() => {
-                      const canManageRow =
-                        isSuperAdmin || (isAdminManagerRole(user?.role) && isRecruiterRole(u.role));
-                      if (!canManageRow) {
-                        return <span className="text-xs text-slate-400">Protected</span>;
-                      }
-                      return (
-                        <div className="inline-flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => startEdit(u)}
-                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleStatus(u)}
-                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
-                          >
-                            {u.status === 'Active' ? 'Deactivate' : 'Activate'}
-                          </button>
-                          {isAdmin && (
-                            <button
-                              type="button"
-                              onClick={() => setDeletingUser(u)}
-                              className="min-h-[34px] px-2.5 py-1 rounded-md border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Delete</span>
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })()}
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+              {filteredUsers.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={isSuperAdmin ? 6 : 5}
+                    className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400"
+                  >
+                    No team members found for the selected company scope.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filteredUsers.map((u) => (
+                  <tr key={u.userId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                    <td className="py-3.5 px-6">
+                      <p className="font-medium text-slate-900 dark:text-slate-100">{u.name}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">{u.email}</p>
+                    </td>
+                    <td className="py-3.5 px-4 text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {getRoleDisplayLabel(u.role)}
+                    </td>
+                    {isSuperAdmin && (
+                      <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {u.companyId === 'PLATFORM'
+                          ? 'Platform'
+                          : (u.companyId ? companyNameMap.get(u.companyId) : undefined) ??
+                            u.companyId ??
+                            '—'}
+                      </td>
+                    )}
+                    <td className="py-3.5 px-4 text-xs font-medium">
+                      <span
+                        className={
+                          u.status === 'Active'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }
+                      >
+                        {u.status}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {isRecruiterRole(u.role) ? (assignedCounts.get(u.userId) ?? 0) : '—'}
+                    </td>
+                    <td className="py-3.5 px-6 text-right whitespace-nowrap">
+                      {(() => {
+                        const targetCanonicalRole = normalizeAuthRole(u.role);
+                        const isTargetSuperAdmin = targetCanonicalRole === 'SUPER_ADMIN';
+                        const isSelf = user?.id === u.userId;
+                        const canManageRow =
+                          isSuperAdmin ||
+                          (isAdminManagerRole(user?.role) && isRecruiterRole(u.role));
+                        if (!canManageRow) {
+                          return <span className="text-xs text-slate-400">Protected</span>;
+                        }
+                        return (
+                          <div className="inline-flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => startEdit(u)}
+                              className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Edit</span>
+                            </button>
+                            {!isTargetSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleStatus(u)}
+                                className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200"
+                              >
+                                {u.status === 'Active' ? 'Deactivate' : 'Activate'}
+                              </button>
+                            )}
+                            {isAdmin && !isTargetSuperAdmin && !isSelf && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setDeletingUser(u);
+                                }}
+                                className="min-h-[34px] px-2.5 py-1 rounded-md border border-red-200 dark:border-red-900/40 bg-white dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-medium text-red-700 dark:text-red-400 inline-flex items-center gap-1"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -398,10 +496,25 @@ export function RecruitersPage() {
 
       <DeleteConfirmModal
         isOpen={Boolean(deletingUser && isAdmin)}
-        title="Delete Recruiter"
+        title="Delete Team Member"
         itemLabel={deletingUser?.name ?? ''}
-        itemMeta={deletingUser?.email}
-        onClose={() => setDeletingUser(null)}
+        itemMeta={
+          deletingUser
+            ? `${deletingUser.email} · ${getRoleDisplayLabel(deletingUser.role)}${
+                deletingUser.companyId
+                  ? ` · ${companyNameMap.get(deletingUser.companyId) || deletingUser.companyId}`
+                  : ''
+              }`
+            : undefined
+        }
+        warningText="Deleting this team member permanently removes their account from the directory. Historical candidates and interview records are preserved."
+        onConfirm={handleDeleteConfirm}
+        deleting={deleting}
+        error={deleteError}
+        onClose={() => {
+          setDeletingUser(null);
+          setDeleteError(null);
+        }}
       />
     </div>
   );

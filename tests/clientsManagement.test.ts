@@ -101,6 +101,9 @@ function createMultiTenantHarness() {
       appendRow: (row: any[]) => {
         getRows().push([...row]);
       },
+      deleteRow: (rowNumber: number) => {
+        getRows().splice(rowNumber - 1, 1);
+      },
       setFrozenRows: () => undefined,
       getLastRow: () => getRows().length,
       getLastColumn: () => {
@@ -1011,4 +1014,78 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
   });
   assert.equal(reactB.success, true);
   assert.ok(h.sandbox.findCompanyById_(clientB.companyId));
+
+  // 7. Team Management: Delete, Activate/Deactivate & RBAC Isolation
+  const saRow = (h.masterSs.sheets.get('Tracker_Users') || []).find(
+    (r) => r[2] === 'jacoban335@gmail.com'
+  );
+  const saUserId = saRow ? saRow[0] : 'USR-SA-1';
+
+  // Cannot delete SUPER_ADMIN
+  const saDelAttempt = h.callDoPost({
+    action: 'tracker.deleteUser',
+    token: saToken,
+    userId: saUserId,
+  });
+  assert.equal(saDelAttempt.success, false);
+  assert.match(
+    String(saDelAttempt.error || saDelAttempt.message || ''),
+    /Super Admin account cannot be deleted/i
+  );
+
+  // Deactivate and reactivate Recruiter A
+  const deactRecA = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      userId: recAId,
+      name: 'Alpha Recruiter',
+      email: 'rec.a@alphatech.io',
+      role: 'RECRUITER',
+      status: 'Inactive',
+      companyId: clientA.companyId,
+    },
+  });
+  assert.equal(deactRecA.success, true);
+  assert.equal(deactRecA.data.user.status, 'Inactive');
+
+  // Manager of Alpha cannot delete Beta's recruiter
+  const mgrARes = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Alpha Manager',
+      email: 'mgr.a@alphatech.io',
+      role: 'ADMIN_MANAGER',
+      status: 'Active',
+      companyId: clientA.companyId,
+    },
+  });
+  assert.equal(mgrARes.success, true);
+  const mgrAToken = h.issueTokenFor('mgr.a@alphatech.io');
+
+  const crossDelAttempt = h.callDoPost({
+    action: 'tracker.deleteUser',
+    token: mgrAToken,
+    userId: recBId,
+  });
+  assert.equal(crossDelAttempt.success, false);
+  assert.match(
+    String(crossDelAttempt.error || crossDelAttempt.message || ''),
+    /another organization|permission/i
+  );
+
+  // Super Admin can delete Recruiter B
+  const delRecB = h.callDoPost({
+    action: 'tracker.deleteUser',
+    token: saToken,
+    userId: recBId,
+    companyId: clientB.companyId,
+  });
+  assert.equal(delRecB.success, true);
+  assert.equal(delRecB.data.deleted, true);
+  assert.equal(delRecB.data.deletedUserId, recBId);
+
+  const usersAfterDel = h.masterSs.sheets.get('Tracker_Users')!;
+  assert.ok(!usersAfterDel.some((r) => r[0] === recBId));
 });
