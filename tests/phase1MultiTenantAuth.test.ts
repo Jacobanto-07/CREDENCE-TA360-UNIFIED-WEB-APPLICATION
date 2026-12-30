@@ -865,7 +865,7 @@ test('Multi-Tenant Isolation, Manager Scoping, Company Status & RBAC Matrix', ()
   );
 });
 
-test('Phase 1 Safety Gate: unmigrated Apps Script modules & Express fallback protect new tenants while preserving COMP-DEFAULT', async () => {
+test('Module RBAC & tenant isolation: Profile Submissions, Offers & Onboarding, and Interview Automation enforce company scoping', async () => {
   const h = createPhase1Harness({ seedLegacyRows: true });
   h.sandbox.migratePhase1MultiTenant_({ confirmBackupCompleted: true });
   const { token: superToken } = h.bootstrapSuperAdmin('jacoban335@gmail.com');
@@ -894,33 +894,162 @@ test('Phase 1 Safety Gate: unmigrated Apps Script modules & Express fallback pro
       companyId: 'COMP-B',
     },
   });
+  h.callAction('tracker.upsertUser', {
+    token: superToken,
+    user: {
+      userId: 'USR-REC-BETA',
+      name: 'Beta Recruiter',
+      email: 'rec@betacorp.com',
+      role: 'RECRUITER',
+      companyId: 'COMP-B',
+    },
+  });
+
+  // Seed a COMP-B requirement + profile submission via SUPER_ADMIN
+  const reqBetaRes = h.callAction('tracker.upsertRequirement', {
+    token: superToken,
+    requirement: {
+      requirementId: 'REQ-BETA-1',
+      jobTitle: 'Beta Platform Engineer',
+      department: 'Engineering',
+      location: 'Pune',
+      openings: 1,
+      assignedRecruiterIds: ['USR-REC-BETA'],
+      priority: 'High',
+      status: 'Open',
+      companyId: 'COMP-B',
+      companyName: 'Beta Corp',
+    },
+  });
+  assert.equal(reqBetaRes.success, true, reqBetaRes.message);
 
   const defAdminToken = h.loginViaOtp('admin@default.com');
   const defRecToken = h.loginViaOtp('recruiter@default.com');
   const betaAdminToken = h.loginViaOtp('admin@betacorp.com');
+  const betaRecToken = h.loginViaOtp('rec@betacorp.com');
 
-  // 1) ProfileSubmissions.gs: COMP-DEFAULT works; COMP-B, SUPER_ADMIN get PHASE2_MIGRATION_PENDING
-  assert.equal(h.callAction('tracker.profile.list', { token: defAdminToken }).success, true);
+  // Seed one profile in COMP-DEFAULT and one in COMP-B
+  const profDefRes = h.callAction('tracker.profile.create', {
+    token: defAdminToken,
+    profile: {
+      requirementId: 'REQ-LEGACY-1',
+      recruiterId: 'USR-REC-01',
+      candidateName: 'Default Candidate',
+      mobile: '9111111111',
+      email: 'default.cand@example.com',
+      totalExperience: '5',
+      currentCompany: 'Default Co',
+      currentCtc: '12 LPA',
+      expectedCtc: '16 LPA',
+      noticePeriod: '30 Days',
+      location: 'Mumbai',
+    },
+  });
+  assert.equal(profDefRes.success, true, profDefRes.message);
+
+  const profBetaRes = h.callAction('tracker.profile.create', {
+    token: betaRecToken,
+    profile: {
+      requirementId: 'REQ-BETA-1',
+      candidateName: 'Beta Candidate',
+      mobile: '9222222222',
+      email: 'beta.cand@example.com',
+      totalExperience: '6',
+      currentCompany: 'Beta Co',
+      currentCtc: '20 LPA',
+      expectedCtc: '26 LPA',
+      noticePeriod: '30 Days',
+      location: 'Pune',
+    },
+  });
+  assert.equal(profBetaRes.success, true, profBetaRes.message);
+
+  // 1) ProfileSubmissions.gs: RBAC & company scoping across SUPER_ADMIN, Admin/Manager, Recruiter
+  const defList = h.callAction('tracker.profile.list', { token: defAdminToken });
+  assert.equal(defList.success, true);
+  assert.equal(defList.data.profiles.length, 2);
+  assert.ok(defList.data.profiles.every((p: any) => (p.companyId || 'COMP-DEFAULT') === 'COMP-DEFAULT'));
   assert.equal(h.callAction('tracker.profile.list', { token: defRecToken }).success, true);
+
+  const betaList = h.callAction('tracker.profile.list', { token: betaAdminToken });
+  assert.equal(betaList.success, true);
+  assert.equal(betaList.data.profiles.length, 1);
+  assert.equal(betaList.data.profiles[0].companyId, 'COMP-B');
   assert.equal(
-    h.callAction('tracker.profile.list', { token: betaAdminToken }).code,
-    'PHASE2_MIGRATION_PENDING'
+    h.callAction('tracker.profile.list', { token: betaAdminToken, companyId: 'COMP-DEFAULT' }).code,
+    'FORBIDDEN'
   );
   assert.equal(
-    h.callAction('tracker.profile.list', { token: superToken }).code,
-    'PHASE2_MIGRATION_PENDING'
+    h.callAction('tracker.profile.list', { token: betaRecToken, companyId: 'ALL' }).code,
+    'FORBIDDEN'
   );
 
-  // 2) OffersOnboarding.gs: COMP-DEFAULT works; COMP-B, SUPER_ADMIN get PHASE2_MIGRATION_PENDING
+  // SUPER_ADMIN sees all companies by default, or only selected company when inspecting
+  const superAllProfiles = h.callAction('tracker.profile.list', { token: superToken });
+  assert.equal(superAllProfiles.success, true);
+  assert.equal(superAllProfiles.data.profiles.length, 3);
+  const superBetaProfiles = h.callAction('tracker.profile.list', { token: superToken, companyId: 'COMP-B' });
+  assert.equal(superBetaProfiles.success, true);
+  assert.equal(superBetaProfiles.data.profiles.length, 1);
+  assert.equal(superBetaProfiles.data.profiles[0].companyId, 'COMP-B');
+
+  // 2) OffersOnboarding.gs: RBAC, company scoping & Recruiter confidentiality redaction
+  const betaOfferCreate = h.callAction('tracker.offer.save', {
+    token: betaAdminToken,
+    offer: {
+      submissionId: profBetaRes.data.profile.submissionId,
+      designation: 'Senior Engineer',
+      department: 'Engineering',
+      employmentType: 'Full-Time',
+      offeredCtc: '28 LPA',
+      salaryStructure: 'Fixed 25 + Variable 3',
+      joiningDate: '2026-08-01',
+    },
+  });
+  assert.equal(betaOfferCreate.success, true, betaOfferCreate.message);
+
+  // Recruiter cannot create or read confidential salary fields
+  assert.equal(
+    h.callAction('tracker.offer.save', {
+      token: betaRecToken,
+      offer: {
+        submissionId: profBetaRes.data.profile.submissionId,
+        designation: 'Blocked',
+        department: 'Eng',
+        offeredCtc: '99 LPA',
+        joiningDate: '2026-08-01',
+      },
+    }).code,
+    'FORBIDDEN'
+  );
+  const betaRecWs = h.callAction('tracker.offer.getWorkspace', { token: betaRecToken });
+  assert.equal(betaRecWs.success, true);
+  assert.equal(betaRecWs.data.offers.length, 1);
+  assert.equal(betaRecWs.data.offers[0].offeredCtc, '');
+  assert.equal(betaRecWs.data.offers[0].salaryStructure, '');
+  assert.equal(betaRecWs.data.candidates[0].currentCtc, '');
+  assert.equal(betaRecWs.data.candidates[0].expectedCtc, '');
+  assert.equal(betaRecWs.data.onboarding.length, 0);
+  assert.equal(betaRecWs.data.auditHistory.length, 0);
+
   assert.equal(h.callAction('tracker.offer.getWorkspace', { token: defAdminToken }).success, true);
+  const betaAdminWs = h.callAction('tracker.offer.getWorkspace', { token: betaAdminToken });
+  assert.equal(betaAdminWs.success, true);
+  assert.equal(betaAdminWs.data.candidates.length, 1);
+  assert.equal(betaAdminWs.data.candidates[0].companyId, 'COMP-B');
   assert.equal(
-    h.callAction('tracker.offer.getWorkspace', { token: betaAdminToken }).code,
-    'PHASE2_MIGRATION_PENDING'
+    h.callAction('tracker.offer.getWorkspace', { token: betaAdminToken, companyId: 'COMP-DEFAULT' }).code,
+    'FORBIDDEN'
   );
-  assert.equal(
-    h.callAction('tracker.offer.getWorkspace', { token: superToken }).code,
-    'PHASE2_MIGRATION_PENDING'
-  );
+  const superAllWs = h.callAction('tracker.offer.getWorkspace', { token: superToken });
+  assert.equal(superAllWs.success, true);
+  assert.equal(superAllWs.data.candidates.length, 3);
+  const superBetaWs = h.callAction('tracker.offer.getWorkspace', { token: superToken, companyId: 'COMP-B' });
+  assert.equal(superBetaWs.success, true);
+  assert.equal(superBetaWs.data.candidates.length, 1);
+  assert.equal(superBetaWs.data.candidates[0].companyId, 'COMP-B');
+  assert.equal(superBetaWs.data.offers.length, 1);
+  assert.equal(superBetaWs.data.offers[0].offeredCtc, '28 LPA');
 
   // 3) InterviewAutomation.gs: Phase 1 restriction removed; enforced via RBAC & company scoping
   assert.equal(h.callAction('tracker.calendar.getStatus', { token: defAdminToken }).success, true);

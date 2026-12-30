@@ -574,13 +574,35 @@ test('Shared Hiring Pool enforces default Pending consent, central private Drive
   // Client B uploading duplicate resume for Pending candidate gets neutral DUPLICATE_IN_POOL_RESTRICTED (no data leak, no Drive file created)
   const dupPending = h.callAction('tracker.profile.create', {
     token: h.betaToken,
-    profile: { requirementId: 'REQ-BETA-1' },
+    profile: {
+      requirementId: 'REQ-BETA-1',
+      candidateName: 'Asha Menon',
+      mobile: '9876543210',
+      email: 'asha.menon@example.com',
+      totalExperience: '6',
+      currentCompany: 'Acme Tech',
+      currentCtc: '18 LPA',
+      expectedCtc: '24 LPA',
+      noticePeriod: '30 Days',
+      location: 'Bengaluru',
+      resume: {
+        fileName: 'asha_duplicate.pdf',
+        mimeType: 'application/pdf',
+        base64Content: samplePdfBase64,
+      },
+    },
   });
-  // Phase 1 gate on tracker.profile.* and tracker.offer.* MUST remain intact for COMP-B!
-  assert.equal(dupPending.code, 'PHASE2_MIGRATION_PENDING');
+  assert.equal(dupPending.code, 'DUPLICATE_IN_POOL_RESTRICTED');
+  assert.equal(h.getDriveCreateCount(), driveCountAfterCreate);
+  assert.ok(!JSON.stringify(dupPending).includes('PRIVATE-CBL-REMARK-DO-NOT-LEAK'));
+
+  // Offers & Onboarding enforces RBAC & tenant isolation instead of Phase 1 gate
+  const betaOfferWs = h.callAction('tracker.offer.getWorkspace', { token: h.betaToken });
+  assert.equal(betaOfferWs.success, true);
+  assert.equal(betaOfferWs.data.candidates.length, 0);
   assert.equal(
-    h.callAction('tracker.offer.getWorkspace', { token: h.betaToken }).code,
-    'PHASE2_MIGRATION_PENDING'
+    h.callAction('tracker.offer.getWorkspace', { token: h.betaToken, companyId: 'COMP-DEFAULT' }).code,
+    'FORBIDDEN'
   );
   // Interview Automation now enforces RBAC & tenant isolation instead of Phase 1 gate
   assert.equal(

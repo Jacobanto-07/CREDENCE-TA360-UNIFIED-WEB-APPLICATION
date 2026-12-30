@@ -1607,32 +1607,6 @@ function enforceRecordCompanyAccess_(auth, recordCompanyId, label) {
   return true;
 }
 
-/**
- * Phase 1 Safety Gate for modules not yet migrated to multi-tenant schema/scoping
- * (Profile Submissions, Offers & Onboarding, Interview Automation).
- * Stays fail-closed until `migratePhase2MultiTenant_` marks `PHASE2_MIGRATION_COMPLETE = 'true'`.
- * Preserves COMP-DEFAULT Admin & Recruiter access while preventing cross-tenant leakage.
- */
-function enforcePhase1UnmigratedModuleGate_(auth, moduleLabel) {
-  if (!auth) {
-    throw trackerError_('UNAUTHORIZED', 'Authentication required.');
-  }
-  if (isPhase2MigrationComplete_()) {
-    return;
-  }
-  var companyId = String(auth.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
-  var isLegacyRole =
-    normalizeTrackerRole_(auth.role) === TRACKER_ROLES.ADMIN_MANAGER ||
-    normalizeTrackerRole_(auth.role) === TRACKER_ROLES.RECRUITER;
-  if (companyId !== DEFAULT_COMPANY_ID || !isLegacyRole) {
-    throw trackerError_(
-      'PHASE2_MIGRATION_PENDING',
-      (moduleLabel || 'This module') +
-        ' is restricted during Phase 1 for multi-tenant organizations until Phase 2 tenant isolation is completed.'
-    );
-  }
-}
-
 /* -------------------------------------------------------------------------- */
 /*                                Action Handlers                             */
 /* -------------------------------------------------------------------------- */

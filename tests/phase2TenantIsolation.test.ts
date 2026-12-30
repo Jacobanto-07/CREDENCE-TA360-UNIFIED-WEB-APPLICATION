@@ -430,9 +430,11 @@ test('Phase 2 Tenant Isolation: SUPER_ADMIN unrestricted across all companies; M
   const betaMgrToken = h.loginViaOtp('mgr@beta.com');
   const betaRecToken = h.loginViaOtp('rec@beta.com');
 
-  // Gate holds BEFORE Phase 2 migration completes
-  assert.equal(h.callAction('tracker.profile.list', { token: alphaMgrToken }).code, 'PHASE2_MIGRATION_PENDING');
-  assert.equal(h.callAction('tracker.offer.getWorkspace', { token: superToken }).code, 'PHASE2_MIGRATION_PENDING');
+  // Tenant isolation holds even BEFORE Phase 2 migration flag is set
+  assert.equal(h.callAction('tracker.profile.list', { token: alphaMgrToken }).success, true);
+  assert.equal(h.callAction('tracker.profile.list', { token: alphaMgrToken, companyId: 'COMP-B' }).code, 'FORBIDDEN');
+  assert.equal(h.callAction('tracker.offer.getWorkspace', { token: superToken }).success, true);
+  assert.equal(h.callAction('tracker.offer.getWorkspace', { token: alphaMgrToken, companyId: 'COMP-DEFAULT' }).code, 'FORBIDDEN');
 
   // Complete Phase 2 migration
   h.sandbox.migratePhase2MultiTenant_({ confirmBackupCompleted: true });

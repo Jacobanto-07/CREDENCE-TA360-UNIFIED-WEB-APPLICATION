@@ -166,13 +166,7 @@ function dispatchOffersOnboardingAction_(action, body) {
   }
 
   try {
-    var ooAuth =
-      typeof enforcePhase1UnmigratedModuleGate_ === 'function'
-        ? authorizeTracker_(body)
-        : authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
-    if (typeof enforcePhase1UnmigratedModuleGate_ === 'function') {
-      enforcePhase1UnmigratedModuleGate_(ooAuth, 'Offers & Onboarding');
-    }
+    var ooAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
     var ooAllowed =
       typeof isPlatformAdminRole_ === 'function'
         ? isPlatformAdminRole_(ooAuth.role) ||

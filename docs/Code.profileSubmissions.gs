@@ -101,13 +101,7 @@ function dispatchProfileSubmissionAction_(action, body) {
   }
 
   try {
-    var profileAuth =
-      typeof enforcePhase1UnmigratedModuleGate_ === 'function'
-        ? authorizeTracker_(body)
-        : authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
-    if (typeof enforcePhase1UnmigratedModuleGate_ === 'function') {
-      enforcePhase1UnmigratedModuleGate_(profileAuth, 'Profile Submissions');
-    }
+    var profileAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
     var psAllowed =
       typeof isPlatformAdminRole_ === 'function'
         ? isPlatformAdminRole_(profileAuth.role) ||
@@ -749,8 +743,11 @@ function handleProfileListByRequirement_(rawInput, auth) {
     throw trackerError_('FORBIDDEN', 'You are not assigned to requirement ' + requirementId + '.');
   }
 
+  var reqCompanyId = String(requirement.companyId || '').trim() || profileLegacyCompanyFallback_();
   var profiles = readProfileSubmissionRows_(profileSheet).filter(function (p) {
     if (p.requirementId !== requirementId) return false;
+    var profCompanyId = String(p.companyId || '').trim() || profileLegacyCompanyFallback_();
+    if (reqCompanyId && profCompanyId !== reqCompanyId) return false;
     if (isRecruiter && p.recruiterId !== auth.userId) return false;
     return true;
   });
@@ -3551,7 +3548,7 @@ function dispatchCandidatePoolAction_(action, body) {
   }
   try {
     // Dedicated shared-pool authentication: verifies Active user + Active company status.
-    // Does NOT weaken Phase 1 gates on tracker.profile.*, tracker.offer.*, or Interview Automation.
+    // Preserves strict RBAC, consent checks, and company-scoped isolation across all modules.
     var poolAuth = authorizeTracker_(body, ['SUPER_ADMIN', 'ADMIN_MANAGER', 'RECRUITER']);
 
     if (action === 'tracker.pool.search') {
