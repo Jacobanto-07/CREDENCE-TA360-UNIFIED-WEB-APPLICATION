@@ -34,7 +34,11 @@ import type {
   TrackerUser,
 } from '../types/tracker';
 import { useAuth } from './AuthContext';
-import { isSuperAdminRole } from '../utils/authAccess';
+import {
+  CREDENCE_COMPANY_ID,
+  isCredenceCompanyRecord,
+  isSuperAdminRole,
+} from '../utils/authAccess';
 
 interface TrackerContextValue {
   state: TrackerState;
@@ -91,20 +95,26 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     return companies.find((c) => c.companyId === selectedCompanyId) ?? null;
   }, [isSuperAdmin, selectedCompanyId, companies]);
 
-  const isInspectingCompany = Boolean(
+  const isCompanyScoped = Boolean(
     isSuperAdmin && selectedCompanyId && selectedCompanyId !== 'ALL'
   );
+  const isDefaultCompanySelected = Boolean(
+    isCompanyScoped &&
+      (selectedCompanyId.trim().toUpperCase() === CREDENCE_COMPANY_ID ||
+        isCredenceCompanyRecord(selectedCompany))
+  );
+  const isInspectingCompany = Boolean(isCompanyScoped && !isDefaultCompanySelected);
   const isCompanyReadOnly = isInspectingCompany;
 
   useEffect(() => {
-    if (!isInspectingCompany) return;
+    if (!isCompanyScoped) return;
     if (companies.length > 0 && !companies.some((c) => c.companyId === selectedCompanyId)) {
       setSelectedCompanyId('ALL');
     }
-  }, [isInspectingCompany, companies, selectedCompanyId]);
+  }, [isCompanyScoped, companies, selectedCompanyId]);
 
   const scopedState = useMemo<TrackerState>(() => {
-    if (!isInspectingCompany) {
+    if (!isCompanyScoped) {
       return state;
     }
     const targetCompanyId = selectedCompanyId;
@@ -123,7 +133,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         (s) => !s.companyId || s.companyId === targetCompanyId
       ),
     };
-  }, [state, isInspectingCompany, selectedCompanyId]);
+  }, [state, isCompanyScoped, selectedCompanyId]);
 
   const refresh = useCallback(async () => {
     if (!isAuthenticated || !token) {

@@ -208,4 +208,12 @@ test('Super Admin company inspection enforces read-only guards across shared por
   ]) {
     assert.match(read(relPath), /readOnly\?: boolean|readOnly = false/, `Expected readOnly prop in ${relPath}`);
   }
+
+  const trackerCtxSrc = read('src/context/TrackerContext.tsx');
+  assert.match(trackerCtxSrc, /isDefaultCompanySelected/);
+  assert.match(trackerCtxSrc, /CREDENCE_COMPANY_ID/);
+  assert.match(trackerCtxSrc, /isCredenceCompanyRecord\(selectedCompany\)/);
+  assert.match(trackerCtxSrc, /isInspectingCompany = Boolean\(isCompanyScoped && !isDefaultCompanySelected\)/);
+  assert.match(trackerCtxSrc, /const isCompanyReadOnly = isInspectingCompany/);
+  assert.match(trackerCtxSrc, /if \(!isCompanyScoped\)\s*\{\s*return state;/);
 });
