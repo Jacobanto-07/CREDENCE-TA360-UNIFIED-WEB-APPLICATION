@@ -78,7 +78,7 @@ export function getMeetingStatusInfo(
       buttonLabel: 'Google Meet Failed',
       description:
         schedule.meetError ||
-        'Google Meet link could not be generated automatically. Check your Google Calendar connection or add a link manually.',
+        'Google Meet link could not be generated automatically. Check the connected Google Calendar account and permissions, then reschedule to retry.',
       safeUrl: '',
     };
   }

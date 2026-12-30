@@ -339,6 +339,14 @@ export function ProfileDetailModal({
                         <p className="text-slate-600">
                           Interviewer: {s.interviewerName} ({s.interviewerEmail})
                         </p>
+                        {meetInfo.status === 'ready' && (
+                          <p
+                            title={meetInfo.safeUrl}
+                            className="font-mono text-[11px] text-blue-700 truncate"
+                          >
+                            {meetInfo.label}: {meetInfo.safeUrl}
+                          </p>
+                        )}
                         {isActive && meetInfo.status === 'pending' && (
                           <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 inline-flex items-center gap-1 mt-1">
                             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

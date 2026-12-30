@@ -33,6 +33,8 @@ interface InterviewSchedulerModalProps {
   editingSchedule: InterviewScheduleRecord | null;
   preselectedSubmissionId?: string;
   calendarConnection: CalendarConnectionMeta | null;
+  masterCalendarAvailable?: boolean;
+  effectiveCalendarLabel?: string;
   onClose: () => void;
   onCheckAvailability: (input: {
     startTimeIso: string;
@@ -78,6 +80,8 @@ export function InterviewSchedulerModal({
   editingSchedule,
   preselectedSubmissionId,
   calendarConnection,
+  masterCalendarAvailable = false,
+  effectiveCalendarLabel = '',
   onClose,
   onCheckAvailability,
   onSave,
@@ -94,6 +98,7 @@ export function InterviewSchedulerModal({
   const [interviewerEmail, setInterviewerEmail] = useState('');
   const [attendeeEmails, setAttendeeEmails] = useState('');
   const [customMeetUrl, setCustomMeetUrl] = useState('');
+  const [showCustomLink, setShowCustomLink] = useState(false);
   const [notes, setNotes] = useState('');
   const [sendInvites, setSendInvites] = useState(true);
   const [overrideConflict, setOverrideConflict] = useState(false);
@@ -140,6 +145,9 @@ export function InterviewSchedulerModal({
       setCustomMeetUrl(
         editingSchedule.meetingProvider === 'custom' ? editingSchedule.meetUrl : ''
       );
+      setShowCustomLink(
+        editingSchedule.meetingProvider === 'custom' && Boolean(editingSchedule.meetUrl)
+      );
       setNotes(editingSchedule.notes || '');
       setSendInvites(true);
     } else {
@@ -153,6 +161,7 @@ export function InterviewSchedulerModal({
       setInterviewerEmail('');
       setAttendeeEmails('');
       setCustomMeetUrl('');
+      setShowCustomLink(false);
       setNotes('');
       setSendInvites(true);
       setIdempotencyKey(
@@ -267,7 +276,11 @@ export function InterviewSchedulerModal({
           ? `Connected Google Calendar (${calendarConnection.accountEmail}) will preserve your existing Google Meet link or generate a new one automatically if missing.`
           : `Connected Google Calendar (${calendarConnection.accountEmail}) will generate a unique Google Meet link automatically.`
         : `Connected Microsoft Outlook (${calendarConnection.accountEmail}) will generate a unique Microsoft Teams link automatically.`
-      : 'No external calendar connected — TA360 will send a universal .ics calendar invitation via email. Connect Google Calendar to generate Google Meet links automatically, or paste a meeting URL below.';
+      : masterCalendarAvailable
+        ? isReschedule
+          ? `Connected master Google Calendar (${effectiveCalendarLabel || 'Organization Calendar'}) will preserve the existing Google Meet link or generate a new one automatically if missing.`
+          : `Connected master Google Calendar (${effectiveCalendarLabel || 'Organization Calendar'}) will generate a unique Google Meet link automatically.`
+        : 'No Google Calendar is connected yet. Connect Google Calendar (or have Super Admin connect the master Google Calendar) to generate Google Meet links automatically. Universal .ics email invitations will still be sent.';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
@@ -561,17 +574,41 @@ export function InterviewSchedulerModal({
             </div>
 
             <div className="sm:col-span-2">
-              <label htmlFor="sched-meet-url" className="block text-xs font-medium text-slate-700 mb-1">
-                Custom Meeting Link (optional — overrides auto Meet/Teams link if filled)
-              </label>
-              <input
-                id="sched-meet-url"
-                type="url"
-                value={customMeetUrl}
-                onChange={(e) => setCustomMeetUrl(e.target.value)}
-                placeholder="https://..."
-                className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm font-mono text-slate-900 focus:border-blue-700 focus:outline-none"
-              />
+              {!showCustomLink && !customMeetUrl ? (
+                <button
+                  type="button"
+                  onClick={() => setShowCustomLink(true)}
+                  className="text-xs font-medium text-slate-600 hover:text-blue-700 underline underline-offset-2"
+                >
+                  Use a different meeting link instead of auto-generated Google Meet (optional)
+                </button>
+              ) : (
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label htmlFor="sched-meet-url" className="block text-xs font-medium text-slate-700">
+                      Custom Meeting Link Override (optional)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomMeetUrl('');
+                        setShowCustomLink(false);
+                      }}
+                      className="text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                    >
+                      Use auto-generated Google Meet
+                    </button>
+                  </div>
+                  <input
+                    id="sched-meet-url"
+                    type="url"
+                    value={customMeetUrl}
+                    onChange={(e) => setCustomMeetUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm font-mono text-slate-900 focus:border-blue-700 focus:outline-none"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="sm:col-span-2">

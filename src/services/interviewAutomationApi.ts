@@ -60,6 +60,9 @@ export async function fetchCalendarStatus(token: string): Promise<CalendarStatus
       whatsappConfigured: Boolean(gasStatus.capabilities?.whatsappConfigured),
       geminiConfigured: Boolean(gasStatus.capabilities?.geminiConfigured),
     },
+    masterCalendarAvailable: Boolean(gasStatus.masterCalendarAvailable),
+    effectiveCalendarProvider: gasStatus.effectiveCalendarProvider,
+    effectiveCalendarLabel: gasStatus.effectiveCalendarLabel || '',
   };
 }
 
@@ -293,6 +296,9 @@ export async function fetchInterviewSchedules(
       whatsappConfigured: false,
       geminiConfigured: false,
     },
+    masterCalendarAvailable: Boolean(res.masterCalendarAvailable),
+    effectiveCalendarProvider: res.effectiveCalendarProvider,
+    effectiveCalendarLabel: res.effectiveCalendarLabel || '',
   };
 }
 

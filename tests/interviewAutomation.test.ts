@@ -285,6 +285,7 @@ function createInterviewAutomationHarness() {
   }
 
   return {
+    sandbox,
     callAction,
     tokens,
     sheets,
@@ -987,7 +988,7 @@ test('Automatic Google Meet works across SUPER_ADMIN, MANAGER, and RECRUITER wit
   assert.equal(msSched.success, true);
   assert.equal(msSched.data.schedule.meetingProvider, 'microsoft_teams');
 
-  const icsSched = call('tracker.schedule.create', {
+  const masterFallbackSched = call('tracker.schedule.create', {
     token: tok.recA2,
     submissionId: 'SUB-A2',
     roundName: 'Phone Screen',
@@ -998,10 +999,24 @@ test('Automatic Google Meet works across SUPER_ADMIN, MANAGER, and RECRUITER wit
     interviewerName: 'HR Team',
     interviewerEmail: 'hr@alpha.com',
   });
-  assert.equal(icsSched.success, true);
-  assert.equal(icsSched.data.schedule.calendarProvider, 'ics_email');
-  const icsFallbackEmail = [...sentEmails].reverse().find((e) => e.icsContent && e.to.includes('mira@example.com'));
-  assert.ok(icsFallbackEmail?.icsContent?.includes('METHOD:REQUEST'));
+  assert.equal(masterFallbackSched.success, true);
+  assert.equal(masterFallbackSched.data.schedule.calendarProvider, 'google');
+  assert.equal(masterFallbackSched.data.schedule.meetingProvider, 'google_meet');
+  assert.equal(masterFallbackSched.data.schedule.meetStatus, 'ready');
+  assert.equal(gcalRequests[gcalRequests.length - 1].auth, 'Bearer tok-sa-g');
+  assert.ok(gcalRequests[gcalRequests.length - 1].url.includes('conferenceDataVersion=1'));
+  const masterFallbackEmail = [...sentEmails].reverse().find((e) => e.icsContent && e.to.includes('mira@example.com'));
+  assert.ok(masterFallbackEmail?.body.includes(masterFallbackSched.data.schedule.meetUrl));
+  assert.ok(masterFallbackEmail?.icsContent?.includes(masterFallbackSched.data.schedule.meetUrl));
+  assert.ok(masterFallbackEmail?.icsContent?.includes('METHOD:REQUEST'));
+
+  // External tenant sees masterCalendarAvailable=true with masked email
+  const recA2CalStatus = call('tracker.calendar.getStatus', { token: tok.recA2 });
+  assert.equal(recA2CalStatus.success, true);
+  assert.equal(recA2CalStatus.data.masterCalendarAvailable, true);
+  assert.equal(recA2CalStatus.data.effectiveCalendarProvider, 'google');
+  assert.equal(recA2CalStatus.data.effectiveCalendarLabel, 'Connected Master Google Calendar');
+  assert.equal(JSON.stringify(recA2CalStatus.data).includes('sa.cal@gmail.com'), false);
 });
 
 test('Interview Automation works without PHASE2_MIGRATION_COMPLETE, polls pending Meet, handles API failures honestly, and never invents fake URLs', () => {
@@ -1382,4 +1397,183 @@ test('Interview Automation works without PHASE2_MIGRATION_COMPLETE, polls pendin
   });
   assert.equal(pendingInfo.status, 'pending');
   assert.equal(pendingInfo.label, 'Google Meet Pending');
+});
+
+test('Google Meet reschedule preserves existing link, retries with fresh requestId, persists meetStatus/meetError, and handles expired tokens without refresh token', () => {
+  const h = createInterviewAutomationHarness();
+  const call = h.callAction;
+  const adminToken = h.tokens.admin;
+
+  // Connect Google Calendar for Admin (master calendar)
+  assert.equal(
+    call('tracker.calendar.saveConnection', {
+      token: adminToken,
+      provider: 'google',
+      accountEmail: 'master@gmail.com',
+      accessToken: 'master-tok-1',
+      refreshToken: 'master-ref-1',
+      expiresIn: 3600,
+    }).success,
+    true
+  );
+
+  const gcalCalls: Array<{ url: string; method: string; body: any }> = [];
+  let mode: 'create_ready' | 'patch_omits_meet' | 'create_fails' | 'create_retry_ok' = 'create_ready';
+
+  h.sandbox.UrlFetchApp.fetch = (url: string, opts: any) => {
+    const method = String(opts?.method || 'get').toUpperCase();
+    const body = opts?.payload ? (() => { try { return JSON.parse(opts.payload); } catch { return opts.payload; } })() : null;
+    if (url.includes('googleapis.com/calendar/v3/calendars/primary/events')) {
+      gcalCalls.push({ url, method, body });
+      if (method === 'GET') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify({ id: 'evt-preserve-1', htmlLink: 'https://calendar.google.com/event?eid=p1' }),
+        };
+      }
+      if (mode === 'create_ready') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify({
+            id: 'evt-preserve-1',
+            htmlLink: 'https://calendar.google.com/event?eid=p1',
+            hangoutLink: 'https://meet.google.com/pre-serv-ed1',
+          }),
+        };
+      }
+      if (mode === 'patch_omits_meet') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify({
+            id: 'evt-preserve-1',
+            htmlLink: 'https://calendar.google.com/event?eid=p1',
+          }),
+        };
+      }
+      if (mode === 'create_fails') {
+        return {
+          getResponseCode: () => 403,
+          getContentText: () => JSON.stringify({ error: { message: 'Insufficient calendar permissions' } }),
+        };
+      }
+      if (mode === 'create_retry_ok') {
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify({
+            id: 'evt-retry-2',
+            htmlLink: 'https://calendar.google.com/event?eid=r2',
+            hangoutLink: 'https://meet.google.com/ret-ryok-222',
+          }),
+        };
+      }
+    }
+    return { getResponseCode: () => 200, getContentText: () => '{}' };
+  };
+
+  // 1. Create succeeds with Google Meet
+  const created = call('tracker.schedule.create', {
+    token: adminToken,
+    submissionId: 'SUB-1',
+    roundName: 'Tech Round 1',
+    roundNumber: 1,
+    startTimeIso: '2027-06-01T10:00:00.000Z',
+    endTimeIso: '2027-06-01T10:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel Lead',
+    interviewerEmail: 'lead@company.com',
+  });
+  assert.equal(created.success, true);
+  assert.equal(created.data.schedule.meetUrl, 'https://meet.google.com/pre-serv-ed1');
+  assert.equal(created.data.schedule.meetStatus, 'ready');
+  assert.ok(gcalCalls[0].url.includes('conferenceDataVersion=1'));
+
+  // 2. Reschedule where Google PATCH omits hangoutLink must preserve existing Meet URL
+  mode = 'patch_omits_meet';
+  const resched = call('tracker.schedule.reschedule', {
+    token: adminToken,
+    scheduleId: created.data.schedule.scheduleId,
+    roundName: 'Tech Round 1',
+    roundNumber: 1,
+    startTimeIso: '2027-06-02T10:00:00.000Z',
+    endTimeIso: '2027-06-02T10:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel Lead',
+    interviewerEmail: 'lead@company.com',
+  });
+  assert.equal(resched.success, true);
+  const patchCall = gcalCalls.find((c) => c.method === 'PATCH');
+  assert.ok(patchCall);
+  assert.ok(patchCall.url.includes('conferenceDataVersion=1'));
+  assert.equal(resched.data.schedule.meetUrl, 'https://meet.google.com/pre-serv-ed1');
+  assert.equal(resched.data.schedule.meetStatus, 'ready');
+
+  // 3. Create failure (HTTP 403) persists meetStatus='failed' and meetError across list reload
+  mode = 'create_fails';
+  const failed = call('tracker.schedule.create', {
+    token: adminToken,
+    submissionId: 'SUB-2',
+    roundName: 'Tech Round 2',
+    roundNumber: 2,
+    startTimeIso: '2027-06-03T10:00:00.000Z',
+    endTimeIso: '2027-06-03T10:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel Two',
+    interviewerEmail: 'panel2@company.com',
+  });
+  assert.equal(failed.success, true);
+  assert.equal(failed.data.meetStatus, 'failed');
+  assert.equal(failed.data.schedule.meetUrl, '');
+  assert.ok(failed.data.meetError.includes('403') || failed.data.meetError.toLowerCase().includes('permission'));
+
+  const listedAfterFail = call('tracker.schedule.list', { token: adminToken });
+  const persistedFail = listedAfterFail.data.schedules.find((s: any) => s.scheduleId === failed.data.schedule.scheduleId);
+  assert.equal(persistedFail.meetStatus, 'failed');
+  assert.ok(persistedFail.meetError.includes('403') || persistedFail.meetError.toLowerCase().includes('permission'));
+
+  // 4. Reschedule retry after failed Meet requests conferenceData with a fresh unique requestId
+  mode = 'create_retry_ok';
+  const retried = call('tracker.schedule.reschedule', {
+    token: adminToken,
+    scheduleId: failed.data.schedule.scheduleId,
+    roundName: 'Tech Round 2',
+    roundNumber: 2,
+    startTimeIso: '2027-06-04T10:00:00.000Z',
+    endTimeIso: '2027-06-04T10:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'Panel Two',
+    interviewerEmail: 'panel2@company.com',
+  });
+  assert.equal(retried.success, true);
+  assert.equal(retried.data.schedule.meetStatus, 'ready');
+  assert.equal(retried.data.schedule.meetUrl, 'https://meet.google.com/ret-ryok-222');
+  const retryCall = gcalCalls[gcalCalls.length - 1];
+  assert.equal(retryCall.body?.conferenceData?.createRequest?.conferenceSolutionKey?.type, 'hangoutsMeet');
+  assert.ok(retryCall.body?.conferenceData?.createRequest?.requestId);
+
+  // 5. Expired token without refresh token saves honest failed status + error without fake Meet URL
+  h.scriptProps.set(
+    'CAL_TOKEN_USR-ADMIN-01',
+    JSON.stringify({
+      provider: 'google',
+      accountEmail: 'master@gmail.com',
+      accessToken: 'expired-tok',
+      refreshToken: '',
+      expiresAtMs: Date.now() - 60_000,
+    })
+  );
+  const expiredSched = call('tracker.schedule.create', {
+    token: adminToken,
+    submissionId: 'SUB-1',
+    roundName: 'Final Round',
+    roundNumber: 3,
+    startTimeIso: '2027-06-05T10:00:00.000Z',
+    endTimeIso: '2027-06-05T10:45:00.000Z',
+    timezone: 'UTC',
+    interviewerName: 'CTO',
+    interviewerEmail: 'cto@company.com',
+  });
+  assert.equal(expiredSched.success, true);
+  assert.equal(expiredSched.data.meetStatus, 'failed');
+  assert.equal(expiredSched.data.schedule.meetUrl, '');
+  assert.match(expiredSched.data.meetError, /expired/i);
 });

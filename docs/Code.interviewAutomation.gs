@@ -73,6 +73,8 @@ var IA_HEADERS = {
     'updatedAt',
     'updatedBy',
     'companyId',
+    'meetStatus',
+    'meetError',
   ],
   FOLLOWUP_RULES: [
     'ruleId',
@@ -510,6 +512,104 @@ function getUserActiveCalendarConnection_(ss, userId) {
   return null;
 }
 
+function iaIsMasterCalendarOwner_(masterSs, userId, rowCompanyId) {
+  var uid = String(userId || '').trim();
+  if (!uid) return false;
+  var cid = String(rowCompanyId || '').trim().toUpperCase();
+  if (cid === 'PLATFORM') return true;
+  try {
+    var usersSheet = masterSs.getSheetByName(TRACKER_SHEET_NAMES.USERS);
+    if (usersSheet && typeof readUsersRows_ === 'function') {
+      var users = readUsersRows_(usersSheet);
+      for (var i = 0; i < users.length; i++) {
+        if (users[i].userId === uid) {
+          var status = String(users[i].status || 'Active').trim().toLowerCase();
+          if (status === 'inactive' || status === 'disabled') return false;
+          if (typeof isPlatformAdminRole_ === 'function' && isPlatformAdminRole_(users[i].role)) {
+            return true;
+          }
+          var uCid = String(users[i].companyId || '').trim().toUpperCase();
+          if (uCid === 'PLATFORM') return true;
+          if (
+            (typeof DEFAULT_COMPANY_ID === 'string' && uCid === DEFAULT_COMPANY_ID) ||
+            cid === 'COMP-DEFAULT'
+          ) {
+            if (typeof isCompanyAdminRole_ === 'function' && isCompanyAdminRole_(users[i].role)) {
+              return true;
+            }
+            if (String(users[i].role || '').toUpperCase() === 'ADMIN_MANAGER') {
+              return true;
+            }
+          }
+          return false;
+        }
+      }
+    }
+  } catch (ignoreUsersErr) {
+    // Fall through to companyId check
+  }
+  return cid === 'COMP-DEFAULT';
+}
+
+function iaGetMasterGoogleCalendarConnection_(masterSs) {
+  var metaSheet = ensureTrackerSheet_(masterSs, IA_SHEET_NAMES.CALENDAR_META, IA_HEADERS.CALENDAR_META);
+  var rows = readCalendarMetaRows_(metaSheet);
+  var bestFallback = null;
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    if (row.provider !== 'google' || row.status !== 'Connected') continue;
+    var tok = getStoredCalendarTokens_(row.userId);
+    if (!tok || (!tok.accessToken && !tok.refreshToken)) continue;
+    if (!iaIsMasterCalendarOwner_(masterSs, row.userId, row.companyId)) continue;
+    var rowCid = String(row.companyId || '').trim().toUpperCase();
+    if (rowCid === 'PLATFORM') return row;
+    if (!bestFallback) bestFallback = row;
+  }
+  return bestFallback;
+}
+
+function iaResolveScheduleCalendarConnection_(masterSs, actorUserId, existingSchedule) {
+  var personal = getUserActiveCalendarConnection_(masterSs, actorUserId);
+  // If rescheduling/cancelling an event owned by a different connected master calendar, prefer that organizer's connection so the existing event & Meet link stay intact
+  if (existingSchedule && existingSchedule.externalEventId && existingSchedule.organizerEmail) {
+    var existingOrg = normalizeEmail_(existingSchedule.organizerEmail);
+    if (
+      personal &&
+      personal.provider === existingSchedule.calendarProvider &&
+      normalizeEmail_(personal.accountEmail) === existingOrg
+    ) {
+      return { connection: personal, tokenOwnerUserId: personal.userId, isMasterCalendar: false };
+    }
+    if (existingSchedule.calendarProvider === 'google') {
+      var masterMatch = iaGetMasterGoogleCalendarConnection_(masterSs);
+      if (masterMatch && normalizeEmail_(masterMatch.accountEmail) === existingOrg) {
+        return { connection: masterMatch, tokenOwnerUserId: masterMatch.userId, isMasterCalendar: true };
+      }
+    }
+  }
+  if (personal) {
+    return { connection: personal, tokenOwnerUserId: personal.userId, isMasterCalendar: false };
+  }
+  var masterConn = iaGetMasterGoogleCalendarConnection_(masterSs);
+  if (masterConn) {
+    return { connection: masterConn, tokenOwnerUserId: masterConn.userId, isMasterCalendar: true };
+  }
+  return { connection: null, tokenOwnerUserId: '', isMasterCalendar: false };
+}
+
+function iaMaskEmailIfExternal_(auth, ownerCompanyId, email) {
+  var isPlatform =
+    typeof isPlatformAdminRole_ === 'function'
+      ? isPlatformAdminRole_(auth && auth.role)
+      : Boolean(auth && auth.role === 'SUPER_ADMIN');
+  var authCid = String((auth && auth.companyId) || '').trim().toUpperCase();
+  var defCid = typeof DEFAULT_COMPANY_ID === 'string' ? DEFAULT_COMPANY_ID : 'COMP-DEFAULT';
+  if (isPlatform || authCid === defCid || authCid === String(ownerCompanyId || '').trim().toUpperCase()) {
+    return email || '';
+  }
+  return '';
+}
+
 function handleIaGetCalendarStatus_(auth) {
   var ss = getTrackerSpreadsheet_();
   setupInterviewAutomationSheets_(ss);
@@ -526,12 +626,28 @@ function handleIaGetCalendarStatus_(auth) {
     }
   }
 
+  var masterGoogle = iaGetMasterGoogleCalendarConnection_(ss);
+  var masterAvailable = Boolean(masterGoogle);
+  var effectiveProvider = activeConnection
+    ? activeConnection.provider
+    : masterAvailable
+      ? 'google'
+      : 'none';
+  var effectiveLabel = activeConnection
+    ? activeConnection.accountEmail
+    : masterAvailable
+      ? (iaMaskEmailIfExternal_(auth, masterGoogle.companyId, masterGoogle.accountEmail) || 'Connected Master Google Calendar')
+      : '';
+
   return {
     connection: activeConnection,
     connections: rows,
     capabilities: getCalendarOAuthCapabilities_(),
     emailInvitesSupported: true,
     loginEmail: auth.email,
+    masterCalendarAvailable: masterAvailable,
+    effectiveCalendarProvider: effectiveProvider,
+    effectiveCalendarLabel: effectiveLabel,
   };
 }
 
@@ -928,20 +1044,38 @@ function ensureValidCalendarAccessToken_(userId) {
     return null;
   }
 
+  var isExpiredOrExpiring = Boolean(
+    tokens.expiresAtMs && tokens.expiresAtMs - Date.now() <= 120000
+  );
   // Still valid with 2-minute buffer
-  if (tokens.accessToken && tokens.expiresAtMs && tokens.expiresAtMs - Date.now() > 120000) {
+  if (tokens.accessToken && (!tokens.expiresAtMs || !isExpiredOrExpiring)) {
     return tokens;
   }
 
   if (!tokens.refreshToken) {
-    return tokens.accessToken ? tokens : null;
+    if (tokens.accessToken && !isExpiredOrExpiring) {
+      return tokens;
+    }
+    throw trackerError_(
+      'OAUTH_RECONNECT_REQUIRED',
+      (tokens.provider === 'microsoft' ? 'Microsoft Outlook' : 'Google Calendar') +
+        ' authorization expired and no refresh token is stored. Reconnect your calendar to continue.'
+    );
   }
 
   var props = PropertiesService.getScriptProperties();
   if (tokens.provider === 'google') {
     var gClientId = iaGetGoogleOAuthClientId_(props);
     var gSecret = String(props.getProperty('GOOGLE_CALENDAR_CLIENT_SECRET') || '').trim();
-    if (!gClientId || !gSecret) return tokens;
+    if (!gClientId || !gSecret) {
+      if (isExpiredOrExpiring) {
+        throw trackerError_(
+          'OAUTH_NOT_CONFIGURED',
+          'Google Calendar authorization expired and OAuth client credentials are incomplete in Apps Script Properties.'
+        );
+      }
+      return tokens;
+    }
 
     var gResp = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
       method: 'post',
@@ -961,9 +1095,14 @@ function ensureValidCalendarAccessToken_(userId) {
       saveStoredCalendarTokens_(userId, tokens);
       return tokens;
     }
+    var gErrDetail = '';
+    try {
+      var gErrJson = JSON.parse(gResp.getContentText());
+      gErrDetail = String(gErrJson.error_description || gErrJson.error || '').trim();
+    } catch (ignoreGErr) {}
     throw trackerError_(
       'OAUTH_RECONNECT_REQUIRED',
-      'Google Calendar authorization expired or was revoked (HTTP ' + gCode + '). Reconnect your Google Calendar to continue.'
+      'Google Calendar authorization expired or was revoked (HTTP ' + gCode + (gErrDetail ? ': ' + gErrDetail : '') + '). Reconnect Google Calendar to generate Google Meet links.'
     );
   }
 
@@ -1093,7 +1232,16 @@ function handleIaCheckAvailability_(body, auth) {
   var providerChecked = 'ta360_internal';
   var warning = '';
 
-  var tokens = activeConn ? ensureValidCalendarAccessToken_(auth.userId) : null;
+  var tokens = null;
+  if (activeConn) {
+    try {
+      tokens = ensureValidCalendarAccessToken_(auth.userId);
+    } catch (availTokErr) {
+      warning = availTokErr && availTokErr.message
+        ? String(availTokErr.message)
+        : 'Connected calendar authorization expired. Reconnect your calendar to check live availability.';
+    }
+  }
 
   if (activeConn && tokens && tokens.accessToken) {
     if (activeConn.provider === 'google') {
@@ -1248,6 +1396,9 @@ function handleIaListSchedules_(body, auth) {
     schedules: schedules,
     calendarConnection: calStatus.connection,
     capabilities: calStatus.capabilities,
+    masterCalendarAvailable: calStatus.masterCalendarAvailable,
+    effectiveCalendarProvider: calStatus.effectiveCalendarProvider,
+    effectiveCalendarLabel: calStatus.effectiveCalendarLabel,
   };
 }
 
@@ -1324,6 +1475,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
   var jobTitle;
   var companyName;
   var activeConn;
+  var calendarTokenOwnerId = '';
   var scheduleIdCandidate;
   var nextSeq;
   var sameExternalOwner;
@@ -1443,9 +1595,10 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
       }
     }
 
-    // Calendar connections are always stored on the master spreadsheet per user
-    var activeConnLocal = getUserActiveCalendarConnection_(masterSs, auth.userId);
-    activeConn = activeConnLocal;
+    // Prefer caller's connected calendar; fall back to connected master Google Calendar
+    var resolvedCal = iaResolveScheduleCalendarConnection_(masterSs, auth.userId, existing);
+    activeConn = resolvedCal.connection;
+    calendarTokenOwnerId = resolvedCal.tokenOwnerUserId;
     scheduleIdCandidate = existing ? existing.scheduleId : generateTrackerId_('SCH');
     nextSeq = existing ? Math.max(0, Number(existing.icsSequence || 0)) + 1 : 0;
     sameExternalOwner =
@@ -1463,13 +1616,22 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
   var externalEventId = existing ? existing.externalEventId : '';
   var calendarEventLink = existing ? iaSafeHttpUrl_(existing.calendarEventLink) : '';
   var existingSafeMeetUrl = existing ? iaSafeHttpUrl_(existing.meetUrl) : '';
-  var meetingProvider = customMeetUrl ? 'custom' : (existingSafeMeetUrl ? (existing.meetingProvider || 'none') : 'none');
+  var existingIsGoogleMeet = Boolean(
+    existingSafeMeetUrl &&
+      (existing.meetingProvider === 'google_meet' || iaIsGoogleMeetUrl_(existingSafeMeetUrl))
+  );
+  var meetingProvider = customMeetUrl
+    ? (iaIsGoogleMeetUrl_(customMeetUrl) ? 'google_meet' : 'custom')
+    : existingSafeMeetUrl
+      ? (existingIsGoogleMeet ? 'google_meet' : (existing.meetingProvider || 'none'))
+      : 'none';
   var meetUrl = customMeetUrl || existingSafeMeetUrl;
   var meetStatus = meetUrl ? 'ready' : 'not_configured';
   var meetError = '';
+  // Use a fresh unique requestId on retries after failed/missing Meet creation so Google never ignores createRequest
   var calendarRequestId = rawIdemKey
     ? ('ta360-' + rawIdemKey + '-' + String(nextSeq)).slice(0, 64)
-    : (scheduleIdCandidate + '-' + String(nextSeq));
+    : (scheduleIdCandidate + '-' + String(nextSeq) + (existing && !existingIsGoogleMeet ? '-' + String(Date.now()).slice(-6) : ''));
 
   var allAttendees = dedupeEmails_([normalizeEmail_(profile.email), interviewerEmail].concat(extraAttendees));
   var summaryTitle = 'Interview: ' + profile.candidateName + ' — ' + roundName + ' (' + jobTitle + ')';
@@ -1478,13 +1640,13 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
     'Role: ' + jobTitle + ' · ' + companyName,
     'Round: ' + roundName,
     'Interviewer: ' + interviewerName + ' (' + interviewerEmail + ')',
-    customMeetUrl ? 'Meeting Link: ' + customMeetUrl : '',
+    (customMeetUrl || existingSafeMeetUrl) ? 'Meeting Link: ' + (customMeetUrl || existingSafeMeetUrl) : '',
     notes ? 'Notes: ' + notes : '',
   ].filter(Boolean).join('\n');
 
-  if (activeConn) {
+  if (activeConn && calendarTokenOwnerId) {
     try {
-      tokens = ensureValidCalendarAccessToken_(auth.userId);
+      tokens = ensureValidCalendarAccessToken_(calendarTokenOwnerId);
     } catch (tokErr) {
       if (activeConn.provider === 'google' && !customMeetUrl) {
         meetStatus = existingSafeMeetUrl && sameExternalOwner ? 'ready' : 'failed';
@@ -1501,7 +1663,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
 
   if (activeConn && tokens && tokens.accessToken) {
     if (activeConn.provider === 'google') {
-      var hasExistingGoogleMeet = Boolean(existingSafeMeetUrl && sameExternalOwner && existing.meetingProvider === 'google_meet');
+      var hasExistingGoogleMeet = Boolean(existingIsGoogleMeet && sameExternalOwner);
       var shouldRequestGoogleMeet = !customMeetUrl && (!sameExternalOwner || !hasExistingGoogleMeet);
       try {
         var gEvent = upsertGoogleCalendarEvent_(
@@ -1516,6 +1678,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
             attendees: allAttendees,
             requestId: calendarRequestId,
             hasMeet: hasExistingGoogleMeet,
+            existingMeetUrl: existingSafeMeetUrl,
             requestConference: shouldRequestGoogleMeet,
           }
         );
@@ -1531,6 +1694,12 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
           meetError = '';
         } else if (gEvent.meetUrl) {
           meetUrl = gEvent.meetUrl;
+          meetingProvider = 'google_meet';
+          meetStatus = 'ready';
+          meetError = '';
+        } else if (hasExistingGoogleMeet) {
+          // Preserve existing valid Meet link when rescheduling even if Google omitted it in PATCH response
+          meetUrl = existingSafeMeetUrl;
           meetingProvider = 'google_meet';
           meetStatus = 'ready';
           meetError = '';
@@ -1558,7 +1727,7 @@ function handleIaCreateOrRescheduleSchedule_(body, auth, isReschedule) {
           meetError = gApiErr && gApiErr.message ? String(gApiErr.message) : '';
         } else if (existingSafeMeetUrl && sameExternalOwner) {
           meetUrl = existingSafeMeetUrl;
-          meetingProvider = existing.meetingProvider || 'google_meet';
+          meetingProvider = existingIsGoogleMeet ? 'google_meet' : (existing.meetingProvider || 'google_meet');
           meetStatus = 'ready';
           meetError = gApiErr && gApiErr.message ? String(gApiErr.message) : '';
         } else {
@@ -1749,23 +1918,24 @@ function handleIaCancelSchedule_(body, auth) {
     }
 
     if (target.externalEventId && (target.calendarProvider === 'google' || target.calendarProvider === 'microsoft')) {
-      var cancelConn = getUserActiveCalendarConnection_(masterSs, auth.userId);
+      var cancelResolved = iaResolveScheduleCalendarConnection_(masterSs, auth.userId, target);
+      var cancelConn = cancelResolved.connection;
       var ownsExternalEvent =
-        Boolean(cancelConn) &&
+        Boolean(cancelConn && cancelResolved.tokenOwnerUserId) &&
         cancelConn.provider === target.calendarProvider &&
         normalizeEmail_(cancelConn.accountEmail || auth.email) === normalizeEmail_(target.organizerEmail);
       if (ownsExternalEvent) {
-        var tokens = ensureValidCalendarAccessToken_(auth.userId);
-        if (tokens && tokens.accessToken) {
-          try {
+        try {
+          var tokens = ensureValidCalendarAccessToken_(cancelResolved.tokenOwnerUserId);
+          if (tokens && tokens.accessToken) {
             if (target.calendarProvider === 'google') {
               deleteGoogleCalendarEvent_(tokens.accessToken, target.externalEventId);
             } else if (target.calendarProvider === 'microsoft') {
               deleteMicrosoftCalendarEvent_(tokens.accessToken, target.externalEventId);
             }
-          } catch (delErr) {
-            // Proceed with TA360 cancellation + ICS METHOD:CANCEL notice even if remote event was already removed
           }
+        } catch (delErr) {
+          // Proceed with TA360 cancellation + ICS METHOD:CANCEL notice even if remote token expired or event was removed
         }
       }
     }
@@ -1977,7 +2147,27 @@ function upsertGoogleCalendarEvent_(accessToken, existingEventId, details) {
   var code = resp.getResponseCode();
   var text = resp.getContentText();
   if (code < 200 || code >= 300) {
-    throw trackerError_('CALENDAR_API_ERROR', 'Google Calendar API failed (' + code + '): ' + text.slice(0, 200));
+    var apiErrMsg = '';
+    try {
+      var parsedErr = JSON.parse(text);
+      apiErrMsg = String((parsedErr && parsedErr.error && parsedErr.error.message) || '').trim();
+    } catch (ignoreApiErr) {}
+    if (code === 401) {
+      throw trackerError_(
+        'OAUTH_RECONNECT_REQUIRED',
+        'Google Calendar authorization expired or was revoked (HTTP 401). Reconnect Google Calendar to generate Google Meet links.'
+      );
+    }
+    if (code === 403) {
+      throw trackerError_(
+        'CALENDAR_PERMISSION_DENIED',
+        'Google Calendar denied access (HTTP 403' + (apiErrMsg ? ': ' + apiErrMsg : '') + '). Verify Calendar Events scope and Google Meet availability on the connected account.'
+      );
+    }
+    throw trackerError_(
+      'CALENDAR_API_ERROR',
+      'Google Calendar API failed (' + code + '): ' + (apiErrMsg || text).slice(0, 200)
+    );
   }
 
   var ev = JSON.parse(text);
@@ -1990,19 +2180,32 @@ function upsertGoogleCalendarEvent_(accessToken, existingEventId, details) {
       ? String(ev.conferenceData.createStatus.statusCode).toLowerCase()
       : '';
 
-  // Single immediate poll if Google Calendar returned pending conference creation
-  if (!meetUrl && createStatusCode === 'pending' && eventId) {
-    var refreshed = fetchGoogleCalendarEvent_(accessToken, eventId);
-    if (refreshed) {
-      ev = refreshed;
-      meetUrl = iaExtractGoogleMeetUrl_(ev);
-      createStatusCode =
-        ev.conferenceData &&
-        ev.conferenceData.createStatus &&
-        ev.conferenceData.createStatus.statusCode
-          ? String(ev.conferenceData.createStatus.statusCode).toLowerCase()
-          : createStatusCode;
+  // Poll when conference creation is pending OR when PATCH omitted the existing Meet link
+  if (!meetUrl && eventId && (createStatusCode === 'pending' || (isPatch && details.hasMeet))) {
+    var maxPolls = createStatusCode === 'pending' ? 2 : 1;
+    for (var pollIdx = 0; pollIdx < maxPolls && !meetUrl; pollIdx++) {
+      if (pollIdx > 0 && typeof Utilities !== 'undefined' && typeof Utilities.sleep === 'function') {
+        try {
+          Utilities.sleep(350);
+        } catch (ignoreSleep) {}
+      }
+      var refreshed = fetchGoogleCalendarEvent_(accessToken, eventId);
+      if (refreshed) {
+        ev = refreshed;
+        meetUrl = iaExtractGoogleMeetUrl_(ev);
+        createStatusCode =
+          ev.conferenceData &&
+          ev.conferenceData.createStatus &&
+          ev.conferenceData.createStatus.statusCode
+            ? String(ev.conferenceData.createStatus.statusCode).toLowerCase()
+            : createStatusCode;
+      }
+      if (createStatusCode && createStatusCode !== 'pending') break;
     }
+  }
+
+  if (!meetUrl && isPatch && details.hasMeet && details.existingMeetUrl) {
+    meetUrl = iaSafeHttpUrl_(details.existingMeetUrl);
   }
 
   var meetStatus = 'ready';
@@ -3369,12 +3572,14 @@ function readIaScheduleRows_(sheet) {
       meetUrl: iaSafeHttpUrl_(values[r][20]),
       meetStatus: iaSafeHttpUrl_(values[r][20])
         ? 'ready'
-        : String(values[r][19] || '').trim() === 'google_meet_pending'
-          ? 'pending'
-          : String(values[r][19] || '').trim() === 'google_meet_failed'
-            ? 'failed'
-            : 'not_configured',
-      meetError: '',
+        : (values[r].length > 31 && String(values[r][31] || '').trim())
+          ? String(values[r][31]).trim()
+          : String(values[r][19] || '').trim() === 'google_meet_pending'
+            ? 'pending'
+            : String(values[r][19] || '').trim() === 'google_meet_failed'
+              ? 'failed'
+              : 'not_configured',
+      meetError: values[r].length > 32 ? unescapeCell_(values[r][32]) : '',
       scheduleStatus: String(values[r][21] || 'Scheduled').trim(),
       inviteSentAt: normalizeTimestamp_(values[r][22]),
       icsUid: String(values[r][23] || '').trim(),
@@ -3392,6 +3597,16 @@ function readIaScheduleRows_(sheet) {
 }
 
 function iaScheduleToRow_(s) {
+  var safeMeet = iaSafeHttpUrl_(s.meetUrl);
+  var persistedMeetStatus =
+    s.meetStatus ||
+    (safeMeet
+      ? 'ready'
+      : s.meetingProvider === 'google_meet_pending'
+        ? 'pending'
+        : s.meetingProvider === 'google_meet_failed'
+          ? 'failed'
+          : 'not_configured');
   return [
     s.scheduleId,
     s.submissionId,
@@ -3424,6 +3639,8 @@ function iaScheduleToRow_(s) {
     s.updatedAt,
     sanitizeCell_(s.updatedBy),
     s.companyId || iaLegacyCompanyFallback_(),
+    persistedMeetStatus,
+    sanitizeCell_(s.meetError || ''),
   ];
 }
 

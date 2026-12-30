@@ -47,6 +47,9 @@ export interface CalendarStatusResponse {
   capabilities: BackendAutomationCapabilities;
   emailInvitesSupported: boolean;
   loginEmail: string;
+  masterCalendarAvailable?: boolean;
+  effectiveCalendarProvider?: 'google' | 'microsoft' | 'none';
+  effectiveCalendarLabel?: string;
 }
 
 export interface AvailabilityConflict {
@@ -129,6 +132,9 @@ export interface ScheduleListResponse {
   schedules: InterviewScheduleRecord[];
   calendarConnection: CalendarConnectionMeta | null;
   capabilities: BackendAutomationCapabilities;
+  masterCalendarAvailable?: boolean;
+  effectiveCalendarProvider?: 'google' | 'microsoft' | 'none';
+  effectiveCalendarLabel?: string;
 }
 
 export interface UpsertInterviewScheduleInput {

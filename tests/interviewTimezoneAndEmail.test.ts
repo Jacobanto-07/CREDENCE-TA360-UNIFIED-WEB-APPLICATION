@@ -692,6 +692,6 @@ test('Audit fixes: Microsoft OAuth includes OnlineMeetings.ReadWrite + tenant ID
   });
   assert.throws(
     () => h.sandbox.ensureValidCalendarAccessToken_('REC-1'),
-    /Reconnect your Google Calendar/
+    /Reconnect (your )?Google Calendar/
   );
 });

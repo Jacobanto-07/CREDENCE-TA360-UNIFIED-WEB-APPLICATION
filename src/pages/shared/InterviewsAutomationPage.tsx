@@ -89,6 +89,8 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
   const [candidates, setCandidates] = useState<ProfileSubmission[]>([]);
   const [schedules, setSchedules] = useState<InterviewScheduleRecord[]>([]);
   const [calendarConnection, setCalendarConnection] = useState<CalendarConnectionMeta | null>(null);
+  const [masterCalendarAvailable, setMasterCalendarAvailable] = useState(false);
+  const [effectiveCalendarLabel, setEffectiveCalendarLabel] = useState('');
   const [capabilities, setCapabilities] = useState<BackendAutomationCapabilities>(EMPTY_CAPABILITIES);
   const [followupOverview, setFollowupOverview] = useState<FollowupOverviewResponse>({
     rules: [],
@@ -140,6 +142,8 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
       setCandidates(profilesRes);
       setSchedules(schedRes.schedules);
       setCalendarConnection(calRes.connection);
+      setMasterCalendarAvailable(Boolean(calRes.masterCalendarAvailable ?? schedRes.masterCalendarAvailable));
+      setEffectiveCalendarLabel(calRes.effectiveCalendarLabel || schedRes.effectiveCalendarLabel || '');
       setCapabilities(calRes.capabilities);
       setFollowupOverview(fuRes);
     } catch (err) {
@@ -438,6 +442,8 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
             loginEmail={user?.email || ''}
             connection={calendarConnection}
             capabilities={capabilities}
+            masterCalendarAvailable={masterCalendarAvailable}
+            effectiveCalendarLabel={effectiveCalendarLabel}
             busy={loading}
             readOnly={isCompanyReadOnly}
             onConnect={handleConnectProvider}
@@ -571,36 +577,54 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
                                   const meetInfo = getMeetingStatusInfo(s);
                                   if (meetInfo.status === 'ready' && isActive) {
                                     return (
-                                      <a
-                                        href={meetInfo.safeUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium whitespace-nowrap"
-                                      >
-                                        <Video className="h-3.5 w-3.5" />
-                                        <span>{meetInfo.buttonLabel}</span>
-                                        <ExternalLink className="h-3 w-3 opacity-80" />
-                                      </a>
+                                      <div className="space-y-1">
+                                        <a
+                                          href={meetInfo.safeUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium whitespace-nowrap"
+                                        >
+                                          <Video className="h-3.5 w-3.5" />
+                                          <span>{meetInfo.buttonLabel}</span>
+                                          <ExternalLink className="h-3 w-3 opacity-80" />
+                                        </a>
+                                        <p
+                                          title={meetInfo.safeUrl}
+                                          className="text-[11px] font-mono text-slate-500 max-w-[190px] truncate"
+                                        >
+                                          {meetInfo.safeUrl}
+                                        </p>
+                                      </div>
                                     );
                                   }
                                   if (meetInfo.status === 'pending' && isActive) {
                                     return (
-                                      <span
-                                        title={meetInfo.description}
-                                        className="inline-block px-2 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-medium whitespace-nowrap"
-                                      >
-                                        {meetInfo.label}
-                                      </span>
+                                      <div className="space-y-1">
+                                        <span
+                                          title={meetInfo.description}
+                                          className="inline-block px-2 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-medium whitespace-nowrap"
+                                        >
+                                          {meetInfo.label}
+                                        </span>
+                                        <p className="text-[11px] text-amber-800 max-w-[200px] leading-snug">
+                                          {meetInfo.description}
+                                        </p>
+                                      </div>
                                     );
                                   }
                                   if (meetInfo.status === 'failed' && isActive) {
                                     return (
-                                      <span
-                                        title={meetInfo.description}
-                                        className="inline-block px-2 py-1 rounded border border-red-200 bg-red-50 text-red-800 text-[11px] font-medium whitespace-nowrap"
-                                      >
-                                        {meetInfo.label}
-                                      </span>
+                                      <div className="space-y-1">
+                                        <span
+                                          title={meetInfo.description}
+                                          className="inline-block px-2 py-1 rounded border border-red-200 bg-red-50 text-red-800 text-[11px] font-medium whitespace-nowrap"
+                                        >
+                                          {meetInfo.label}
+                                        </span>
+                                        <p className="text-[11px] text-red-700 max-w-[200px] leading-snug">
+                                          {meetInfo.description}
+                                        </p>
+                                      </div>
                                     );
                                   }
                                   if (meetInfo.status === 'ready' && !isActive) {
@@ -688,6 +712,8 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
         requirements={state.requirements}
         editingSchedule={editingSchedule}
         calendarConnection={calendarConnection}
+        masterCalendarAvailable={masterCalendarAvailable}
+        effectiveCalendarLabel={effectiveCalendarLabel}
         onClose={() => {
           setSchedulerOpen(false);
           setEditingSchedule(null);

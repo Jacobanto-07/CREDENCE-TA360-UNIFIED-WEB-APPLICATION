@@ -10,6 +10,8 @@ interface CalendarConnectionCardProps {
   loginEmail: string;
   connection: CalendarConnectionMeta | null;
   capabilities: BackendAutomationCapabilities;
+  masterCalendarAvailable?: boolean;
+  effectiveCalendarLabel?: string;
   busy?: boolean;
   readOnly?: boolean;
   onConnect: (provider: CalendarProvider) => Promise<void>;
@@ -20,6 +22,8 @@ export function CalendarConnectionCard({
   loginEmail,
   connection,
   capabilities,
+  masterCalendarAvailable = false,
+  effectiveCalendarLabel = '',
   busy = false,
   readOnly = false,
   onConnect,
@@ -170,12 +174,21 @@ export function CalendarConnectionCard({
           <ShieldCheck className="h-4 w-4 text-blue-700 shrink-0 mt-0.5" aria-hidden="true" />
           <div>
             <p className="font-medium text-slate-800">
-              Google Meet Sync: {capabilities.googleConfigured ? 'OAuth Ready' : 'Configure OAuth Secrets'}
+              Google Meet Sync:{' '}
+              {isGoogleConnected
+                ? 'Personal Connected'
+                : masterCalendarAvailable
+                  ? 'Master Calendar Ready'
+                  : capabilities.googleConfigured
+                    ? 'OAuth Ready'
+                    : 'Configure OAuth Secrets'}
             </p>
             <p className="text-[11px] text-slate-500">
               {isGoogleConnected
                 ? 'Creates Google Calendar events with unique Google Meet links automatically.'
-                : 'Available when connected per user with Google Calendar.'}
+                : masterCalendarAvailable
+                  ? `Automatic Google Meet links are enabled via ${effectiveCalendarLabel || 'the connected master Google Calendar'}.`
+                  : 'Connect Google Calendar to generate Google Meet links automatically.'}
             </p>
           </div>
         </div>
