@@ -307,13 +307,18 @@ export function ClientsPage() {
   }
 
   async function handleProvision(company: CompanyRecord) {
-    if (!token || isCredenceBrightLabs(company)) return;
+    if (!token || isCredenceBrightLabs(company) || busyCompanyId) return;
     setBusyCompanyId(company.companyId);
     setError(null);
     setSuccess(null);
     try {
-      const updated = await provisionCompanyResources(token, company.companyId);
-      setSuccess(`Verified and provisioned Drive folder, tracker spreadsheet, and subfolders for ${updated.companyName}.`);
+      const updated = await provisionCompanyResources(token, company);
+      setCompanies((prev) =>
+        prev.map((item) => (item.companyId === updated.companyId ? updated : item))
+      );
+      setSuccess(
+        `Verified and provisioned Drive folder, tracker spreadsheet, and subfolders for ${updated.companyName}.`
+      );
       setDetailCompanyId(updated.companyId);
       await Promise.all([loadCompanies(), refresh()]);
     } catch (err) {

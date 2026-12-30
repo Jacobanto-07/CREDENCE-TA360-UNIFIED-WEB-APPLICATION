@@ -1217,4 +1217,87 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
   });
   assert.equal(mismatchedDelAttempt.success, false);
   assert.equal(mismatchedDelAttempt.code, 'FORBIDDEN');
+
+  // 9. Provisioning an unprovisioned client via tracker.company.upsert (fallback) & tracker.company.provision prevents duplicates & preserves company/team data
+  h.masterSs.sheets.get('Tracker_Companies')!.push([
+    'COMP-GAMMA',
+    'Gamma FinTech',
+    'Active',
+    'admin@gammafintech.io',
+    'gammafintech.io',
+    'Pending setup client',
+    '2026-04-01T00:00:00.000Z',
+    '2026-04-01T00:00:00.000Z',
+    'jacoban335@gmail.com',
+  ]);
+  const preList = h.callDoPost({ action: 'tracker.company.list', token: saToken });
+  const preGamma = preList.data.companies.find((c: any) => c.companyId === 'COMP-GAMMA');
+  assert.ok(preGamma);
+  assert.equal(Boolean(preGamma.folderId), false);
+  assert.equal(Boolean(preGamma.spreadsheetId), false);
+
+  const gammaUserRes = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Gamma Admin',
+      email: 'admin@gammafintech.io',
+      role: 'Admin',
+      status: 'Active',
+      companyId: 'COMP-GAMMA',
+    },
+  });
+  assert.equal(gammaUserRes.success, true);
+
+  const provViaUpsert = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: 'COMP-GAMMA',
+      companyName: 'Gamma FinTech',
+      status: 'Active',
+      provisionResources: true,
+    },
+  });
+  assert.equal(provViaUpsert.success, true);
+  const gammaProv = provViaUpsert.data.company;
+  assert.ok(gammaProv.folderId);
+  assert.ok(gammaProv.spreadsheetId);
+  assert.ok(gammaProv.resumesFolderId);
+  assert.ok(gammaProv.offersFolderId);
+  assert.ok(gammaProv.onboardingDocsFolderId);
+  assert.ok(gammaProv.backupsFolderId);
+  assert.equal(gammaProv.primaryAdminEmail, 'admin@gammafintech.io');
+  assert.equal(gammaProv.domain, 'gammafintech.io');
+  assert.equal(gammaProv.notes, 'Pending setup client');
+
+  const folderCountGamma = h.folders.size;
+  const sheetCountGamma = h.spreadsheets.size;
+  const repeatProv = h.callDoPost({
+    action: 'tracker.company.provision',
+    token: saToken,
+    companyId: 'COMP-GAMMA',
+  });
+  assert.equal(repeatProv.success, true);
+  assert.equal(h.folders.size, folderCountGamma);
+  assert.equal(h.spreadsheets.size, sheetCountGamma);
+  assert.equal(repeatProv.data.company.folderId, gammaProv.folderId);
+  assert.equal(repeatProv.data.company.spreadsheetId, gammaProv.spreadsheetId);
+
+  // Team member added prior to provisioning remains associated with COMP-GAMMA
+  const gammaState = h.callDoPost({
+    action: 'tracker.getState',
+    token: saToken,
+    companyId: 'COMP-GAMMA',
+  });
+  assert.equal(gammaState.success, true);
+  assert.ok(
+    gammaState.data.users.some(
+      (u: any) => u.email === 'admin@gammafintech.io' && u.companyId === 'COMP-GAMMA'
+    )
+  );
+  assert.match(
+    fs.readFileSync(path.resolve(process.cwd(), 'src/services/trackerApi.ts'), 'utf8'),
+    /isUnsupportedTrackerActionError/
+  );
 });

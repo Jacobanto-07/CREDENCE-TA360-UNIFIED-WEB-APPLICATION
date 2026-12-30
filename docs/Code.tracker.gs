@@ -3866,6 +3866,9 @@ function provisionClientCompanyInfrastructure_(masterSs, savedCompany, inputDeta
   }
 
   var rootFolder = getWorkspaceRootFolderOrNull_();
+  if (!rootFolder && hasDriveCreate) {
+    rootFolder = DriveApp.createFolder('Credence TA360');
+  }
   var companyFolder = getOrCreateChildFolderIdempotent_(
     rootFolder,
     savedCompany.companyName,
@@ -4223,6 +4226,9 @@ function handleTrackerCompanyProvision_(input, auth) {
   var companyId = String((input && input.companyId) || '').trim();
   if (!companyId) {
     throw trackerError_('VALIDATION_ERROR', 'companyId is required.');
+  }
+  if (companyId === PLATFORM_COMPANY_ID) {
+    throw trackerError_('VALIDATION_ERROR', 'PLATFORM cannot be provisioned as a client workspace.');
   }
 
   var lock = LockService.getScriptLock();

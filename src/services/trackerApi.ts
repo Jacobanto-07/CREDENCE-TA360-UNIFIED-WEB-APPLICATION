@@ -455,18 +455,77 @@ export async function upsertCompany(
   return remote.company;
 }
 
+function isUnsupportedTrackerActionError(err: unknown): boolean {
+  return (
+    err instanceof TrackerApiError &&
+    (err.code === 'UNKNOWN_ACTION' ||
+      err.message.startsWith('Unsupported tracker action:'))
+  );
+}
+
 export async function provisionCompanyResources(
   token: string,
-  companyId: string
+  companyOrId: string | CompanyRecord
 ): Promise<CompanyRecord> {
   if (!token) {
     throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
   }
-  const remote = await postAppsScriptTracker<{ company: CompanyRecord }>(
-    'tracker.company.provision',
-    { token, companyId }
-  );
-  return remote.company;
+  const companyId =
+    typeof companyOrId === 'string' ? companyOrId.trim() : companyOrId.companyId;
+  if (!companyId) {
+    throw new TrackerApiError('VALIDATION_ERROR', 'companyId is required.');
+  }
+
+  try {
+    const remote = await postAppsScriptTracker<{ company: CompanyRecord }>(
+      'tracker.company.provision',
+      { token, companyId }
+    );
+    return remote.company;
+  } catch (err) {
+    if (!isUnsupportedTrackerActionError(err)) {
+      throw err;
+    }
+
+    let targetCompany =
+      typeof companyOrId === 'string' ? undefined : companyOrId;
+    if (!targetCompany) {
+      const companies = await fetchCompanies(token);
+      targetCompany = companies.find((c) => c.companyId === companyId);
+    }
+    if (!targetCompany) {
+      throw new TrackerApiError(
+        'NOT_FOUND',
+        `Client company not found: ${companyId}`
+      );
+    }
+
+    const updated = await upsertCompany(token, {
+      companyId: targetCompany.companyId,
+      companyName: targetCompany.companyName,
+      status: targetCompany.status,
+      primaryAdminEmail: targetCompany.primaryAdminEmail,
+      domain: targetCompany.domain,
+      companyWebsite: targetCompany.companyWebsite,
+      recruiterName: targetCompany.recruiterName,
+      recruiterRole: targetCompany.recruiterRole,
+      interviewDateTime: targetCompany.interviewDateTime,
+      notes: targetCompany.notes,
+      provisionResources: true,
+    });
+
+    if (
+      updated.companyId !== 'COMP-DEFAULT' &&
+      (!updated.folderId || !updated.spreadsheetId)
+    ) {
+      throw new TrackerApiError(
+        'PROVISIONING_UNAVAILABLE',
+        'Workspace provisioning requires the updated Google Apps Script (tracker.company.provision / Drive provisioning). Deploy docs/Code.tracker.gs and retry.'
+      );
+    }
+
+    return updated;
+  }
 }
 
 export async function fetchPlatformSettings(
