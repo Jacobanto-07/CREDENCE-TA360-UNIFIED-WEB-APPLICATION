@@ -14,7 +14,6 @@ import {
   Menu,
   Moon,
   Search,
-  Settings,
   Sun,
   UserCheck,
   Users,
@@ -39,7 +38,6 @@ const SUPER_ADMIN_ICONS: Record<string, typeof LayoutDashboard> = {
   clients: Building2,
   recruiters: Users,
   reports: BarChart3,
-  settings: Settings,
 };
 
 export function SuperAdminLayout() {
@@ -482,7 +480,9 @@ export function SuperAdminLayout() {
                     Viewing Client: {selectedCompany?.companyName || selectedCompanyId}
                   </p>
                   <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                    Read-only client inspection mode — displaying only this company&apos;s data across all modules.
+                    {location.pathname.startsWith('/super-admin/recruiters')
+                      ? `Managing ${selectedCompany?.companyName || selectedCompanyId} team — every team change applies strictly to this company while operational modules stay read-only.`
+                      : "Read-only client inspection mode — displaying only this company's data across all modules."}
                   </p>
                 </div>
               </div>

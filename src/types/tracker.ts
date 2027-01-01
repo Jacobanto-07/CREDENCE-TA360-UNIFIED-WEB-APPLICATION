@@ -40,14 +40,6 @@ export interface CompanyRecord {
   logoDataUri?: string;
 }
 
-export interface PlatformSettingRecord {
-  settingKey: string;
-  settingValue: string;
-  description?: string;
-  updatedAt?: string;
-  updatedBy?: string;
-}
-
 export interface TrackerUser {
   userId: string;
   name: string;

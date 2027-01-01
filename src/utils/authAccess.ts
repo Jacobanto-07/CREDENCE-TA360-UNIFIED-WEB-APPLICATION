@@ -114,12 +114,18 @@ export function isCredenceCompanyRecord(
   if (!company) return false;
   const id = String(company.companyId || '').trim().toUpperCase();
   const legacyId = String(company.legacyCompanyId || '').trim().toLowerCase();
-  const name = String(company.companyName || '').trim().toLowerCase();
+  const name = String(company.companyName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
   return (
     id === CREDENCE_COMPANY_ID ||
+    id === 'PLATFORM' ||
+    id.toLowerCase() === LEGACY_DEFAULT_COMPANY_UUID ||
     legacyId === LEGACY_DEFAULT_COMPANY_UUID ||
     name === 'credence bright labs' ||
-    name.includes('credence bright labs')
+    name.includes('credence bright labs') ||
+    name === 'default organization'
   );
 }
 

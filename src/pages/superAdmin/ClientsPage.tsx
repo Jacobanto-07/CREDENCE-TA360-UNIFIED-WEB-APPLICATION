@@ -38,19 +38,10 @@ import {
   readAndValidateCompanyLogoFile,
 } from '../../utils/companyLogo';
 
-const DEFAULT_COMPANY_ID = 'COMP-DEFAULT';
-const LEGACY_DEFAULT_COMPANY_UUID = '6ceb9f13-e0a2-441c-928a-4adb21ad7b60';
+import { isCredenceCompanyRecord } from '../../utils/authAccess';
 
 function isCredenceBrightLabs(company: Pick<CompanyRecord, 'companyId' | 'companyName' | 'legacyCompanyId'>): boolean {
-  const id = String(company.companyId || '').trim().toUpperCase();
-  const legacyId = String(company.legacyCompanyId || '').trim().toLowerCase();
-  const name = String(company.companyName || '').trim().toLowerCase();
-  return (
-    id === DEFAULT_COMPANY_ID ||
-    legacyId === LEGACY_DEFAULT_COMPANY_UUID ||
-    name === 'credence bright labs' ||
-    name.includes('credence bright labs')
-  );
+  return isCredenceCompanyRecord(company);
 }
 
 function isWorkspaceProvisioned(company: CompanyRecord): boolean {
@@ -214,14 +205,14 @@ export function ClientsPage() {
     document.title = 'Clients management — Super Admin Portal | Credence TA360';
   }, []);
 
-  const detailCompany = useMemo(
-    () => companies.find((c) => c.companyId === detailCompanyId) ?? null,
-    [companies, detailCompanyId]
-  );
-
   const externalCompanies = useMemo(
     () => companies.filter((c) => !isCredenceBrightLabs(c)),
     [companies]
+  );
+
+  const detailCompany = useMemo(
+    () => externalCompanies.find((c) => c.companyId === detailCompanyId) ?? null,
+    [externalCompanies, detailCompanyId]
   );
 
   const stats = useMemo(() => {
@@ -234,7 +225,7 @@ export function ClientsPage() {
 
   const filteredCompanies = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return companies.filter((company) => {
+    return externalCompanies.filter((company) => {
       if (statusFilter !== 'ALL' && company.status !== statusFilter) {
         return false;
       }
@@ -246,7 +237,7 @@ export function ClientsPage() {
         String(company.domain || '').toLowerCase().includes(query)
       );
     });
-  }, [companies, searchQuery, statusFilter]);
+  }, [externalCompanies, searchQuery, statusFilter]);
 
   function openCreateForm() {
     setEditingCompany(null);
@@ -359,6 +350,19 @@ export function ClientsPage() {
 
     if (form.logoError) {
       setError(form.logoError);
+      return;
+    }
+
+    if (
+      !editingCompany &&
+      isCredenceBrightLabs({
+        companyId: form.companyId.trim(),
+        companyName: trimmedName,
+      })
+    ) {
+      setError(
+        'Credence Bright Labs (COMP-DEFAULT) is managed under Internal Company and cannot be added as an external client.'
+      );
       return;
     }
 
@@ -979,7 +983,7 @@ export function ClientsPage() {
                 ) : filteredCompanies.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
-                      {companies.length === 0
+                      {externalCompanies.length === 0
                         ? 'No client companies registered yet. Click Add Client to onboard your first tenant.'
                         : 'No clients match your current search or filter.'}
                     </td>

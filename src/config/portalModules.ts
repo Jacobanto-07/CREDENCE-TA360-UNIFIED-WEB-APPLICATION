@@ -13,7 +13,6 @@ export const SUPER_ADMIN_NAV_ITEMS: PortalNavItem[] = [
   { id: 'clients', label: 'Clients management', path: '/super-admin/clients' },
   { id: 'recruiters', label: 'Team management', path: '/super-admin/recruiters' },
   { id: 'reports', label: 'Reports', path: '/super-admin/reports' },
-  { id: 'settings', label: 'Platform Settings', path: '/super-admin/settings' },
 ];
 
 export const ADMIN_MANAGER_NAV_ITEMS: PortalNavItem[] = [

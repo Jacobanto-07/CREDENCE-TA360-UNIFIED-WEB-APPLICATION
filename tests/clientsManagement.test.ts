@@ -18,6 +18,11 @@ import {
   validateCompanyLogoFileMeta,
   verifyCompanyLogoMagicBytes,
 } from '../src/utils/companyLogo.ts';
+import {
+  CREDENCE_COMPANY_ID,
+  isCredenceCompanyRecord,
+  LEGACY_DEFAULT_COMPANY_UUID,
+} from '../src/utils/authAccess.ts';
 
 function read(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
@@ -655,10 +660,17 @@ test('Clients sidebar entry sits directly below Offers & Onboarding and is guard
   assert.match(appSrc, /path="clients" element=\{<ClientsPage \/>\}/);
   assert.match(appSrc, /allowedEmails=\{\[CLIENTS_SUPER_ADMIN_EMAIL\]\}/);
 
-  // Client KPI statistics exclude Credence Bright Labs / COMP-DEFAULT
+  // Client list, KPI statistics, search, filters, and details exclude COMP-DEFAULT / Default Organization / Credence Bright Labs
   const clientsSrc = read('src/pages/superAdmin/ClientsPage.tsx');
   assert.match(clientsSrc, /const externalCompanies = useMemo\(\s*\(\) => companies\.filter\(\(c\) => !isCredenceBrightLabs\(c\)\)/);
+  assert.match(clientsSrc, /const detailCompany = useMemo\(\s*\(\) => externalCompanies\.find\(\(c\) => c\.companyId === detailCompanyId\)/);
+  assert.match(clientsSrc, /return externalCompanies\.filter\(\(company\) =>/);
+  assert.match(clientsSrc, /externalCompanies\.length === 0/);
   assert.match(clientsSrc, /const total = externalCompanies\.length/);
+  const authAccessSrc = read('src/utils/authAccess.ts');
+  assert.match(authAccessSrc, /name === 'default organization'/);
+  assert.match(authAccessSrc, /name === 'credence bright labs'/);
+  assert.match(authAccessSrc, /id === CREDENCE_COMPANY_ID/);
   assert.match(clientsSrc, /POC 1 – Head/);
   assert.match(clientsSrc, /POC 2 – Manager/);
   assert.match(clientsSrc, /Office Timings/);
@@ -692,7 +704,8 @@ test('Clients sidebar entry sits directly below Offers & Onboarding and is guard
   assert.match(trackerCtxSrc, /u\.companyId === targetCompanyId && !isSuperAdminRole\(u\.role\)/);
   const recruitersSrc = read('src/pages/admin/RecruitersPage.tsx');
   assert.match(recruitersSrc, /id="team-company-selector"/);
-  assert.match(recruitersSrc, /isReadOnlyClientTeamView/);
+  assert.match(recruitersSrc, /setSelectedCompanyId\(nextCompanyId\)/);
+  assert.ok(!recruitersSrc.includes('isReadOnlyClientTeamView'));
   assert.match(recruitersSrc, /u\.companyId === targetCompanyId && !isSuperAdminRole\(u\.role\)/);
   assert.match(recruitersSrc, /isCredenceInternalUser/);
 });
@@ -2114,9 +2127,212 @@ test('Super Admin Internal Company (COMP-DEFAULT) vs Client View scopes tracker 
     ['ABB Automation Lead']
   );
 
-  // Registered company list remains available for the Client View selector
+  // Registered company list remains available for Internal Company & Client View switcher
   assert.ok(abbState.data.companies.some((c: any) => c.companyId === 'COMP-DEFAULT'));
   assert.ok(abbState.data.companies.some((c: any) => c.companyId === 'COMP-ABB'));
   assert.ok(abbState.data.companies.some((c: any) => c.companyId === 'COMP-INFOTECH'));
+
+  // Clients management & Client View external filter strictly exclude COMP-DEFAULT / Default Organization / Credence Bright Labs
+  assert.equal(isCredenceCompanyRecord({ companyId: CREDENCE_COMPANY_ID, companyName: 'Default Organization' }), true);
+  assert.equal(isCredenceCompanyRecord({ companyId: CREDENCE_COMPANY_ID, companyName: 'Credence Bright Labs' }), true);
+  assert.equal(isCredenceCompanyRecord({ companyId: 'COMP-OTHER', companyName: 'Default Organization' }), true);
+  assert.equal(isCredenceCompanyRecord({ companyId: 'PLATFORM', companyName: 'Platform' }), true);
+  assert.equal(isCredenceCompanyRecord({ companyId: LEGACY_DEFAULT_COMPANY_UUID, companyName: 'Legacy' }), true);
+  assert.equal(isCredenceCompanyRecord({ companyId: 'COMP-ABB', companyName: 'ABB' }), false);
+  assert.equal(isCredenceCompanyRecord({ companyId: 'COMP-INFOTECH', companyName: 'INFOTECH' }), false);
 });
+
+test('Super Admin Team Management: full CRUD across Internal Company and Client View enforces SUPER_ADMIN restriction, sole-Admin guard, and strict separation', () => {
+  const h = createMultiTenantHarness();
+  const saToken = h.bootstrapSuperAdmin('jacoban335@gmail.com');
+  const saRow = (h.masterSs.sheets.get('Tracker_Users') || []).find(
+    (r) => String(r[2] || '').toLowerCase() === 'jacoban335@gmail.com'
+  );
+  const saUser = {
+    userId: String(saRow?.[0] || 'USR-SA-1'),
+    name: String(saRow?.[1] || 'Jacob Super Admin'),
+    email: 'jacoban335@gmail.com',
+  };
+
+  assert.equal(
+    h.callDoPost({
+      action: 'tracker.company.upsert',
+      token: saToken,
+      company: { companyId: 'COMP-ABB', companyName: 'ABB', status: 'Active' },
+    }).success,
+    true
+  );
+
+  // Add Credence internal employee under COMP-DEFAULT
+  const credMgr = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Credence Manager',
+      email: 'mgr@credence.test',
+      role: 'Manager',
+      status: 'Active',
+      companyId: 'COMP-DEFAULT',
+    },
+  });
+  assert.equal(credMgr.success, true, credMgr.message);
+  assert.equal(credMgr.data.user.companyId, 'COMP-DEFAULT');
+  assert.equal(credMgr.data.user.storedRole, 'Manager');
+
+  // Add ABB Admin, Manager, and Recruiter under COMP-ABB
+  const abbAdmin = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'ABB Admin One',
+      email: 'admin1@abb.test',
+      role: 'Admin',
+      status: 'Active',
+      companyId: 'COMP-ABB',
+    },
+  });
+  assert.equal(abbAdmin.success, true, abbAdmin.message);
+  assert.equal(abbAdmin.data.user.storedRole, 'Admin');
+
+  const abbMgr = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'ABB Manager Two',
+      email: 'mgr2@abb.test',
+      role: 'Manager',
+      status: 'Active',
+      companyId: 'COMP-ABB',
+    },
+  });
+  assert.equal(abbMgr.success, true, abbMgr.message);
+
+  const abbRec = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'ABB Recruiter',
+      email: 'rec@abb.test',
+      role: 'Recruiter',
+      status: 'Active',
+      companyId: 'COMP-ABB',
+    },
+  });
+  assert.equal(abbRec.success, true, abbRec.message);
+
+  // Never allow creating or promoting a client account to SUPER_ADMIN, or assigning SUPER_ADMIN to a client company
+  const clientCreateSuper = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Blocked SA',
+      email: 'blocked.sa@abb.test',
+      role: 'SUPER_ADMIN',
+      status: 'Active',
+      companyId: 'COMP-ABB',
+    },
+  });
+  assert.equal(clientCreateSuper.success, false);
+  assert.equal(clientCreateSuper.code, 'FORBIDDEN');
+
+  const clientPromoteSuper = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      userId: abbAdmin.data.user.userId,
+      name: 'ABB Admin One',
+      email: 'admin1@abb.test',
+      role: 'SUPER_ADMIN',
+      status: 'Active',
+      companyId: 'COMP-ABB',
+    },
+  });
+  assert.equal(clientPromoteSuper.success, false);
+  assert.equal(clientPromoteSuper.code, 'FORBIDDEN');
+
+  const assignSaToClient = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      userId: saUser.userId,
+      name: saUser.name,
+      email: saUser.email,
+      role: 'SUPER_ADMIN',
+      status: 'Active',
+      companyId: 'COMP-ABB',
+    },
+  });
+  assert.equal(assignSaToClient.success, false);
+  assert.equal(assignSaToClient.code, 'FORBIDDEN');
+
+  // Edit + Deactivate + Activate + Delete ABB Recruiter cleanly
+  const editRec = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      userId: abbRec.data.user.userId,
+      name: 'ABB Senior Recruiter',
+      email: 'rec@abb.test',
+      role: 'Recruiter',
+      status: 'Inactive',
+      companyId: 'COMP-ABB',
+    },
+  });
+  assert.equal(editRec.success, true, editRec.message);
+  assert.equal(editRec.data.user.status, 'Inactive');
+  assert.equal(editRec.data.user.name, 'ABB Senior Recruiter');
+
+  const reactivateRec = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      userId: abbRec.data.user.userId,
+      name: 'ABB Senior Recruiter',
+      email: 'rec@abb.test',
+      role: 'Recruiter',
+      status: 'Active',
+      companyId: 'COMP-ABB',
+    },
+  });
+  assert.equal(reactivateRec.success, true, reactivateRec.message);
+  assert.equal(reactivateRec.data.user.status, 'Active');
+
+  // Deleting one of two Active ADMIN_MANAGERs succeeds, deleting the sole remaining Active ADMIN_MANAGER is blocked
+  const delMgr = h.callDoPost({
+    action: 'tracker.deleteUser',
+    token: saToken,
+    userId: abbMgr.data.user.userId,
+    companyId: 'COMP-ABB',
+  });
+  assert.equal(delMgr.success, true, delMgr.message);
+
+  const delSoleAdmin = h.callDoPost({
+    action: 'tracker.deleteUser',
+    token: saToken,
+    userId: abbAdmin.data.user.userId,
+    companyId: 'COMP-ABB',
+  });
+  assert.equal(delSoleAdmin.success, false);
+  assert.equal(delSoleAdmin.code, 'VALIDATION_ERROR');
+
+  // Client View and Internal Company remain strictly separated
+  const abbState = h.callDoPost({
+    action: 'tracker.getState',
+    token: saToken,
+    companyId: 'COMP-ABB',
+  });
+  assert.equal(abbState.success, true);
+  assert.ok(abbState.data.users.every((u: any) => u.companyId === 'COMP-ABB' && u.role !== 'SUPER_ADMIN'));
+  assert.ok(!abbState.data.users.some((u: any) => u.email === 'mgr@credence.test'));
+
+  const credState = h.callDoPost({
+    action: 'tracker.getState',
+    token: saToken,
+    companyId: 'COMP-DEFAULT',
+  });
+  assert.equal(credState.success, true);
+  assert.ok(credState.data.users.some((u: any) => u.email === 'mgr@credence.test'));
+  assert.ok(!credState.data.users.some((u: any) => u.companyId === 'COMP-ABB'));
+});
+
 

@@ -1753,6 +1753,12 @@ function handleTrackerUpsertUser_(input, auth) {
     var targetCompanyId = '';
 
     if (existingUser && existingUser.role === TRACKER_ROLES.SUPER_ADMIN) {
+      if (requestedCompanyId && requestedCompanyId !== PLATFORM_COMPANY_ID) {
+        throw trackerError_(
+          'FORBIDDEN',
+          'Super Admin account cannot be assigned to a client or internal company.'
+        );
+      }
       targetCompanyId = PLATFORM_COMPANY_ID;
     } else if (callerRole === TRACKER_ROLES.SUPER_ADMIN) {
       targetCompanyId =
@@ -2404,6 +2410,37 @@ function handleTrackerDeleteUser_(input, auth) {
         'FORBIDDEN',
         'Selected team member does not belong to this organization.'
       );
+    }
+
+    if (
+      targetUser.role === TRACKER_ROLES.ADMIN_MANAGER &&
+      targetUser.status === 'Active' &&
+      targetUser.companyId &&
+      targetUser.companyId !== PLATFORM_COMPANY_ID
+    ) {
+      var remainingActiveAdmins = 0;
+      for (var ar = 1; ar < values.length; ar++) {
+        var checkId = String(values[ar][0] || '').trim();
+        var checkRole = normalizeTrackerRole_(values[ar][3]);
+        var checkStatus = String(values[ar][4] || '').trim();
+        var checkCompanyId =
+          String(values[ar][6] || '').trim() ||
+          (isPhase2MigrationComplete_() ? '' : DEFAULT_COMPANY_ID);
+        if (
+          checkId !== targetUser.userId &&
+          checkCompanyId === targetUser.companyId &&
+          checkRole === TRACKER_ROLES.ADMIN_MANAGER &&
+          checkStatus === 'Active'
+        ) {
+          remainingActiveAdmins += 1;
+        }
+      }
+      if (remainingActiveAdmins === 0) {
+        throw trackerError_(
+          'VALIDATION_ERROR',
+          'At least one Active ADMIN_MANAGER must remain in this organization.'
+        );
+      }
     }
 
     sheet.deleteRow(targetRowIndex);

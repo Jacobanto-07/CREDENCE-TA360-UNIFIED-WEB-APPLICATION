@@ -9,7 +9,6 @@ import type {
   HiringRequirement,
   JdSource,
   MonthlyTarget,
-  PlatformSettingRecord,
   RequirementPriority,
   RequirementStatus,
   TrackerRole,
@@ -553,37 +552,6 @@ export async function provisionCompanyResources(
 
     return updated;
   }
-}
-
-export async function fetchPlatformSettings(
-  token: string
-): Promise<PlatformSettingRecord[]> {
-  if (!token) {
-    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
-  }
-  const remote = await postAppsScriptTracker<{ settings?: PlatformSettingRecord[] }>(
-    'tracker.settings.get',
-    { token }
-  );
-  return Array.isArray(remote.settings) ? remote.settings : [];
-}
-
-export async function upsertPlatformSetting(
-  token: string,
-  setting: {
-    settingKey: string;
-    settingValue: string;
-    description?: string;
-  }
-): Promise<PlatformSettingRecord> {
-  if (!token) {
-    throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
-  }
-  const remote = await postAppsScriptTracker<{ setting: PlatformSettingRecord }>(
-    'tracker.settings.upsert',
-    { token, setting }
-  );
-  return remote.setting;
 }
 
 export async function upsertTrackerUser(

@@ -7,6 +7,7 @@ import {
   Edit3,
   Loader2,
   Plus,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -46,10 +47,9 @@ export function RecruitersPage() {
     state,
     companies,
     selectedCompanyId,
-    isCompanyReadOnly,
+    setSelectedCompanyId,
     refresh,
   } = useTracker();
-  const isReadOnlyClientTeamView = isSuperAdmin && isCompanyReadOnly;
   const location = useLocation();
   const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
 
@@ -92,24 +92,20 @@ export function RecruitersPage() {
     [companyOptions.all]
   );
 
-  const [teamCompanyId, setTeamCompanyId] = useState<string>(() =>
-    selectedCompanyId && selectedCompanyId !== 'ALL'
-      ? selectedCompanyId
-      : credenceCompanyId
-  );
-
-  useEffect(() => {
-    if (!isSuperAdmin) return;
-    if (selectedCompanyId && selectedCompanyId !== 'ALL') {
-      setTeamCompanyId(selectedCompanyId);
-    } else {
-      setTeamCompanyId(credenceCompanyId);
+  const activeTeamCompanyId = useMemo(() => {
+    if (!isSuperAdmin) {
+      return user?.companyId || '';
     }
-  }, [isSuperAdmin, selectedCompanyId, credenceCompanyId]);
-
-  const activeTeamCompanyId = isSuperAdmin
-    ? teamCompanyId || credenceCompanyId
-    : user?.companyId || '';
+    if (selectedCompanyId && selectedCompanyId !== 'ALL') {
+      if (
+        companyOptions.all.length === 0 ||
+        companyOptions.all.some((c) => c.companyId === selectedCompanyId)
+      ) {
+        return selectedCompanyId;
+      }
+    }
+    return credenceCompanyId;
+  }, [isSuperAdmin, user?.companyId, selectedCompanyId, companyOptions.all, credenceCompanyId]);
 
   const activeTeamCompany = useMemo(
     () => companyOptions.all.find((c) => c.companyId === activeTeamCompanyId) ?? null,
@@ -131,7 +127,12 @@ export function RecruitersPage() {
 
   const [teamUsers, setTeamUsers] = useState<TrackerUser[]>([]);
   const [teamRequirements, setTeamRequirements] = useState<HiringRequirement[]>([]);
+  const [superAdminSelfRow, setSuperAdminSelfRow] = useState<TrackerUser | null>(null);
   const [teamLoading, setTeamLoading] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | UserStatus>('ALL');
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingOriginalRole, setEditingOriginalRole] = useState<UpsertUserRole | null>(null);
@@ -148,17 +149,6 @@ export function RecruitersPage() {
     null
   );
 
-  useEffect(() => {
-    if (!isSuperAdmin) return;
-    if (
-      teamCompanyId &&
-      companyOptions.all.length > 0 &&
-      !companyOptions.all.some((c) => c.companyId === teamCompanyId)
-    ) {
-      setTeamCompanyId(credenceCompanyId);
-    }
-  }, [isSuperAdmin, teamCompanyId, companyOptions.all, credenceCompanyId]);
-
   const companiesRef = useRef(companies);
   companiesRef.current = companies;
   const isSelectedCredenceRef = useRef(isSelectedCredence);
@@ -168,7 +158,9 @@ export function RecruitersPage() {
   const filterUsersForCompany = useCallback(
     (users: TrackerUser[], targetCompanyId: string = activeTeamCompanyId) => {
       if (!isSuperAdmin) {
-        return users;
+        return users.filter(
+          (u) => (!targetCompanyId || u.companyId === targetCompanyId) && !isSuperAdminRole(u.role)
+        );
       }
       const isTargetCredence =
         targetCompanyId === activeTeamCompanyId
@@ -223,6 +215,9 @@ export function RecruitersPage() {
     setEmail('');
     setRole('Recruiter');
     setStatus('Active');
+    setSearchQuery('');
+    setRoleFilter('ALL');
+    setStatusFilter('ALL');
     setDeletingUser(null);
     setDeleteError(null);
     setFeedback(null);
@@ -247,15 +242,59 @@ export function RecruitersPage() {
     [isSuperAdmin, teamRequirements, state.requirements]
   );
 
-  const filteredUsers = useMemo(
-    () => filterUsersForCompany(effectiveUsers),
-    [filterUsersForCompany, effectiveUsers]
-  );
+  const scopedCompanyUsers = useMemo(() => {
+    const base = filterUsersForCompany(effectiveUsers, activeTeamCompanyId);
+    if (isSuperAdmin && isSelectedCredence && user) {
+      const hasSuperAdmin = base.some(
+        (u) => isSuperAdminRole(u.role) || u.userId === user.id
+      );
+      if (!hasSuperAdmin) {
+        const selfRecord: TrackerUser = superAdminSelfRow ?? {
+          userId: user.id,
+          name: user.name,
+          email: user.email,
+          role: 'SUPER_ADMIN',
+          storedRole: 'SUPER_ADMIN',
+          status: 'Active',
+          companyId: 'PLATFORM',
+          createdAt: '',
+        };
+        return [selfRecord, ...base];
+      }
+    }
+    return base;
+  }, [filterUsersForCompany, effectiveUsers, activeTeamCompanyId, isSuperAdmin, isSelectedCredence, user, superAdminSelfRow]);
+
+  const filteredUsers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return scopedCompanyUsers.filter((u) => {
+      if (statusFilter !== 'ALL' && u.status !== statusFilter) {
+        return false;
+      }
+      if (roleFilter !== 'ALL') {
+        const userBackendRole = toBackendUserRole(u.storedRole ?? u.role);
+        if (userBackendRole !== roleFilter) {
+          return false;
+        }
+      }
+      if (q) {
+        const roleLabel = getMemberRoleDisplayLabel(u.role, u.storedRole).toLowerCase();
+        if (
+          !u.name.toLowerCase().includes(q) &&
+          !u.email.toLowerCase().includes(q) &&
+          !roleLabel.includes(q)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [scopedCompanyUsers, searchQuery, roleFilter, statusFilter]);
 
   const teamStats = useMemo(() => {
-    const active = filteredUsers.filter((u) => u.status === 'Active').length;
-    return { active, total: filteredUsers.length };
-  }, [filteredUsers]);
+    const active = scopedCompanyUsers.filter((u) => u.status === 'Active').length;
+    return { active, total: scopedCompanyUsers.length };
+  }, [scopedCompanyUsers]);
 
   const assignedCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -268,6 +307,11 @@ export function RecruitersPage() {
     return map;
   }, [effectiveRequirements]);
 
+  function handleCompanySwitch(nextCompanyId: string) {
+    if (!isSuperAdmin || !nextCompanyId) return;
+    setSelectedCompanyId(nextCompanyId);
+  }
+
   function resetForm() {
     setEditingId(null);
     setEditingOriginalRole(null);
@@ -278,7 +322,6 @@ export function RecruitersPage() {
   }
 
   function startEdit(u: TrackerUser) {
-    if (isReadOnlyClientTeamView) return;
     const mapped = toBackendUserRole(u.storedRole ?? u.role);
     const formRole: UpsertUserRole =
       !isSelectedCredence && mapped === 'SUPER_ADMIN' ? 'Admin' : mapped;
@@ -294,7 +337,7 @@ export function RecruitersPage() {
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!token || isReadOnlyClientTeamView) return;
+    if (!token) return;
     setFeedback(null);
 
     if (!name.trim() || !email.trim()) {
@@ -302,17 +345,36 @@ export function RecruitersPage() {
       return;
     }
 
-    const submittedRole: UpsertUserRole =
-      !isSuperAdmin
-        ? 'Recruiter'
-        : !isSelectedCredence && role === 'SUPER_ADMIN'
+    const isEditingSuperAdmin = Boolean(
+      isSuperAdmin && isSelectedCredence && editingId && editingOriginalRole === 'SUPER_ADMIN'
+    );
+
+    const submittedRole: UpsertUserRole = !isSuperAdmin
+      ? 'Recruiter'
+      : isEditingSuperAdmin
+        ? 'SUPER_ADMIN'
+        : role === 'SUPER_ADMIN'
           ? 'Admin'
           : role;
 
+    if (!isSelectedCredence && submittedRole === 'SUPER_ADMIN') {
+      setFeedback({
+        type: 'error',
+        text: 'Client accounts can only use Admin, Manager, or Recruiter roles.',
+      });
+      return;
+    }
+
     const targetCompanyId =
-      isSuperAdmin && submittedRole !== 'SUPER_ADMIN'
-        ? activeTeamCompanyId
-        : undefined;
+      submittedRole !== 'SUPER_ADMIN' ? activeTeamCompanyId : undefined;
+
+    if (submittedRole !== 'SUPER_ADMIN' && (!targetCompanyId || targetCompanyId === 'PLATFORM')) {
+      setFeedback({
+        type: 'error',
+        text: 'Select a valid organization before saving a team member.',
+      });
+      return;
+    }
 
     setSaving(true);
     try {
@@ -321,12 +383,19 @@ export function RecruitersPage() {
         name: name.trim(),
         email: email.trim(),
         role: submittedRole,
-        status,
+        status: isEditingSuperAdmin ? 'Active' : status,
         ...(targetCompanyId ? { companyId: targetCompanyId } : {}),
       });
+      if (submittedRole === 'SUPER_ADMIN') {
+        setSuperAdminSelfRow(res.user);
+      }
       if (isSuperAdmin) {
-        setTeamUsers(filterUsersForCompany(res.state.users));
-        setTeamRequirements(res.state.requirements);
+        if (submittedRole === 'SUPER_ADMIN') {
+          await loadSelectedCompanyTeam(activeTeamCompanyId);
+        } else {
+          setTeamUsers(filterUsersForCompany(res.state.users, activeTeamCompanyId));
+          setTeamRequirements(res.state.requirements);
+        }
       }
       await refresh();
       setFeedback({
@@ -348,14 +417,21 @@ export function RecruitersPage() {
   }
 
   async function handleToggleStatus(u: TrackerUser) {
-    if (!token || isReadOnlyClientTeamView) return;
+    if (!token) return;
     if (isSuperAdminRole(u.role)) return;
 
     const nextStatus: UserStatus = u.status === 'Active' ? 'Inactive' : 'Active';
     const mapped = toBackendUserRole(u.storedRole ?? u.role);
     const memberRole: UpsertUserRole = mapped === 'SUPER_ADMIN' ? 'Admin' : mapped;
-    const targetCompanyId =
-      isSuperAdmin && u.companyId !== 'PLATFORM' ? activeTeamCompanyId : undefined;
+    const targetCompanyId = activeTeamCompanyId || u.companyId;
+
+    if (!targetCompanyId || targetCompanyId === 'PLATFORM') {
+      setFeedback({
+        type: 'error',
+        text: 'Select a valid organization before updating member status.',
+      });
+      return;
+    }
 
     setBusyUserId(u.userId);
     setFeedback(null);
@@ -364,12 +440,12 @@ export function RecruitersPage() {
         userId: u.userId,
         name: u.name,
         email: u.email,
-        role: memberRole,
+        role: !isSuperAdmin ? 'Recruiter' : memberRole,
         status: nextStatus,
-        ...(targetCompanyId ? { companyId: targetCompanyId } : {}),
+        companyId: targetCompanyId,
       });
       if (isSuperAdmin) {
-        setTeamUsers(filterUsersForCompany(res.state.users));
+        setTeamUsers(filterUsersForCompany(res.state.users, activeTeamCompanyId));
         setTeamRequirements(res.state.requirements);
       }
       await refresh();
@@ -389,20 +465,18 @@ export function RecruitersPage() {
   }
 
   async function handleDeleteConfirm() {
-    if (!token || !deletingUser || isReadOnlyClientTeamView) return;
+    if (!token || !deletingUser) return;
     setDeleting(true);
     setDeleteError(null);
     try {
-      const targetCompanyId = isSuperAdmin
-        ? activeTeamCompanyId
-        : deletingUser.companyId;
+      const targetCompanyId = activeTeamCompanyId || deletingUser.companyId;
       const res = await deleteTrackerUser(token, deletingUser.userId, targetCompanyId);
       if (isSuperAdmin) {
         if (res.state) {
-          setTeamUsers(filterUsersForCompany(res.state.users));
+          setTeamUsers(filterUsersForCompany(res.state.users, activeTeamCompanyId));
           setTeamRequirements(res.state.requirements);
         } else {
-          await loadSelectedCompanyTeam();
+          await loadSelectedCompanyTeam(activeTeamCompanyId);
         }
       }
       await refresh();
@@ -418,6 +492,8 @@ export function RecruitersPage() {
       setDeleting(false);
     }
   }
+
+  const editingSuperAdminAccount = Boolean(editingId && editingOriginalRole === 'SUPER_ADMIN');
 
   return (
     <div className="space-y-6">
@@ -437,35 +513,28 @@ export function RecruitersPage() {
             {isSuperAdmin
               ? isSelectedCredence
                 ? `Managing Credence Bright Labs internal employees (${activeTeamCompanyId}) · ${teamStats.active} active / ${teamStats.total} total.`
-                : isReadOnlyClientTeamView
-                  ? `Viewing ${displayedCompanyName} (${activeTeamCompanyId}) team in read-only Client View · ${teamStats.active} active / ${teamStats.total} total.`
-                  : `Managing ${displayedCompanyName} (${activeTeamCompanyId}) · ${teamStats.active} active / ${teamStats.total} total. Every member added or updated here is assigned to this company.`
-              : `Manage active team members for your organization · ${teamStats.active} active / ${teamStats.total} total.`}
+                : `Managing ${displayedCompanyName} (${activeTeamCompanyId}) · ${teamStats.active} active / ${teamStats.total} total. Actions apply strictly to this client company.`
+              : `Manage active recruiters for your organization · ${teamStats.active} active / ${teamStats.total} total.`}
           </p>
         </div>
 
         {isSuperAdmin && (
-          <div className="flex items-center gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 shadow-xs shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 shadow-xs max-w-full">
             <Building2 className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
             <label
               htmlFor="team-company-selector"
               className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap"
             >
-              Company
+              Scope
             </label>
             <select
               id="team-company-selector"
               value={activeTeamCompanyId}
-              disabled={isReadOnlyClientTeamView}
-              title={
-                isReadOnlyClientTeamView
-                  ? 'Company scope is locked to the active Client View in the top bar'
-                  : 'Select company team directory'
-              }
-              onChange={(e) => setTeamCompanyId(e.target.value)}
-              className="min-h-[34px] max-w-[220px] sm:max-w-[260px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-800 dark:text-slate-100 disabled:bg-slate-100 dark:disabled:bg-slate-900 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+              title="Switch between Credence Internal Company and Client View"
+              onChange={(e) => handleCompanySwitch(e.target.value)}
+              className="min-h-[34px] max-w-[220px] sm:max-w-[260px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
             >
-              <optgroup label="Credence Internal">
+              <optgroup label="Internal Company">
                 {companyOptions.internal.map((company) => (
                   <option key={company.companyId} value={company.companyId}>
                     {company.companyName} (Internal)
@@ -473,7 +542,7 @@ export function RecruitersPage() {
                 ))}
               </optgroup>
               {companyOptions.clients.length > 0 && (
-                <optgroup label="Client Companies">
+                <optgroup label="Client View">
                   {companyOptions.clients.map((company) => (
                     <option key={company.companyId} value={company.companyId}>
                       {company.companyName}
@@ -487,14 +556,6 @@ export function RecruitersPage() {
         )}
       </div>
 
-      {isReadOnlyClientTeamView ? (
-        <div
-          role="status"
-          className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-950 dark:text-amber-100"
-        >
-          Read-only Client View is active for {displayedCompanyName}. Team members cannot be added, edited, or deleted during client inspection.
-        </div>
-      ) : (
       <section
         aria-label={editingId ? 'Edit team member' : 'Add team member'}
         className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6"
@@ -503,14 +564,16 @@ export function RecruitersPage() {
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
               {editingId
-                ? 'Edit Team Member'
+                ? `Edit Team Member — ${displayedCompanyName}`
                 : isSuperAdmin
                   ? `Add Member to ${displayedCompanyName}`
                   : 'Add Recruiter'}
             </h2>
-            {isSuperAdmin && !isSelectedCredence && (
+            {isSuperAdmin && (
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Client accounts support Admin, Manager, and Recruiter roles only.
+                {isSelectedCredence
+                  ? 'Internal Credence directory — supports Admin, Manager, and Recruiter roles (Super Admin cannot be assigned to external clients).'
+                  : `Client team for ${displayedCompanyName} — supports Admin, Manager, and Recruiter roles only.`}
               </p>
             )}
           </div>
@@ -585,9 +648,9 @@ export function RecruitersPage() {
             <select
               id="user-role"
               value={role}
-              disabled={Boolean(editingId && editingOriginalRole === 'SUPER_ADMIN')}
+              disabled={editingSuperAdminAccount}
               onChange={(e) => setRole(e.target.value as UpsertUserRole)}
-              className="w-full min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:bg-slate-100 dark:disabled:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+              className="w-full min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:bg-slate-100 dark:disabled:bg-slate-900 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
             >
               <option value="Recruiter">Recruiter</option>
               {isSuperAdmin && <option value="Manager">Manager</option>}
@@ -595,7 +658,7 @@ export function RecruitersPage() {
               {isSuperAdmin && isSelectedCredence && (
                 <option
                   value="SUPER_ADMIN"
-                  disabled={!editingId || editingOriginalRole !== 'SUPER_ADMIN'}
+                  disabled={!editingSuperAdminAccount}
                 >
                   Super Admin (SUPER_ADMIN)
                 </option>
@@ -610,8 +673,9 @@ export function RecruitersPage() {
             <select
               id="user-status"
               value={status}
+              disabled={editingSuperAdminAccount}
               onChange={(e) => setStatus(e.target.value as UserStatus)}
-              className="w-full min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+              className="w-full min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:bg-slate-100 dark:disabled:bg-slate-900 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
             >
               <option value="Active">Active</option>
               <option value="Inactive">Inactive</option>
@@ -628,155 +692,299 @@ export function RecruitersPage() {
             ) : (
               <Plus className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{editingId ? 'Update' : 'Add Member'}</span>
+            <span>{editingId ? 'Update Member' : 'Add Member'}</span>
           </button>
         </form>
       </section>
-      )}
 
       <section
         aria-label="Team members table"
         className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
       >
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 text-xs font-medium text-slate-500 dark:text-slate-400">
-                <th className="py-3 px-6">Name</th>
-                <th className="py-3 px-4">Role</th>
-                {isSuperAdmin && <th className="py-3 px-4">Company</th>}
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">Active Reqs</th>
-                <th className="py-3 px-6 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-              {teamLoading ? (
-                <tr>
-                  <td
-                    colSpan={isSuperAdmin ? 6 : 5}
-                    className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      <span>Loading team members...</span>
-                    </span>
-                  </td>
-                </tr>
-              ) : filteredUsers.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={isSuperAdmin ? 6 : 5}
-                    className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400"
-                  >
-                    {isSuperAdmin
-                      ? isSelectedCredence
-                        ? 'No Credence internal team members found.'
-                        : isReadOnlyClientTeamView
-                          ? `No team members assigned to ${displayedCompanyName} yet.`
-                          : `No team members assigned to ${displayedCompanyName} yet. Add an Admin, Manager, or Recruiter above.`
-                      : 'No team members found for this organization.'}
-                  </td>
-                </tr>
-              ) : (
-                filteredUsers.map((u) => (
-                  <tr key={u.userId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
-                    <td className="py-3.5 px-6">
-                      <p className="font-medium text-slate-900 dark:text-slate-100">{u.name}</p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">{u.email}</p>
-                    </td>
-                    <td className="py-3.5 px-4 text-xs font-medium text-slate-700 dark:text-slate-300">
-                      {getMemberRoleDisplayLabel(u.role, u.storedRole)}
-                    </td>
-                    {isSuperAdmin && (
-                      <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                        {u.companyId === 'PLATFORM'
-                          ? 'Platform'
-                          : (u.companyId ? companyNameMap.get(u.companyId) : undefined) ??
-                            u.companyId ??
-                            '—'}
-                      </td>
-                    )}
-                    <td className="py-3.5 px-4 text-xs font-medium">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {isSuperAdmin
+                ? isSelectedCredence
+                  ? 'Credence Bright Labs Directory'
+                  : `${displayedCompanyName} Team Directory`
+                : 'Organization Team'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+              Showing {filteredUsers.length} of {scopedCompanyUsers.length} · {teamStats.active} active
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search
+                className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+              <label htmlFor="team-search" className="sr-only">
+                Search team members
+              </label>
+              <input
+                id="team-search"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search name or email..."
+                className="w-44 sm:w-52 min-h-[34px] rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 pl-8 pr-2.5 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+              />
+            </div>
+
+            <label htmlFor="team-role-filter" className="sr-only">
+              Filter by role
+            </label>
+            <select
+              id="team-role-filter"
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value)}
+              className="min-h-[34px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="ALL">All Roles</option>
+              {isSuperAdmin && isSelectedCredence && (
+                <option value="SUPER_ADMIN">Super Admin</option>
+              )}
+              <option value="Admin">Admin</option>
+              <option value="Manager">Manager</option>
+              <option value="Recruiter">Recruiter</option>
+            </select>
+
+            <label htmlFor="team-status-filter" className="sr-only">
+              Filter by status
+            </label>
+            <select
+              id="team-status-filter"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'ALL' | UserStatus)}
+              className="min-h-[34px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="ALL">All Status</option>
+              <option value="Active">Active</option>
+              <option value="Inactive">Inactive</option>
+            </select>
+          </div>
+        </div>
+
+        {teamLoading ? (
+          <div className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <span>Loading team members...</span>
+            </span>
+          </div>
+        ) : filteredUsers.length === 0 ? (
+          <div className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400">
+            {scopedCompanyUsers.length === 0
+              ? isSuperAdmin
+                ? isSelectedCredence
+                  ? 'No Credence internal team members found.'
+                  : `No team members assigned to ${displayedCompanyName} yet. Add an Admin, Manager, or Recruiter above.`
+                : 'No team members found for this organization.'
+              : 'No team members match the current search or filters.'}
+          </div>
+        ) : (
+          <>
+            <div className="hidden md:block">
+              <table className="w-full table-fixed text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <th className="w-[34%] py-3 px-4">Member</th>
+                    <th className="w-[14%] py-3 px-3">Role</th>
+                    <th className="w-[11%] py-3 px-3">Status</th>
+                    <th className="w-[11%] py-3 px-3 text-right">Active Reqs</th>
+                    <th className="w-[30%] py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                  {filteredUsers.map((u) => {
+                    const targetCanonicalRole = normalizeAuthRole(u.role);
+                    const isTargetSuperAdmin = targetCanonicalRole === 'SUPER_ADMIN';
+                    const isSelf = user?.id === u.userId;
+                    const isBusy = busyUserId === u.userId;
+                    const canManageRow =
+                      isSuperAdmin ||
+                      (isAdminManagerRole(user?.role) && isRecruiterRole(u.role));
+
+                    return (
+                      <tr key={u.userId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                        <td className="py-3 px-4 min-w-0">
+                          <p
+                            className="font-medium text-slate-900 dark:text-slate-100 truncate"
+                            title={u.name}
+                          >
+                            {u.name}
+                          </p>
+                          <p
+                            className="text-xs text-slate-500 dark:text-slate-400 truncate"
+                            title={u.email}
+                          >
+                            {u.email}
+                          </p>
+                        </td>
+                        <td className="py-3 px-3 text-xs font-medium text-slate-700 dark:text-slate-300">
+                          <span className="truncate block">
+                            {getMemberRoleDisplayLabel(u.role, u.storedRole)}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-xs font-medium">
+                          <span
+                            className={
+                              u.status === 'Active'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }
+                          >
+                            {u.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                          {isRecruiterRole(u.role) ? (assignedCounts.get(u.userId) ?? 0) : '—'}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {!canManageRow ? (
+                            <span className="text-xs text-slate-400 dark:text-slate-500">
+                              Protected
+                            </span>
+                          ) : (
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => startEdit(u)}
+                                className="min-h-[32px] px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-60"
+                              >
+                                <Edit3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span>Edit</span>
+                              </button>
+                              {!isTargetSuperAdmin && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleToggleStatus(u)}
+                                  className="min-h-[32px] px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap disabled:opacity-60"
+                                >
+                                  {u.status === 'Active' ? 'Deactivate' : 'Activate'}
+                                </button>
+                              )}
+                              {isAdmin && !isTargetSuperAdmin && !isSelf && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setDeleteError(null);
+                                    setDeletingUser(u);
+                                  }}
+                                  className="min-h-[32px] px-2.5 py-1 rounded-md border border-red-200 dark:border-red-900/40 bg-white dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-medium text-red-700 dark:text-red-400 inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-60"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span>Delete</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+              {filteredUsers.map((u) => {
+                const targetCanonicalRole = normalizeAuthRole(u.role);
+                const isTargetSuperAdmin = targetCanonicalRole === 'SUPER_ADMIN';
+                const isSelf = user?.id === u.userId;
+                const isBusy = busyUserId === u.userId;
+                const canManageRow =
+                  isSuperAdmin ||
+                  (isAdminManagerRole(user?.role) && isRecruiterRole(u.role));
+
+                return (
+                  <div key={u.userId} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {u.name}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {u.email}
+                        </p>
+                      </div>
                       <span
-                        className={
+                        className={`text-xs font-medium shrink-0 ${
                           u.status === 'Active'
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : 'text-slate-500 dark:text-slate-400'
-                        }
+                        }`}
                       >
                         {u.status}
                       </span>
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                      {isRecruiterRole(u.role) ? (assignedCounts.get(u.userId) ?? 0) : '—'}
-                    </td>
-                    <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                      {(() => {
-                        const targetCanonicalRole = normalizeAuthRole(u.role);
-                        const isTargetSuperAdmin = targetCanonicalRole === 'SUPER_ADMIN';
-                        const isSelf = user?.id === u.userId;
-                        const isBusy = busyUserId === u.userId;
-                        const canManageRow =
-                          !isReadOnlyClientTeamView &&
-                          (isSuperAdmin ||
-                            (isAdminManagerRole(user?.role) && isRecruiterRole(u.role)));
-                        if (!canManageRow) {
-                          return (
-                            <span className="text-xs text-slate-400">
-                              {isReadOnlyClientTeamView ? 'Read-only' : 'Protected'}
-                            </span>
-                          );
-                        }
-                        return (
-                          <div className="inline-flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => startEdit(u)}
-                              className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 disabled:opacity-60"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Edit</span>
-                            </button>
-                            {!isTargetSuperAdmin && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleToggleStatus(u)}
-                                className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-60"
-                              >
-                                {u.status === 'Active' ? 'Deactivate' : 'Activate'}
-                              </button>
-                            )}
-                            {isAdmin && !isTargetSuperAdmin && !isSelf && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  setDeleteError(null);
-                                  setDeletingUser(u);
-                                }}
-                                className="min-h-[34px] px-2.5 py-1 rounded-md border border-red-200 dark:border-red-900/40 bg-white dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-medium text-red-700 dark:text-red-400 inline-flex items-center gap-1 disabled:opacity-60"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Delete</span>
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
+                        {getMemberRoleDisplayLabel(u.role, u.storedRole)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        Active Reqs:{' '}
+                        {isRecruiterRole(u.role) ? (assignedCounts.get(u.userId) ?? 0) : '—'}
+                      </span>
+                    </div>
+
+                    {!canManageRow ? (
+                      <p className="text-xs text-slate-400 dark:text-slate-500">Protected</p>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => startEdit(u)}
+                          className="min-h-[36px] px-3 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 disabled:opacity-60"
+                        >
+                          <Edit3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                        {!isTargetSuperAdmin && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleToggleStatus(u)}
+                            className="min-h-[36px] px-3 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-60"
+                          >
+                            {u.status === 'Active' ? 'Deactivate' : 'Activate'}
+                          </button>
+                        )}
+                        {isAdmin && !isTargetSuperAdmin && !isSelf && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeletingUser(u);
+                            }}
+                            className="min-h-[36px] px-3 py-1 rounded-md border border-red-200 dark:border-red-900/40 bg-white dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-medium text-red-700 dark:text-red-400 inline-flex items-center gap-1 disabled:opacity-60"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
       </section>
 
       <DeleteConfirmModal
-        isOpen={Boolean(deletingUser && isAdmin && !isReadOnlyClientTeamView)}
+        isOpen={Boolean(deletingUser && isAdmin)}
         title="Delete Team Member"
         itemLabel={deletingUser?.name ?? ''}
         itemMeta={

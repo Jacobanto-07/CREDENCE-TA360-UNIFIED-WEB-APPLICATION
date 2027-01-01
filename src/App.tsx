@@ -16,7 +16,6 @@ import { RecruitersPage } from './pages/admin/RecruitersPage';
 import { RequirementFormPage } from './pages/admin/RequirementFormPage';
 import { RequirementsPage } from './pages/admin/RequirementsPage';
 import { ClientsPage } from './pages/superAdmin/ClientsPage';
-import { PlatformSettingsPage } from './pages/superAdmin/PlatformSettingsPage';
 import { LoginPage } from './pages/LoginPage';
 import { OAuthCalendarCallbackPage } from './pages/OAuthCalendarCallbackPage';
 import { PublicRegistrationPage } from './pages/PublicRegistrationPage';
@@ -87,7 +86,6 @@ export default function App() {
                 </Route>
                 <Route path="recruiters" element={<RecruitersPage />} />
                 <Route path="reports" element={<ReportsPage />} />
-                <Route path="settings" element={<PlatformSettingsPage />} />
                 <Route path="*" element={<Navigate to="/super-admin" replace />} />
               </Route>
             </Route>

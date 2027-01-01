@@ -61,7 +61,7 @@ test('Role navigation menus expose SUPER_ADMIN, ADMIN_MANAGER, and RECRUITER wit
   assert.equal(MANAGER_NAV_ITEMS, ADMIN_MANAGER_NAV_ITEMS);
   assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/clients'));
   assert.ok(!SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/companies'));
-  assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/settings'));
+  assert.ok(!SUPER_ADMIN_NAV_ITEMS.some((i) => i.id === 'settings' || i.path === '/super-admin/settings' || /Platform Settings/i.test(i.label)));
   assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.path === '/super-admin/offers-onboarding'));
   assert.ok(ADMIN_MANAGER_NAV_ITEMS.some((i) => i.path === '/manager/offers-onboarding'));
   assert.ok(!ADMIN_MANAGER_NAV_ITEMS.some((i) => i.id === 'clients'));
@@ -88,6 +88,9 @@ test('App.tsx mounts /super-admin, /manager, and /recruiter portals with canonic
   assert.match(app, /path="offers-onboarding" element=\{<OffersOnboardingPage mode="recruiter" \/>\}/);
   assert.match(app, /path="companies" element=\{<Navigate to="\/super-admin\/clients" replace \/>\}/);
   assert.ok(!app.includes('CompaniesPage'));
+  assert.ok(!app.includes('PlatformSettingsPage'));
+  assert.ok(!app.includes('path="settings"'));
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/pages/superAdmin/PlatformSettingsPage.tsx')), false);
 });
 
 test('Shared pages and widgets avoid hardcoded /admin links so SUPER_ADMIN and ADMIN_MANAGER stay in their own portals', () => {
@@ -129,7 +132,10 @@ test('Company selector scope flows to dashboard widgets, requirement creation, a
   const recruitersPage = read('src/pages/admin/RecruitersPage.tsx');
   assert.match(recruitersPage, /Team management/);
   assert.match(recruitersPage, /id="team-company-selector"/);
-  assert.match(recruitersPage, /isReadOnlyClientTeamView/);
+  assert.match(recruitersPage, /setSelectedCompanyId\(nextCompanyId\)/);
+  assert.ok(!recruitersPage.includes('isReadOnlyClientTeamView'));
+  assert.ok(!recruitersPage.includes('overflow-x-auto'));
+  assert.match(recruitersPage, /table-fixed/);
   assert.match(recruitersPage, /isCredenceInternalUser/);
   assert.match(recruitersPage, /u\.companyId === targetCompanyId && !isSuperAdminRole\(u\.role\)/);
   assert.match(recruitersPage, /fetchTrackerState\(token, targetCompanyId\)/);
@@ -196,7 +202,6 @@ test('Super Admin company inspection enforces read-only guards across shared por
     'src/pages/admin/AdminDashboardPage.tsx',
     'src/pages/admin/RequirementsPage.tsx',
     'src/pages/admin/RequirementFormPage.tsx',
-    'src/pages/admin/RecruitersPage.tsx',
     'src/pages/shared/RequirementDetailsPage.tsx',
     'src/pages/shared/ProfileSubmissionsPage.tsx',
     'src/pages/shared/InterviewsAutomationPage.tsx',
