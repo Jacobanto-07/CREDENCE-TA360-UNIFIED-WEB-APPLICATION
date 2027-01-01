@@ -214,11 +214,12 @@ function setupInterviewAutomationSheets_(optSpreadsheet) {
   ensureTrackerSheet_(ss, IA_SHEET_NAMES.CONVERSATIONS, IA_HEADERS.CONVERSATIONS);
   ensureTrackerSheet_(ss, IA_SHEET_NAMES.COMM_LOGS, IA_HEADERS.COMM_LOGS);
 
-  if (rulesSheet.getLastRow() <= 1) {
+  if (rulesSheet.getLastRow() <= 1 && IA_DEFAULT_RULES.length > 0) {
     var now = new Date().toISOString();
+    var ruleRows = [];
     for (var i = 0; i < IA_DEFAULT_RULES.length; i++) {
       var r = IA_DEFAULT_RULES[i];
-      rulesSheet.appendRow([
+      ruleRows.push([
         r.ruleId,
         r.stage,
         r.delayMinutes,
@@ -231,6 +232,7 @@ function setupInterviewAutomationSheets_(optSpreadsheet) {
         DEFAULT_COMPANY_ID,
       ]);
     }
+    rulesSheet.getRange(2, 1, ruleRows.length, IA_HEADERS.FOLLOWUP_RULES.length).setValues(ruleRows);
   }
 }
 
@@ -466,6 +468,7 @@ function iaLegacyCompanyFallback_() {
 }
 
 function readCalendarMetaRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -616,9 +619,8 @@ function iaMaskEmailIfExternal_(auth, ownerCompanyId, email) {
   return '';
 }
 
-function handleIaGetCalendarStatus_(auth) {
-  var ss = getTrackerSpreadsheet_();
-  setupInterviewAutomationSheets_(ss);
+function handleIaGetCalendarStatus_(auth, optMasterSs) {
+  var ss = optMasterSs || getTrackerSpreadsheet_();
   var metaSheet = ss.getSheetByName(IA_SHEET_NAMES.CALENDAR_META);
   var rows = readCalendarMetaRows_(metaSheet).filter(function (row) {
     return row.userId === auth.userId;
@@ -1371,7 +1373,6 @@ function handleIaListSchedules_(body, auth) {
   var schedules = [];
   for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
     var tenantSs = scopeInfo.spreadsheets[si];
-    setupInterviewAutomationSheets_(tenantSs);
     schedules = schedules.concat(readIaScheduleRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.SCHEDULES)));
   }
 
@@ -1397,7 +1398,7 @@ function handleIaListSchedules_(body, auth) {
     return String(a.startTimeIso || '').localeCompare(String(b.startTimeIso || ''));
   });
 
-  var calStatus = handleIaGetCalendarStatus_(auth);
+  var calStatus = handleIaGetCalendarStatus_(auth, masterSs);
   return {
     schedules: schedules,
     calendarConnection: calStatus.connection,
@@ -3091,21 +3092,25 @@ function handleIaFollowupOverview_(body, auth) {
   var logs = [];
   var profiles = [];
 
-  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
-    var tenantSs = scopeInfo.spreadsheets[si];
-    setupInterviewAutomationSheets_(tenantSs);
-    rules = rules.concat(readIaFollowupRulesRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES)));
-    consents = consents.concat(readIaConsentRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.CONSENTS)));
-    conversations = conversations.concat(readIaConversationRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.CONVERSATIONS)));
-    logs = logs.concat(readIaCommLogRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.COMM_LOGS)));
-    var pSheet = ensureTrackerSheet_(tenantSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    profiles = profiles.concat(readProfileSubmissionRows_(pSheet));
-  }
-
   var isOverviewRecruiter =
     typeof isRecruiterRole_ === 'function'
       ? isRecruiterRole_(auth.role)
       : auth.role === 'RECRUITER';
+  var needsProfilesForFilter = Boolean(companyScope || isOverviewRecruiter);
+
+  for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
+    var tenantSs = scopeInfo.spreadsheets[si];
+    rules = rules.concat(readIaFollowupRulesRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.FOLLOWUP_RULES)));
+    consents = consents.concat(readIaConsentRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.CONSENTS)));
+    conversations = conversations.concat(readIaConversationRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.CONVERSATIONS)));
+    logs = logs.concat(readIaCommLogRows_(tenantSs.getSheetByName(IA_SHEET_NAMES.COMM_LOGS)));
+    if (needsProfilesForFilter) {
+      var pSheet = tenantSs.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
+      if (pSheet) {
+        profiles = profiles.concat(readProfileSubmissionRows_(pSheet));
+      }
+    }
+  }
 
   if (companyScope) {
     rules = rules.filter(function (r) {
@@ -4020,6 +4025,7 @@ function renderTemplate_(template, vars) {
 }
 
 function readIaScheduleRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -4122,6 +4128,7 @@ function iaScheduleToRow_(s) {
 }
 
 function readIaFollowupRulesRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -4160,6 +4167,7 @@ function iaRuleToRow_(r) {
 }
 
 function readIaConsentRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -4198,6 +4206,7 @@ function iaConsentToRow_(c) {
 }
 
 function readIaConversationRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -4250,6 +4259,7 @@ function iaConversationToRow_(c) {
 }
 
 function readIaCommLogRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {

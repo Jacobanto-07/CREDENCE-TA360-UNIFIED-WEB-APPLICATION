@@ -26,7 +26,6 @@ import {
   completeInterviewSchedule,
   createInterviewSchedule,
   disconnectCalendarProvider,
-  fetchCalendarStatus,
   fetchFollowupOverview,
   fetchInterviewSchedules,
   generateInterviewMeetLink,
@@ -134,18 +133,17 @@ export function InterviewsAutomationPage({ mode }: InterviewsAutomationPageProps
     setLoading(true);
     setError(null);
     try {
-      const [profilesRes, schedRes, calRes, fuRes] = await Promise.all([
+      const [profilesRes, schedRes, fuRes] = await Promise.all([
         fetchProfileSubmissions(token, companyScopeFilter ? { companyId: companyScopeFilter } : {}),
         fetchInterviewSchedules(token, undefined, companyScopeFilter),
-        fetchCalendarStatus(token),
         fetchFollowupOverview(token, undefined, companyScopeFilter),
       ]);
       setCandidates(profilesRes);
       setSchedules(schedRes.schedules);
-      setCalendarConnection(calRes.connection);
-      setMasterCalendarAvailable(Boolean(calRes.masterCalendarAvailable ?? schedRes.masterCalendarAvailable));
-      setEffectiveCalendarLabel(calRes.effectiveCalendarLabel || schedRes.effectiveCalendarLabel || '');
-      setCapabilities(calRes.capabilities);
+      setCalendarConnection(schedRes.calendarConnection);
+      setMasterCalendarAvailable(Boolean(schedRes.masterCalendarAvailable));
+      setEffectiveCalendarLabel(schedRes.effectiveCalendarLabel || '');
+      setCapabilities(schedRes.capabilities);
       setFollowupOverview(fuRes);
     } catch (err) {
       if (isSessionInvalidError(err)) {

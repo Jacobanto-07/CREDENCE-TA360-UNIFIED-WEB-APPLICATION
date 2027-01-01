@@ -1,3 +1,4 @@
+import { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
 import {
   CLIENTS_SUPER_ADMIN_EMAIL,
@@ -11,22 +12,82 @@ import { ManagerLayout } from './layouts/ManagerLayout';
 import { PublicRegistrationLayout } from './layouts/PublicRegistrationLayout';
 import { RecruiterLayout } from './layouts/RecruiterLayout';
 import { SuperAdminLayout } from './layouts/SuperAdminLayout';
-import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
-import { RecruitersPage } from './pages/admin/RecruitersPage';
-import { RequirementFormPage } from './pages/admin/RequirementFormPage';
-import { RequirementsPage } from './pages/admin/RequirementsPage';
-import { ClientsPage } from './pages/superAdmin/ClientsPage';
 import { LoginPage } from './pages/LoginPage';
-import { OAuthCalendarCallbackPage } from './pages/OAuthCalendarCallbackPage';
-import { PublicRegistrationPage } from './pages/PublicRegistrationPage';
-import { RecruiterDashboardPage } from './pages/recruiter/RecruiterDashboardPage';
-import { RecruiterRequirementsPage } from './pages/recruiter/RecruiterRequirementsPage';
-import { InterviewsAutomationPage } from './pages/shared/InterviewsAutomationPage';
-import { OffersOnboardingPage } from './pages/shared/OffersOnboardingPage';
-import { ProfileSubmissionsPage } from './pages/shared/ProfileSubmissionsPage';
-import { ReportsPage } from './pages/shared/ReportsPage';
-import { RequirementDetailsPage } from './pages/shared/RequirementDetailsPage';
-import { UnauthorizedPage } from './pages/UnauthorizedPage';
+
+const AdminDashboardPage = lazy(() =>
+  import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }))
+);
+const RecruitersPage = lazy(() =>
+  import('./pages/admin/RecruitersPage').then((m) => ({ default: m.RecruitersPage }))
+);
+const RequirementFormPage = lazy(() =>
+  import('./pages/admin/RequirementFormPage').then((m) => ({ default: m.RequirementFormPage }))
+);
+const RequirementsPage = lazy(() =>
+  import('./pages/admin/RequirementsPage').then((m) => ({ default: m.RequirementsPage }))
+);
+const ClientsPage = lazy(() =>
+  import('./pages/superAdmin/ClientsPage').then((m) => ({ default: m.ClientsPage }))
+);
+const OAuthCalendarCallbackPage = lazy(() =>
+  import('./pages/OAuthCalendarCallbackPage').then((m) => ({
+    default: m.OAuthCalendarCallbackPage,
+  }))
+);
+const PublicRegistrationPage = lazy(() =>
+  import('./pages/PublicRegistrationPage').then((m) => ({ default: m.PublicRegistrationPage }))
+);
+const RecruiterDashboardPage = lazy(() =>
+  import('./pages/recruiter/RecruiterDashboardPage').then((m) => ({
+    default: m.RecruiterDashboardPage,
+  }))
+);
+const RecruiterRequirementsPage = lazy(() =>
+  import('./pages/recruiter/RecruiterRequirementsPage').then((m) => ({
+    default: m.RecruiterRequirementsPage,
+  }))
+);
+const InterviewsAutomationPage = lazy(() =>
+  import('./pages/shared/InterviewsAutomationPage').then((m) => ({
+    default: m.InterviewsAutomationPage,
+  }))
+);
+const OffersOnboardingPage = lazy(() =>
+  import('./pages/shared/OffersOnboardingPage').then((m) => ({
+    default: m.OffersOnboardingPage,
+  }))
+);
+const ProfileSubmissionsPage = lazy(() =>
+  import('./pages/shared/ProfileSubmissionsPage').then((m) => ({
+    default: m.ProfileSubmissionsPage,
+  }))
+);
+const ReportsPage = lazy(() =>
+  import('./pages/shared/ReportsPage').then((m) => ({ default: m.ReportsPage }))
+);
+const RequirementDetailsPage = lazy(() =>
+  import('./pages/shared/RequirementDetailsPage').then((m) => ({
+    default: m.RequirementDetailsPage,
+  }))
+);
+const UnauthorizedPage = lazy(() =>
+  import('./pages/UnauthorizedPage').then((m) => ({ default: m.UnauthorizedPage }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div
+      className="flex min-h-[40vh] items-center justify-center p-6 text-sm text-slate-500"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="flex items-center gap-2.5">
+        <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-indigo-600" />
+        <span>Loading view...</span>
+      </div>
+    </div>
+  );
+}
 
 function RootEntryRoute() {
   const [searchParams] = useSearchParams();
@@ -47,7 +108,8 @@ export default function App() {
       <RouteSeoManager />
       <AuthProvider>
         <TrackerProvider>
-          <Routes>
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Routes>
             {/* Root redirects to /login unless legacy ?companyId=COMPANY_ID registration param is present */}
             <Route element={<RootEntryRoute />}>
               <Route path="/" element={<PublicRegistrationPage />} />
@@ -145,7 +207,8 @@ export default function App() {
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+            </Routes>
+          </Suspense>
         </TrackerProvider>
       </AuthProvider>
     </BrowserRouter>

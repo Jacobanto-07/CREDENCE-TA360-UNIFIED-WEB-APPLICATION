@@ -753,13 +753,56 @@ function ensureResumeHeaders_(sheet) {
   }
 }
 
-function loadCompanyLogoDataUri_(company) {
-  if (!company.logoFileId) return '';
+const COMPANY_DETAILS_CACHE_TTL_SECONDS = 21600;
+const COMPANY_DETAILS_CACHE_MAX_BYTES = 95000;
+
+function getCompanyDetailsCacheKey_(companyId) {
+  return 'COMPANY_DETAILS_V1:' + String(companyId || '').trim();
+}
+
+function getCompanyMetaCacheKey_(companyId) {
+  return 'COMPANY_META_V1:' + String(companyId || '').trim();
+}
+
+function invalidateCompanyDetailsCache_(companyId) {
+  const cleanId = String(companyId || '').trim();
+  if (!cleanId) return;
+  if (typeof CacheService === 'undefined' || !CacheService || typeof CacheService.getScriptCache !== 'function') {
+    return;
+  }
   try {
-    const file = DriveApp.getFileById(company.logoFileId);
+    const cache = CacheService.getScriptCache();
+    cache.remove(getCompanyDetailsCacheKey_(cleanId));
+    cache.remove(getCompanyMetaCacheKey_(cleanId));
+  } catch (ignoreCache) {}
+}
+
+function loadCompanyLogoDataUri_(company) {
+  if (!company || !company.logoFileId) return '';
+  const cid = String(company.companyId || company.id || '').trim();
+  const fid = String(company.logoFileId || '').trim();
+  const cacheKey = 'COMPANY_LOGO_URI_V1:' + cid + ':' + fid;
+  let cache = null;
+  if (typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function') {
+    try {
+      cache = CacheService.getScriptCache();
+      const cached = cache.get(cacheKey);
+      if (cached && /^data:image\/(png|jpeg|webp);base64,/i.test(cached)) {
+        return cached;
+      }
+    } catch (ignoreCacheRead) {}
+  }
+  try {
+    const file = DriveApp.getFileById(fid);
     const blob = file.getBlob();
     const mime = company.logoMimeType || blob.getContentType() || 'image/png';
-    return 'data:' + mime + ';base64,' + Utilities.base64Encode(blob.getBytes());
+    const dataUri = 'data:' + mime + ';base64,' + Utilities.base64Encode(blob.getBytes());
+    if (cache && dataUri.length <= COMPANY_DETAILS_CACHE_MAX_BYTES) {
+      try {
+        cache.put(cacheKey, dataUri, COMPANY_DETAILS_CACHE_TTL_SECONDS);
+      } catch (ignoreCachePut) {}
+    }
+    return dataUri;
   } catch (err) {
     return '';
   }
@@ -940,7 +983,52 @@ function handleGetCompanyDetails_(companyId) {
     });
   }
 
-  const company = findCompanyById_(companyId);
+  const cleanId = String(companyId).trim();
+  let cache = null;
+  if (typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function') {
+    try {
+      cache = CacheService.getScriptCache();
+      const cachedJson = cache.get(getCompanyDetailsCacheKey_(cleanId));
+      if (cachedJson) {
+        return ContentService
+          .createTextOutput(cachedJson)
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+    } catch (ignoreCacheRead) {}
+  }
+
+  let company = null;
+  if (cache) {
+    try {
+      const cachedMeta = cache.get(getCompanyMetaCacheKey_(cleanId));
+      if (cachedMeta) {
+        company = JSON.parse(cachedMeta);
+      }
+    } catch (ignoreMetaRead) {}
+  }
+
+  if (!company) {
+    company = findCompanyById_(cleanId);
+    if (company && cache) {
+      try {
+        const metaJson = JSON.stringify({
+          id: company.id,
+          companyId: company.companyId || company.id,
+          name: company.name,
+          recruiterName: company.recruiterName || '',
+          recruiterRole: company.recruiterRole || '',
+          interviewDateTime: company.interviewDateTime || company.interview_date_time || company.interviewDate || company.interview || '',
+          companyWebsite: company.companyWebsite || company.website || company.websiteUrl || '',
+          logoFileId: company.logoFileId || '',
+          logoMimeType: company.logoMimeType || '',
+          legacyCompanyId: company.legacyCompanyId || '',
+        });
+        if (metaJson.length <= COMPANY_DETAILS_CACHE_MAX_BYTES) {
+          cache.put(getCompanyMetaCacheKey_(cleanId), metaJson, COMPANY_DETAILS_CACHE_TTL_SECONDS);
+        }
+      } catch (ignoreMetaPut) {}
+    }
+  }
 
   if (!company) {
     return jsonOutput_({
@@ -967,7 +1055,7 @@ function handleGetCompanyDetails_(companyId) {
     ''
   ).trim();
 
-  return jsonOutput_({
+  const payload = {
     success: true,
     companyId: company.id,
     companyName: company.name,
@@ -976,7 +1064,23 @@ function handleGetCompanyDetails_(companyId) {
     logoDataUri: loadCompanyLogoDataUri_(company) || null,
     interviewDateTime: interviewDateTime,
     companyWebsite: companyWebsite
-  });
+  };
+  const serialized = JSON.stringify(payload);
+  if (cache && serialized.length <= COMPANY_DETAILS_CACHE_MAX_BYTES) {
+    try {
+      cache.put(getCompanyDetailsCacheKey_(cleanId), serialized, COMPANY_DETAILS_CACHE_TTL_SECONDS);
+      if (company.id && String(company.id) !== cleanId) {
+        cache.put(getCompanyDetailsCacheKey_(company.id), serialized, COMPANY_DETAILS_CACHE_TTL_SECONDS);
+      }
+      if (company.legacyCompanyId && String(company.legacyCompanyId) !== cleanId) {
+        cache.put(getCompanyDetailsCacheKey_(company.legacyCompanyId), serialized, COMPANY_DETAILS_CACHE_TTL_SECONDS);
+      }
+    } catch (ignoreCachePut) {}
+  }
+
+  return ContentService
+    .createTextOutput(serialized)
+    .setMimeType(ContentService.MimeType.JSON);
 }
 
 function jsonOutput_(payload) {

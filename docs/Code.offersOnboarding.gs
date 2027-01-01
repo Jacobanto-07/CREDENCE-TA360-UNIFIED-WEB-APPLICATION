@@ -312,7 +312,6 @@ function setupOffersOnboardingSheets_(ss) {
 
 function handleOoGetWorkspace_(auth, requestedCompanyId) {
   var masterSs = getTrackerSpreadsheet_();
-  setupOffersOnboardingSheets_(masterSs);
 
   var isAdmin =
     typeof isPlatformAdminRole_ === 'function'
@@ -328,7 +327,7 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
       ? getTenantSpreadsheetsForScope_(auth, companyScope, masterSs)
       : { masterSs: masterSs, spreadsheets: [masterSs] };
 
-  var userSheet = ensureTrackerSheet_(masterSs, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+  var userSheet = masterSs.getSheetByName(TRACKER_SHEET_NAMES.USERS);
   var allProfilesRaw = [];
   var allRequirementsRaw = [];
   var allInterviewsRaw = [];
@@ -339,16 +338,21 @@ function handleOoGetWorkspace_(auth, requestedCompanyId) {
 
   for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
     var tenantSs = scopeInfo.spreadsheets[si];
-    setupOffersOnboardingSheets_(tenantSs);
-    var profileSheet = ensureTrackerSheet_(tenantSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    var reqSheet = ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
-    allProfilesRaw = allProfilesRaw.concat(readProfileSubmissionRows_(profileSheet));
-    allRequirementsRaw = allRequirementsRaw.concat(readRequirementsRows_(reqSheet));
+    var profileSheet = tenantSs.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
+    var reqSheet = tenantSs.getSheetByName(TRACKER_SHEET_NAMES.REQUIREMENTS);
+    if (profileSheet) {
+      allProfilesRaw = allProfilesRaw.concat(readProfileSubmissionRows_(profileSheet));
+    }
+    if (reqSheet) {
+      allRequirementsRaw = allRequirementsRaw.concat(readRequirementsRows_(reqSheet));
+    }
     allInterviewsRaw = allInterviewsRaw.concat(readOoInterviewRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.INTERVIEWS)));
     allOffersRaw = allOffersRaw.concat(readOoOfferRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.OFFERS)));
     allDocumentsRaw = allDocumentsRaw.concat(readOoDocumentRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.DOCUMENTS)));
-    allOnboardingRaw = allOnboardingRaw.concat(readOoOnboardingRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.ONBOARDING)));
-    allAuditRaw = allAuditRaw.concat(readOoAuditRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.OFFER_AUDIT)));
+    if (isAdmin) {
+      allOnboardingRaw = allOnboardingRaw.concat(readOoOnboardingRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.ONBOARDING)));
+      allAuditRaw = allAuditRaw.concat(readOoAuditRows_(tenantSs.getSheetByName(OO_SHEET_NAMES.OFFER_AUDIT)));
+    }
   }
 
   var ss = masterSs;

@@ -29,8 +29,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
   fetchCompanies,
-  provisionCompanyResources,
-  upsertCompany,
+  provisionCompanyResourcesWithList,
+  upsertCompanyWithList,
 } from '../../services/trackerApi';
 import type { CompanyRecord, CompanyStatus } from '../../types/tracker';
 import {
@@ -163,7 +163,7 @@ const EMPTY_FORM: ClientFormState = {
 
 export function ClientsPage() {
   const { token, handleAuthFailure } = useAuth();
-  const { selectedCompanyId, isInspectingCompany, setSelectedCompanyId, refresh } = useTracker();
+  const { selectedCompanyId, isInspectingCompany, setSelectedCompanyId, applyCompanies } = useTracker();
   const navigate = useNavigate();
 
   const [companies, setCompanies] = useState<CompanyRecord[]>([]);
@@ -394,7 +394,7 @@ export function ClientsPage() {
           ? { removeLogo: true }
           : {};
 
-      const saved = await upsertCompany(token, {
+      const res = await upsertCompanyWithList(token, {
         companyId: editingCompany ? editingCompany.companyId : form.companyId.trim() || undefined,
         companyName: trimmedName,
         status: isProtected ? 'Active' : form.status,
@@ -412,6 +412,18 @@ export function ClientsPage() {
         provisionResources: !editingCompany,
         ...logoPayload,
       });
+      const saved = res.company;
+      if (res.companies) {
+        setCompanies(res.companies);
+        applyCompanies(res.companies);
+      } else {
+        const exists = companies.some((item) => item.companyId === saved.companyId);
+        const next = exists
+          ? companies.map((item) => (item.companyId === saved.companyId ? saved : item))
+          : [...companies, saved];
+        setCompanies(next);
+        applyCompanies(next);
+      }
 
       setSuccess(
         editingCompany
@@ -420,7 +432,6 @@ export function ClientsPage() {
       );
       closeForm();
       setDetailCompanyId(saved.companyId);
-      await Promise.all([loadCompanies(), refresh()]);
     } catch (err) {
       handleAuthFailure(err);
       setError(err instanceof Error ? err.message : 'Unable to save client company.');
@@ -437,7 +448,7 @@ export function ClientsPage() {
     setError(null);
     setSuccess(null);
     try {
-      await upsertCompany(token, {
+      const res = await upsertCompanyWithList(token, {
         companyId: company.companyId,
         companyName: company.companyName,
         status: nextStatus,
@@ -458,12 +469,21 @@ export function ClientsPage() {
         officeClosingTime: company.officeClosingTime,
         notes: company.notes,
       });
+      if (res.companies) {
+        setCompanies(res.companies);
+        applyCompanies(res.companies);
+      } else {
+        const next = companies.map((item) =>
+          item.companyId === res.company.companyId ? res.company : item
+        );
+        setCompanies(next);
+        applyCompanies(next);
+      }
       setSuccess(
         nextStatus === 'Active'
           ? `Activated ${company.companyName}.`
           : `Deactivated ${company.companyName}. Public registrations for this client are now paused.`
       );
-      await Promise.all([loadCompanies(), refresh()]);
     } catch (err) {
       handleAuthFailure(err);
       setError(err instanceof Error ? err.message : 'Unable to update client status.');
@@ -478,15 +498,22 @@ export function ClientsPage() {
     setError(null);
     setSuccess(null);
     try {
-      const updated = await provisionCompanyResources(token, company);
-      setCompanies((prev) =>
-        prev.map((item) => (item.companyId === updated.companyId ? updated : item))
-      );
+      const res = await provisionCompanyResourcesWithList(token, company);
+      const updated = res.company;
+      if (res.companies) {
+        setCompanies(res.companies);
+        applyCompanies(res.companies);
+      } else {
+        const next = companies.map((item) =>
+          item.companyId === updated.companyId ? updated : item
+        );
+        setCompanies(next);
+        applyCompanies(next);
+      }
       setSuccess(
         `Verified and provisioned Drive folder, tracker spreadsheet, and subfolders for ${updated.companyName}.`
       );
       setDetailCompanyId(updated.companyId);
-      await Promise.all([loadCompanies(), refresh()]);
     } catch (err) {
       handleAuthFailure(err);
       setError(err instanceof Error ? err.message : 'Unable to provision client workspace.');

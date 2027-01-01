@@ -49,6 +49,7 @@ export function RecruitersPage() {
     selectedCompanyId,
     setSelectedCompanyId,
     refresh,
+    applyState,
   } = useTracker();
   const location = useLocation();
   const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
@@ -208,6 +209,21 @@ export function RecruitersPage() {
     [isSuperAdmin, token, activeTeamCompanyId, filterUsersForCompany, handleAuthFailure]
   );
 
+  const contextMatchesTeamCompany = Boolean(
+    isSuperAdmin &&
+      activeTeamCompanyId &&
+      state.activeCompanyId === activeTeamCompanyId &&
+      (state.users.length > 0 || state.requirements.length > 0)
+  );
+
+  useEffect(() => {
+    if (!isSuperAdmin || !activeTeamCompanyId) return;
+    if (state.activeCompanyId === activeTeamCompanyId) {
+      setTeamUsers(filterUsersForCompany(state.users, activeTeamCompanyId));
+      setTeamRequirements(state.requirements);
+    }
+  }, [isSuperAdmin, activeTeamCompanyId, state.activeCompanyId, state.users, state.requirements, filterUsersForCompany]);
+
   useEffect(() => {
     setEditingId(null);
     setEditingOriginalRole(null);
@@ -222,7 +238,13 @@ export function RecruitersPage() {
     setDeleteError(null);
     setFeedback(null);
     if (isSuperAdmin && token && activeTeamCompanyId) {
-      void loadSelectedCompanyTeam(activeTeamCompanyId);
+      if (state.activeCompanyId === activeTeamCompanyId && contextMatchesTeamCompany) {
+        setTeamUsers(filterUsersForCompany(state.users, activeTeamCompanyId));
+        setTeamRequirements(state.requirements);
+        setTeamLoading(false);
+      } else {
+        void loadSelectedCompanyTeam(activeTeamCompanyId);
+      }
     }
     // Intentionally scoped to company/auth changes so background refresh() does not wipe feedback or form state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -392,12 +414,17 @@ export function RecruitersPage() {
       if (isSuperAdmin) {
         if (submittedRole === 'SUPER_ADMIN') {
           await loadSelectedCompanyTeam(activeTeamCompanyId);
+          await refresh();
         } else {
           setTeamUsers(filterUsersForCompany(res.state.users, activeTeamCompanyId));
           setTeamRequirements(res.state.requirements);
+          applyState(res.state, res.meta.backendSynced);
         }
+      } else if (res.state) {
+        applyState(res.state, res.meta.backendSynced);
+      } else {
+        await refresh();
       }
-      await refresh();
       setFeedback({
         type: 'success',
         text: editingId
@@ -448,7 +475,7 @@ export function RecruitersPage() {
         setTeamUsers(filterUsersForCompany(res.state.users, activeTeamCompanyId));
         setTeamRequirements(res.state.requirements);
       }
-      await refresh();
+      applyState(res.state, res.meta.backendSynced);
       setFeedback({
         type: 'success',
         text: `${nextStatus === 'Active' ? 'Activated' : 'Deactivated'} ${u.name}.`,
@@ -475,11 +502,16 @@ export function RecruitersPage() {
         if (res.state) {
           setTeamUsers(filterUsersForCompany(res.state.users, activeTeamCompanyId));
           setTeamRequirements(res.state.requirements);
+          applyState(res.state, res.meta.backendSynced);
         } else {
           await loadSelectedCompanyTeam(activeTeamCompanyId);
+          await refresh();
         }
+      } else if (res.state) {
+        applyState(res.state, res.meta.backendSynced);
+      } else {
+        await refresh();
       }
-      await refresh();
       setFeedback({
         type: 'success',
         text: `Deleted team member "${deletingUser.name}".`,

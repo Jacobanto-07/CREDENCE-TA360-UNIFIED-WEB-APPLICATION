@@ -56,6 +56,8 @@ interface TrackerContextValue {
   error: string | null;
   backendSynced: boolean;
   refresh: () => Promise<void>;
+  applyState: (nextState: TrackerState, nextBackendSynced?: boolean) => void;
+  applyCompanies: (nextCompanies: CompanyRecord[]) => void;
   saveUser: (input: UpsertUserInput) => Promise<TrackerUser>;
   removeUser: (userId: string, companyId?: string) => Promise<void>;
   saveRequirement: (input: UpsertRequirementInput) => Promise<HiringRequirement>;
@@ -231,6 +233,42 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
     }
     void refresh();
   }, [isAuthenticated, token, refresh]);
+
+  const applyState = useCallback(
+    (nextState: TrackerState, nextBackendSynced: boolean = true) => {
+      setState((prev) => {
+        // Preserve existing company logos if the incoming state omits logoDataUri
+        const prevLogoMap = new Map<string, string>();
+        for (const c of prev.companies ?? []) {
+          if (c.companyId && c.logoDataUri) {
+            prevLogoMap.set(c.companyId, c.logoDataUri);
+          }
+        }
+        const mergedCompanies = Array.isArray(nextState.companies)
+          ? nextState.companies.map((c) => {
+              if (!c.logoDataUri && prevLogoMap.has(c.companyId)) {
+                return { ...c, logoDataUri: prevLogoMap.get(c.companyId) };
+              }
+              return c;
+            })
+          : prev.companies;
+        return {
+          ...nextState,
+          companies: mergedCompanies,
+        };
+      });
+      setBackendSynced(nextBackendSynced);
+      setError(null);
+    },
+    []
+  );
+
+  const applyCompanies = useCallback((nextCompanies: CompanyRecord[]) => {
+    setState((prev) => ({
+      ...prev,
+      companies: nextCompanies,
+    }));
+  }, []);
 
   const saveUser = useCallback(
     async (input: UpsertUserInput) => {
@@ -456,6 +494,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       error,
       backendSynced,
       refresh,
+      applyState,
+      applyCompanies,
       saveUser,
       removeUser,
       saveRequirement,
@@ -478,6 +518,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       error,
       backendSynced,
       refresh,
+      applyState,
+      applyCompanies,
       saveUser,
       removeUser,
       saveRequirement,

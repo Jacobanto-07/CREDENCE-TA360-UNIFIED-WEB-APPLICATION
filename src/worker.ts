@@ -88,6 +88,20 @@ export default {
       });
     }
 
+    if (
+      assetResponse.ok &&
+      pathname.startsWith('/assets/') &&
+      !assetResponse.headers.has('Cache-Control')
+    ) {
+      const headers = new Headers(assetResponse.headers);
+      headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+      return new Response(assetResponse.body, {
+        status: assetResponse.status,
+        statusText: assetResponse.statusText,
+        headers,
+      });
+    }
+
     return assetResponse;
   },
 };

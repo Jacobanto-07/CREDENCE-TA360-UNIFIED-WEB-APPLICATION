@@ -218,6 +218,7 @@ function getDisplayRoleLabel_(role) {
  * or null so existing candidate registration & Android doPost handlers execute untouched.
  */
 function dispatchTrackerAction_(body) {
+  resetTrackerRequestCache_();
   var action = body && body.action ? String(body.action).trim() : '';
   if (action.indexOf('tracker.') !== 0) {
     return null;
@@ -1041,6 +1042,42 @@ function handleTrackerBootstrapSuperAdminVerify_(body) {
 /*                       Email OTP & Session Auth Handlers                    */
 /* -------------------------------------------------------------------------- */
 
+function getAuthUserCacheKey_(userId) {
+  return 'AUTH_USER_V1:' + String(userId || '').trim();
+}
+
+function getAuthCompanyCacheKey_(companyId) {
+  return 'AUTH_COMP_V1:' + String(companyId || '').trim();
+}
+
+function invalidateAuthUserCache_(userId) {
+  var cleanId = String(userId || '').trim();
+  if (!cleanId) return;
+  if (_trackerRequestCache_) {
+    delete _trackerRequestCache_.usersById[cleanId];
+    _trackerRequestCache_.allUsers = null;
+  }
+  if (typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function') {
+    try {
+      CacheService.getScriptCache().remove(getAuthUserCacheKey_(cleanId));
+    } catch (ignoreCache) {}
+  }
+}
+
+function invalidateAuthCompanyCache_(companyId) {
+  var cleanId = String(companyId || '').trim();
+  if (!cleanId) return;
+  if (_trackerRequestCache_) {
+    delete _trackerRequestCache_.companiesById[cleanId];
+    _trackerRequestCache_.allCompanies = null;
+  }
+  if (typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function') {
+    try {
+      CacheService.getScriptCache().remove(getAuthCompanyCacheKey_(cleanId));
+    } catch (ignoreCache) {}
+  }
+}
+
 function resolveCompanyForUser_(ss, user) {
   if (user.role === TRACKER_ROLES.SUPER_ADMIN) {
     return {
@@ -1050,6 +1087,31 @@ function resolveCompanyForUser_(ss, user) {
     };
   }
   var companyId = String(user.companyId || DEFAULT_COMPANY_ID).trim() || DEFAULT_COMPANY_ID;
+  var cache =
+    typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function'
+      ? CacheService.getScriptCache()
+      : null;
+  var cacheKey = getAuthCompanyCacheKey_(companyId);
+  if (cache) {
+    try {
+      var cachedRaw = cache.get(cacheKey);
+      if (cachedRaw) {
+        var cachedComp = JSON.parse(cachedRaw);
+        if (cachedComp && cachedComp.companyId === companyId) {
+          if (cachedComp.status !== 'Active') {
+            throw trackerError_(
+              'COMPANY_DISABLED',
+              'Your organization account is Inactive. Contact Platform Super Admin.'
+            );
+          }
+          return cachedComp;
+        }
+      }
+    } catch (err) {
+      if (err && err.trackerCode) throw err;
+    }
+  }
+
   var compSheet = ss.getSheetByName(TRACKER_SHEET_NAMES.COMPANIES);
   if (!compSheet || compSheet.getLastRow() <= 1) {
     if (companyId === DEFAULT_COMPANY_ID) {
@@ -1085,6 +1147,19 @@ function resolveCompanyForUser_(ss, user) {
       'COMPANY_DISABLED',
       'Your organization record was not found. Contact Platform Super Admin.'
     );
+  }
+  if (cache) {
+    try {
+      cache.put(
+        cacheKey,
+        JSON.stringify({
+          companyId: matched.companyId,
+          companyName: matched.companyName,
+          status: matched.status,
+        }),
+        60
+      );
+    } catch (ignoreCachePut) {}
   }
   if (matched.status !== 'Active') {
     throw trackerError_(
@@ -1474,17 +1549,60 @@ function authorizeTracker_(body, allowedRoles) {
   }
 
   var ss = getTrackerSpreadsheet_();
-  var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
-  var users = readUsersRows_(usersSheet);
-
+  var cache =
+    typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function'
+      ? CacheService.getScriptCache()
+      : null;
   var matchedUser = null;
-  for (var i = 0; i < users.length; i++) {
-    if (
-      users[i].userId === payload.uid &&
-      users[i].email.toLowerCase() === String(payload.email || '').toLowerCase()
-    ) {
-      matchedUser = users[i];
-      break;
+  var userCacheKey = getAuthUserCacheKey_(payload.uid);
+  if (cache) {
+    try {
+      var cachedUserRaw = cache.get(userCacheKey);
+      if (cachedUserRaw) {
+        var parsedUser = JSON.parse(cachedUserRaw);
+        if (
+          parsedUser &&
+          parsedUser.userId === payload.uid &&
+          String(parsedUser.email || '').toLowerCase() === String(payload.email || '').toLowerCase()
+        ) {
+          matchedUser = parsedUser;
+        }
+      }
+    } catch (ignoreAuthCacheRead) {}
+  }
+
+  if (!matchedUser) {
+    var usersSheet = ss.getSheetByName(TRACKER_SHEET_NAMES.USERS) || ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+    var users = readUsersRows_(usersSheet);
+
+    for (var i = 0; i < users.length; i++) {
+      if (
+        users[i].userId === payload.uid &&
+        users[i].email.toLowerCase() === String(payload.email || '').toLowerCase()
+      ) {
+        matchedUser = users[i];
+        break;
+      }
+    }
+
+    if (matchedUser && cache) {
+      try {
+        cache.put(
+          userCacheKey,
+          JSON.stringify({
+            userId: matchedUser.userId,
+            name: matchedUser.name,
+            email: matchedUser.email,
+            role: matchedUser.role,
+            storedRole: matchedUser.storedRole,
+            status: matchedUser.status,
+            companyId: matchedUser.companyId,
+            managerId: matchedUser.managerId || '',
+            createdBy: matchedUser.createdBy || '',
+          }),
+          60
+        );
+      } catch (ignoreAuthCachePut) {}
     }
   }
 
@@ -1692,7 +1810,7 @@ function handleTrackerUpsertUser_(input, auth) {
     var requestedManagerId = hasManagerField ? String(input.managerId || '').trim() : '';
 
     var values = sheet.getDataRange().getValues();
-    var allUsers = readUsersRows_(sheet);
+    var allUsers = parseUsersRowsFromValues_(values);
     var companies = readCompaniesRows_(ss.getSheetByName(TRACKER_SHEET_NAMES.COMPANIES));
 
     var idMatchRowIndex = -1;
@@ -1937,6 +2055,7 @@ function handleTrackerUpsertUser_(input, auth) {
     } else {
       sheet.appendRow(rowData);
     }
+    invalidateAuthUserCache_(finalUserId);
 
     var savedUser = {
       userId: finalUserId,
@@ -2454,6 +2573,7 @@ function handleTrackerDeleteUser_(input, auth) {
     }
 
     sheet.deleteRow(targetRowIndex);
+    invalidateAuthUserCache_(targetUserId);
     if (
       typeof SpreadsheetApp !== 'undefined' &&
       SpreadsheetApp &&
@@ -3571,7 +3691,8 @@ function getWorkspaceRootFolderOrNull_() {
   return null;
 }
 
-function mergeCompanyWithWorkspace_(company, workspace, masterSs) {
+function mergeCompanyWithWorkspace_(company, workspace, masterSs, options) {
+  var includeLogo = !(options && options.includeLogo === false);
   var out = {
     companyId: company.companyId,
     companyName: company.companyName,
@@ -3608,7 +3729,7 @@ function mergeCompanyWithWorkspace_(company, workspace, masterSs) {
     if (workspace.logoFileId) out.logoFileId = workspace.logoFileId;
     if (workspace.logoMimeType) out.logoMimeType = workspace.logoMimeType;
     if (workspace.logoFileName) out.logoFileName = workspace.logoFileName;
-    if (workspace.logoFileId) {
+    if (includeLogo && workspace.logoFileId) {
       var resolvedLogoUri = resolveCompanyLogoDataUri_(
         company.companyId,
         workspace.logoFileId,
@@ -3958,10 +4079,10 @@ function applyCompanyLogoMutation_(baseRecord, existingWs, logoMutation, targetF
   }
 }
 
-function enrichCompaniesWithWorkspaces_(masterSs, companies) {
+function enrichCompaniesWithWorkspaces_(masterSs, companies, options) {
   var wsMap = readClientWorkspacesMap_(masterSs);
   return (companies || []).map(function (c) {
-    return mergeCompanyWithWorkspace_(c, wsMap[c.companyId] || null, masterSs);
+    return mergeCompanyWithWorkspace_(c, wsMap[c.companyId] || null, masterSs, options);
   });
 }
 
@@ -4466,7 +4587,7 @@ function getTenantSpreadsheetsForScope_(auth, requestedCompanyId, optMasterSs) {
     var ws = wsMap[cid];
     if (!ws || !ws.spreadsheetId || seenIds[ws.spreadsheetId]) continue;
     try {
-      var tenantSs = SpreadsheetApp.openById(ws.spreadsheetId);
+      var tenantSs = openSpreadsheetCached_(ws.spreadsheetId);
       if (tenantSs) {
         spreadsheets.push(tenantSs);
         seenIds[ws.spreadsheetId] = true;
@@ -4836,6 +4957,13 @@ function handleTrackerCompanyUpsert_(input, auth) {
         break;
       }
     }
+    invalidateAuthCompanyCache_(finalCompanyId);
+    if (typeof invalidateCompanyDetailsCache_ === 'function') {
+      invalidateCompanyDetailsCache_(finalCompanyId);
+      if (savedCompany && savedCompany.legacyCompanyId) {
+        invalidateCompanyDetailsCache_(savedCompany.legacyCompanyId);
+      }
+    }
 
     return {
       company: savedCompany,
@@ -4893,6 +5021,13 @@ function handleTrackerCompanyProvision_(input, auth) {
       if (companies[j].companyId === companyId) {
         updatedCompany = companies[j];
         break;
+      }
+    }
+    invalidateAuthCompanyCache_(companyId);
+    if (typeof invalidateCompanyDetailsCache_ === 'function') {
+      invalidateCompanyDetailsCache_(companyId);
+      if (updatedCompany && updatedCompany.legacyCompanyId) {
+        invalidateCompanyDetailsCache_(updatedCompany.legacyCompanyId);
       }
     }
 
@@ -4994,15 +5129,19 @@ function handleTrackerSettingsUpsert_(input, auth) {
 
 function readAllTrackerState_(optAuth, optRequestedCompanyId) {
   var ss = getTrackerSpreadsheet_();
-  var compSheet = ensureTrackerSheet_(
-    ss,
-    TRACKER_SHEET_NAMES.COMPANIES,
-    TRACKER_HEADERS.COMPANIES
-  );
-  ensureDefaultCompanySeed_(ss);
+  var compSheet =
+    ss.getSheetByName(TRACKER_SHEET_NAMES.COMPANIES) ||
+    ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.COMPANIES, TRACKER_HEADERS.COMPANIES);
+  if (compSheet.getLastRow() <= 1) {
+    ensureDefaultCompanySeed_(ss);
+  }
 
-  var usersSheet = ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
-  ensureDefaultAdminSeed_(ss);
+  var usersSheet =
+    ss.getSheetByName(TRACKER_SHEET_NAMES.USERS) ||
+    ensureTrackerSheet_(ss, TRACKER_SHEET_NAMES.USERS, TRACKER_HEADERS.USERS);
+  if (usersSheet.getLastRow() <= 1) {
+    ensureDefaultAdminSeed_(ss);
+  }
 
   var scopeInfo = getTenantSpreadsheetsForScope_(optAuth, optRequestedCompanyId, ss);
   var reqs = [];
@@ -5012,38 +5151,31 @@ function readAllTrackerState_(optAuth, optRequestedCompanyId) {
 
   for (var i = 0; i < scopeInfo.spreadsheets.length; i++) {
     var tenantSs = scopeInfo.spreadsheets[i];
-    var isMaster = tenantSs === ss;
-    var reqSheet = isMaster
-      ? ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS)
-      : tenantSs.getSheetByName(TRACKER_SHEET_NAMES.REQUIREMENTS);
+    var reqSheet = tenantSs.getSheetByName(TRACKER_SHEET_NAMES.REQUIREMENTS);
     if (reqSheet) {
       reqs = reqs.concat(readRequirementsRows_(reqSheet));
     }
 
-    var tgtSheet = isMaster
-      ? ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.TARGETS, TRACKER_HEADERS.TARGETS)
-      : tenantSs.getSheetByName(TRACKER_SHEET_NAMES.TARGETS);
+    var tgtSheet = tenantSs.getSheetByName(TRACKER_SHEET_NAMES.TARGETS);
     if (tgtSheet) {
       tgts = tgts.concat(readTargetsRows_(tgtSheet));
     }
 
-    var mtSheet = isMaster
-      ? ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.MONTHLY_TARGETS, TRACKER_HEADERS.MONTHLY_TARGETS)
-      : tenantSs.getSheetByName(TRACKER_SHEET_NAMES.MONTHLY_TARGETS);
+    var mtSheet = tenantSs.getSheetByName(TRACKER_SHEET_NAMES.MONTHLY_TARGETS);
     if (mtSheet) {
       mts = mts.concat(readMonthlyTargetsRows_(mtSheet));
     }
 
-    var subSheet = isMaster
-      ? ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.SUBMISSIONS, TRACKER_HEADERS.SUBMISSIONS)
-      : tenantSs.getSheetByName(TRACKER_SHEET_NAMES.SUBMISSIONS);
+    var subSheet = tenantSs.getSheetByName(TRACKER_SHEET_NAMES.SUBMISSIONS);
     if (subSheet) {
       subs = subs.concat(readSubmissionsRows_(subSheet));
     }
   }
 
   return {
-    companies: enrichCompaniesWithWorkspaces_(ss, readCompaniesRows_(compSheet)),
+    // Omit heavy Base64 logo blobs from general tracker.getState responses.
+    // Full company branding & logos are returned by tracker.company.list and companyDetails.
+    companies: enrichCompaniesWithWorkspaces_(ss, readCompaniesRows_(compSheet), { includeLogo: false }),
     users: readUsersRows_(usersSheet),
     requirements: reqs,
     targets: tgts,
@@ -5301,9 +5433,8 @@ function readPlatformSettingsRows_(sheet) {
   return out;
 }
 
-function readUsersRows_(sheet) {
-  if (!sheet) return [];
-  var values = sheet.getDataRange().getValues();
+function parseUsersRowsFromValues_(values) {
+  if (!values || values.length <= 1) return [];
   var out = [];
   for (var r = 1; r < values.length; r++) {
     var userId = String(values[r][0] || '').trim();
@@ -5335,6 +5466,11 @@ function readUsersRows_(sheet) {
     });
   }
   return out;
+}
+
+function readUsersRows_(sheet) {
+  if (!sheet) return [];
+  return parseUsersRowsFromValues_(sheet.getDataRange().getValues());
 }
 
 function readRequirementsRows_(sheet) {
@@ -5597,13 +5733,49 @@ function constantTimeEquals_(a, b) {
 /*                                  Helpers                                   */
 /* -------------------------------------------------------------------------- */
 
+var _trackerRequestCache_ = null;
+
+function resetTrackerRequestCache_() {
+  _trackerRequestCache_ = {
+    spreadsheetsById: {},
+    masterSs: null,
+    usersById: {},
+    allUsers: null,
+    companiesById: {},
+    allCompanies: null,
+  };
+}
+
+function openSpreadsheetCached_(spreadsheetId) {
+  var cleanId = String(spreadsheetId || '').trim();
+  if (!cleanId) return null;
+  if (_trackerRequestCache_ && _trackerRequestCache_.spreadsheetsById[cleanId]) {
+    return _trackerRequestCache_.spreadsheetsById[cleanId];
+  }
+  var ss = SpreadsheetApp.openById(cleanId);
+  if (ss && _trackerRequestCache_) {
+    _trackerRequestCache_.spreadsheetsById[cleanId] = ss;
+  }
+  return ss;
+}
+
 function getTrackerSpreadsheet_() {
+  if (_trackerRequestCache_ && _trackerRequestCache_.masterSs) {
+    return _trackerRequestCache_.masterSs;
+  }
   var propId = PropertiesService.getScriptProperties().getProperty('TRACKER_SHEET_ID');
   if (propId && String(propId).trim()) {
-    return SpreadsheetApp.openById(String(propId).trim());
+    var ss = openSpreadsheetCached_(String(propId).trim());
+    if (_trackerRequestCache_) {
+      _trackerRequestCache_.masterSs = ss;
+    }
+    return ss;
   }
   var active = SpreadsheetApp.getActiveSpreadsheet();
   if (active) {
+    if (_trackerRequestCache_) {
+      _trackerRequestCache_.masterSs = active;
+    }
     return active;
   }
   throw new Error(

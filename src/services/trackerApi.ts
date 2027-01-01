@@ -535,25 +535,36 @@ export interface UpsertCompanyInput {
   removeLogo?: boolean;
 }
 
-export async function upsertCompany(
+export async function upsertCompanyWithList(
   token: string,
   company: UpsertCompanyInput
-): Promise<CompanyRecord> {
+): Promise<{ company: CompanyRecord; companies?: CompanyRecord[] }> {
   if (!token) {
     throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
   }
   await waitForPendingScopeSync();
   assertNotInClientViewOnApi();
-  const remote = await postAppsScriptTracker<{ company: CompanyRecord }>(
-    'tracker.company.upsert',
-    {
-      token,
-      company,
-      scopeCompanyId: activePortalScopeCompanyId,
-      clientView: activePortalClientView,
-    }
-  );
-  return remote.company;
+  const remote = await postAppsScriptTracker<{
+    company: CompanyRecord;
+    companies?: CompanyRecord[];
+  }>('tracker.company.upsert', {
+    token,
+    company,
+    scopeCompanyId: activePortalScopeCompanyId,
+    clientView: activePortalClientView,
+  });
+  return {
+    company: remote.company,
+    companies: Array.isArray(remote.companies) ? remote.companies : undefined,
+  };
+}
+
+export async function upsertCompany(
+  token: string,
+  company: UpsertCompanyInput
+): Promise<CompanyRecord> {
+  const result = await upsertCompanyWithList(token, company);
+  return result.company;
 }
 
 function isUnsupportedTrackerActionError(err: unknown): boolean {
@@ -564,10 +575,10 @@ function isUnsupportedTrackerActionError(err: unknown): boolean {
   );
 }
 
-export async function provisionCompanyResources(
+export async function provisionCompanyResourcesWithList(
   token: string,
   companyOrId: string | CompanyRecord
-): Promise<CompanyRecord> {
+): Promise<{ company: CompanyRecord; companies?: CompanyRecord[] }> {
   if (!token) {
     throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
   }
@@ -580,16 +591,19 @@ export async function provisionCompanyResources(
   }
 
   try {
-    const remote = await postAppsScriptTracker<{ company: CompanyRecord }>(
-      'tracker.company.provision',
-      {
-        token,
-        companyId,
-        scopeCompanyId: activePortalScopeCompanyId,
-        clientView: activePortalClientView,
-      }
-    );
-    return remote.company;
+    const remote = await postAppsScriptTracker<{
+      company: CompanyRecord;
+      companies?: CompanyRecord[];
+    }>('tracker.company.provision', {
+      token,
+      companyId,
+      scopeCompanyId: activePortalScopeCompanyId,
+      clientView: activePortalClientView,
+    });
+    return {
+      company: remote.company,
+      companies: Array.isArray(remote.companies) ? remote.companies : undefined,
+    };
   } catch (err) {
     if (!isUnsupportedTrackerActionError(err)) {
       throw err;
@@ -641,8 +655,16 @@ export async function provisionCompanyResources(
       );
     }
 
-    return updated;
+    return { company: updated };
   }
+}
+
+export async function provisionCompanyResources(
+  token: string,
+  companyOrId: string | CompanyRecord
+): Promise<CompanyRecord> {
+  const result = await provisionCompanyResourcesWithList(token, companyOrId);
+  return result.company;
 }
 
 export async function upsertTrackerUser(

@@ -149,25 +149,40 @@ export function computeRecruiterPerformance(
       (!scopedRecruiterId || u.userId === scopedRecruiterId)
   );
 
-  const targets = dedupeTargets(state.targets).filter((t) =>
-    isDateInRange(t.targetDate, mode, anchorDate, monthStr)
-  );
-  const submissions = dedupeSubmissions(state.submissions).filter((s) =>
-    isDateInRange(s.submissionDate, mode, anchorDate, monthStr)
-  );
+  const assignedCountByRecruiter = new Map<string, number>();
+  for (const r of state.requirements) {
+    if (r.status !== 'Open') continue;
+    const seenRecruiters = new Set(r.assignedRecruiterIds);
+    for (const recruiterId of seenRecruiters) {
+      assignedCountByRecruiter.set(
+        recruiterId,
+        (assignedCountByRecruiter.get(recruiterId) ?? 0) + 1
+      );
+    }
+  }
+
+  const targetByRecruiter = new Map<string, number>();
+  for (const t of dedupeTargets(state.targets)) {
+    if (!isDateInRange(t.targetDate, mode, anchorDate, monthStr)) continue;
+    targetByRecruiter.set(
+      t.recruiterId,
+      (targetByRecruiter.get(t.recruiterId) ?? 0) + Math.max(0, t.dailyTarget)
+    );
+  }
+
+  const submittedByRecruiter = new Map<string, number>();
+  for (const s of dedupeSubmissions(state.submissions)) {
+    if (!isDateInRange(s.submissionDate, mode, anchorDate, monthStr)) continue;
+    submittedByRecruiter.set(
+      s.recruiterId,
+      (submittedByRecruiter.get(s.recruiterId) ?? 0) + Math.max(0, s.profilesSubmitted)
+    );
+  }
 
   return recruiters.map((recruiter) => {
-    const assignedCount = state.requirements.filter(
-      (r) => r.status === 'Open' && r.assignedRecruiterIds.includes(recruiter.userId)
-    ).length;
-
-    const target = targets
-      .filter((t) => t.recruiterId === recruiter.userId)
-      .reduce((sum, t) => sum + Math.max(0, t.dailyTarget), 0);
-
-    const submitted = submissions
-      .filter((s) => s.recruiterId === recruiter.userId)
-      .reduce((sum, s) => sum + Math.max(0, s.profilesSubmitted), 0);
+    const assignedCount = assignedCountByRecruiter.get(recruiter.userId) ?? 0;
+    const target = targetByRecruiter.get(recruiter.userId) ?? 0;
+    const submitted = submittedByRecruiter.get(recruiter.userId) ?? 0;
 
     return {
       recruiterId: recruiter.userId,
@@ -199,25 +214,37 @@ export function computeRequirementPerformance(
       )
     : state.requirements;
 
-  const targets = dedupeTargets(state.targets).filter(
-    (t) =>
-      isDateInRange(t.targetDate, mode, anchorDate, monthStr) &&
-      (!scopedRecruiterId || t.recruiterId === scopedRecruiterId)
-  );
-  const submissions = dedupeSubmissions(state.submissions).filter(
-    (s) =>
-      isDateInRange(s.submissionDate, mode, anchorDate, monthStr) &&
-      (!scopedRecruiterId || s.recruiterId === scopedRecruiterId)
-  );
+  const targetByRequirement = new Map<string, number>();
+  for (const t of dedupeTargets(state.targets)) {
+    if (
+      !isDateInRange(t.targetDate, mode, anchorDate, monthStr) ||
+      (scopedRecruiterId && t.recruiterId !== scopedRecruiterId)
+    ) {
+      continue;
+    }
+    targetByRequirement.set(
+      t.requirementId,
+      (targetByRequirement.get(t.requirementId) ?? 0) + Math.max(0, t.dailyTarget)
+    );
+  }
+
+  const submittedByRequirement = new Map<string, number>();
+  for (const s of dedupeSubmissions(state.submissions)) {
+    if (
+      !isDateInRange(s.submissionDate, mode, anchorDate, monthStr) ||
+      (scopedRecruiterId && s.recruiterId !== scopedRecruiterId)
+    ) {
+      continue;
+    }
+    submittedByRequirement.set(
+      s.requirementId,
+      (submittedByRequirement.get(s.requirementId) ?? 0) + Math.max(0, s.profilesSubmitted)
+    );
+  }
 
   return requirements.map((req: HiringRequirement) => {
-    const target = targets
-      .filter((t) => t.requirementId === req.requirementId)
-      .reduce((sum, t) => sum + Math.max(0, t.dailyTarget), 0);
-
-    const submitted = submissions
-      .filter((s) => s.requirementId === req.requirementId)
-      .reduce((sum, s) => sum + Math.max(0, s.profilesSubmitted), 0);
+    const target = targetByRequirement.get(req.requirementId) ?? 0;
+    const submitted = submittedByRequirement.get(req.requirementId) ?? 0;
 
     const assignedNames = req.assignedRecruiterIds
       .map((id) => userNameMap.get(id) ?? id)
@@ -370,15 +397,18 @@ export function computeMonthlyRecruiterTargets(
     targetsForMonth.map((t) => [t.recruiterId, t])
   );
 
-  const submissionsForMonth = dedupeSubmissions(state.submissions).filter((s) =>
-    s.submissionDate.startsWith(monthPrefix)
-  );
+  const submittedByRecruiter = new Map<string, number>();
+  for (const s of dedupeSubmissions(state.submissions)) {
+    if (!s.submissionDate.startsWith(monthPrefix)) continue;
+    submittedByRecruiter.set(
+      s.recruiterId,
+      (submittedByRecruiter.get(s.recruiterId) ?? 0) + Math.max(0, s.profilesSubmitted)
+    );
+  }
 
   return recruiters.map((recruiter) => {
     const targetRecord = targetByRecruiter.get(recruiter.userId) ?? null;
-    const actualSubmitted = submissionsForMonth
-      .filter((s) => s.recruiterId === recruiter.userId)
-      .reduce((sum, s) => sum + Math.max(0, s.profilesSubmitted), 0);
+    const actualSubmitted = submittedByRecruiter.get(recruiter.userId) ?? 0;
 
     const hasTarget = targetRecord !== null && targetRecord.monthlyTarget > 0;
     const monthlyTargetValue = hasTarget ? targetRecord.monthlyTarget : null;

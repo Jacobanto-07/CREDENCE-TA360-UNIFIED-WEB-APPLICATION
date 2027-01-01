@@ -613,10 +613,14 @@ function handleProfileList_(filters, auth) {
   var allRequirements = [];
   for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
     var tenantSs = scopeInfo.spreadsheets[si];
-    var profileSheet = ensureTrackerSheet_(tenantSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    var reqSheet = ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
-    allProfiles = allProfiles.concat(readProfileSubmissionRows_(profileSheet));
-    allRequirements = allRequirements.concat(readRequirementsRows_(reqSheet));
+    var profileSheet = tenantSs.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
+    var reqSheet = tenantSs.getSheetByName(TRACKER_SHEET_NAMES.REQUIREMENTS);
+    if (profileSheet) {
+      allProfiles = allProfiles.concat(readProfileSubmissionRows_(profileSheet));
+    }
+    if (reqSheet) {
+      allRequirements = allRequirements.concat(readRequirementsRows_(reqSheet));
+    }
   }
 
   if (reqRequirementId) {
@@ -929,21 +933,28 @@ function handleProfileUpdateStage_(input, auth) {
       .getRange(rowNumber, 1, 1, PROFILE_HEADERS.SUBMISSIONS.length)
       .setValues([profileRecordToRow_(updated)]);
 
-    for (var j = 0; j < changedEntries.length; j++) {
-      var entry = changedEntries[j];
-      historySheet.appendRow([
-        entry.historyId,
-        entry.submissionId,
-        entry.requirementId,
-        entry.recruiterId,
-        entry.field,
-        sanitizeCell_(entry.previousValue),
-        sanitizeCell_(entry.newValue),
-        entry.changedAt,
-        sanitizeCell_(entry.changedBy),
-        sanitizeCell_(entry.notes),
-        updated.companyId || '',
-      ]);
+    if (changedEntries.length > 0) {
+      var batchRows = [];
+      for (var j = 0; j < changedEntries.length; j++) {
+        var entry = changedEntries[j];
+        batchRows.push([
+          entry.historyId,
+          entry.submissionId,
+          entry.requirementId,
+          entry.recruiterId,
+          entry.field,
+          sanitizeCell_(entry.previousValue),
+          sanitizeCell_(entry.newValue),
+          entry.changedAt,
+          sanitizeCell_(entry.changedBy),
+          sanitizeCell_(entry.notes),
+          updated.companyId || '',
+        ]);
+      }
+      var startHistoryRow = Math.max(2, historySheet.getLastRow() + 1);
+      historySheet
+        .getRange(startHistoryRow, 1, batchRows.length, PROFILE_HEADERS.STAGE_HISTORY.length)
+        .setValues(batchRows);
     }
 
     fullHistory = readStageHistoryRows_(historySheet).filter(function (h) {
@@ -1053,8 +1064,10 @@ function handleProfileGetSummary_(filters, auth) {
       : { masterSs: masterSs, spreadsheets: [masterSs] };
   var allProfiles = [];
   for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
-    var profileSheet = ensureTrackerSheet_(scopeInfo.spreadsheets[si], PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    allProfiles = allProfiles.concat(readProfileSubmissionRows_(profileSheet));
+    var profileSheet = scopeInfo.spreadsheets[si].getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
+    if (profileSheet) {
+      allProfiles = allProfiles.concat(readProfileSubmissionRows_(profileSheet));
+    }
   }
   var filtered = filterProfiles_(allProfiles, filters || {}, auth);
 
@@ -1416,6 +1429,7 @@ function readProfileSubmissionRows_(sheet) {
 }
 
 function readStageHistoryRows_(sheet) {
+  if (!sheet) return [];
   var values = sheet.getDataRange().getValues();
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -1621,18 +1635,20 @@ function handleProfileGetResumeCorpus_(body, auth) {
 
   for (var si = 0; si < scopeInfo.spreadsheets.length; si++) {
     var tenantSs = scopeInfo.spreadsheets[si];
-    var profileSheet = ensureTrackerSheet_(tenantSs, PROFILE_SHEET_NAMES.SUBMISSIONS, PROFILE_HEADERS.SUBMISSIONS);
-    var cacheSheet = ensureTrackerSheet_(tenantSs, PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE, PROFILE_HEADERS.RESUME_TEXT_CACHE);
-    var reqSheet = ensureTrackerSheet_(tenantSs, TRACKER_SHEET_NAMES.REQUIREMENTS, TRACKER_HEADERS.REQUIREMENTS);
+    var profileSheet = tenantSs.getSheetByName(PROFILE_SHEET_NAMES.SUBMISSIONS);
+    if (!profileSheet) continue;
+    var cacheSheet = tenantSs.getSheetByName(PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE);
+    var reqSheet = tenantSs.getSheetByName(TRACKER_SHEET_NAMES.REQUIREMENTS);
 
-    var requirements = readRequirementsRows_(reqSheet);
+    var requirements = reqSheet ? readRequirementsRows_(reqSheet) : [];
     for (var ri = 0; ri < requirements.length; ri++) {
       reqTitleMap[requirements[ri].requirementId] = requirements[ri].jobTitle || requirements[ri].requirementId;
     }
 
     var tenantCacheBucket = {
+      tenantSs: tenantSs,
       cacheSheet: cacheSheet,
-      cacheState: readResumeTextCache_(cacheSheet),
+      cacheState: cacheSheet ? readResumeTextCache_(cacheSheet) : { byFileId: {} },
       dirtyRows: [],
       appendRows: [],
     };
@@ -1732,16 +1748,43 @@ function handleProfileGetResumeCorpus_(body, auth) {
     });
   }
 
-  // Persist cache changes without touching existing candidate records
+  // Persist cache changes in batched range writes without touching existing candidate records
   for (var b = 0; b < touchedBuckets.length; b++) {
     var bkt = touchedBuckets[b];
-    for (var u = 0; u < bkt.dirtyRows.length; u++) {
-      bkt.cacheSheet
-        .getRange(bkt.dirtyRows[u].rowNumber, 1, 1, PROFILE_HEADERS.RESUME_TEXT_CACHE.length)
-        .setValues([resumeCacheRecordToRow_(bkt.dirtyRows[u].record)]);
+    if (!bkt.dirtyRows.length && !bkt.appendRows.length) continue;
+    var writeCacheSheet =
+      bkt.cacheSheet ||
+      ensureTrackerSheet_(
+        bkt.tenantSs,
+        PROFILE_SHEET_NAMES.RESUME_TEXT_CACHE,
+        PROFILE_HEADERS.RESUME_TEXT_CACHE
+      );
+    var numCols = PROFILE_HEADERS.RESUME_TEXT_CACHE.length;
+    if (bkt.dirtyRows.length > 0) {
+      bkt.dirtyRows.sort(function (x, y) {
+        return x.rowNumber - y.rowNumber;
+      });
+      var groupStart = bkt.dirtyRows[0].rowNumber;
+      var groupValues = [resumeCacheRecordToRow_(bkt.dirtyRows[0].record)];
+      for (var u = 1; u < bkt.dirtyRows.length; u++) {
+        var rowItem = bkt.dirtyRows[u];
+        if (rowItem.rowNumber === groupStart + groupValues.length) {
+          groupValues.push(resumeCacheRecordToRow_(rowItem.record));
+        } else {
+          writeCacheSheet.getRange(groupStart, 1, groupValues.length, numCols).setValues(groupValues);
+          groupStart = rowItem.rowNumber;
+          groupValues = [resumeCacheRecordToRow_(rowItem.record)];
+        }
+      }
+      writeCacheSheet.getRange(groupStart, 1, groupValues.length, numCols).setValues(groupValues);
     }
-    for (var a = 0; a < bkt.appendRows.length; a++) {
-      bkt.cacheSheet.appendRow(resumeCacheRecordToRow_(bkt.appendRows[a]));
+    if (bkt.appendRows.length > 0) {
+      var batchAppend = [];
+      for (var a = 0; a < bkt.appendRows.length; a++) {
+        batchAppend.push(resumeCacheRecordToRow_(bkt.appendRows[a]));
+      }
+      var startAppendRow = Math.max(2, writeCacheSheet.getLastRow() + 1);
+      writeCacheSheet.getRange(startAppendRow, 1, batchAppend.length, numCols).setValues(batchAppend);
     }
   }
 
@@ -1752,6 +1795,7 @@ function handleProfileGetResumeCorpus_(body, auth) {
 }
 
 function readResumeTextCache_(sheet) {
+  if (!sheet) return { byFileId: {} };
   var values = sheet.getDataRange().getValues();
   var byFileId = {};
   for (var r = 1; r < values.length; r++) {
@@ -1816,6 +1860,43 @@ function extractAndCacheResumeText_(profile, cacheState, refreshCache) {
   }
 
   var cachedEntry = cacheState.byFileId[fileId] || null;
+
+  // Fast path: serve valid cached extraction immediately without hitting Google Drive APIs.
+  if (
+    !refreshCache &&
+    cachedEntry &&
+    cachedEntry.record &&
+    cachedEntry.record.extractionStatus === 'ok' &&
+    cachedEntry.record.extractedText
+  ) {
+    var fastCompanyId = String(profile.companyId || '').trim();
+    var fastNeedsCompanyBackfill = !cachedEntry.record.companyId && Boolean(fastCompanyId);
+    var fastHitRecord = fastNeedsCompanyBackfill
+      ? {
+          resumeFileId: cachedEntry.record.resumeFileId,
+          resumeFileName: cachedEntry.record.resumeFileName,
+          mimeType: cachedEntry.record.mimeType,
+          fileUpdatedAt: cachedEntry.record.fileUpdatedAt,
+          fileSizeBytes: cachedEntry.record.fileSizeBytes,
+          extractedText: cachedEntry.record.extractedText,
+          extractionStatus: cachedEntry.record.extractionStatus,
+          extractionMessage: cachedEntry.record.extractionMessage,
+          extractedAt: cachedEntry.record.extractedAt,
+          companyId: fastCompanyId,
+        }
+      : null;
+    return {
+      text: cachedEntry.record.extractedText,
+      status: 'ok',
+      message: cachedEntry.record.extractionMessage || '',
+      cacheHit: true,
+      reprocessed: false,
+      shouldPersist: fastNeedsCompanyBackfill,
+      existingRowNumber: cachedEntry.rowNumber,
+      cacheRecord: fastHitRecord,
+    };
+  }
+
   var file = null;
   var fileUpdatedAt = '';
   var fileSizeBytes = '';
@@ -1854,7 +1935,7 @@ function extractAndCacheResumeText_(profile, cacheState, refreshCache) {
     };
   }
 
-  // Cache hit when file updatedAt and sizeBytes are unchanged
+  // Secondary cache hit when refreshCache was requested or cached text was empty but file is unchanged
   if (
     !refreshCache &&
     cachedEntry &&
