@@ -104,6 +104,10 @@ test('App.tsx mounts /super-admin, /manager, and /recruiter portals with canonic
   const trackerApi = read('src/services/trackerApi.ts');
   assert.match(trackerApi, /'tracker\.scope\.set'/);
   assert.match(trackerApi, /assertNotInClientViewOnApi/);
+  assert.match(trackerApi, /waitForPendingScopeSync/);
+  assert.match(trackerApi, /const previousSync = pendingScopeSyncPromise/);
+  const trackerCtx = read('src/context/TrackerContext.tsx');
+  assert.match(trackerCtx, /syncBackendScope\(cleanId, nextClientView\)/);
 });
 
 test('Shared pages and widgets avoid hardcoded /admin links so SUPER_ADMIN and ADMIN_MANAGER stay in their own portals', () => {

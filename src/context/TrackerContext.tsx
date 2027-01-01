@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -115,6 +116,32 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   const isInspectingCompany = Boolean(isCompanyScoped && !isDefaultCompanySelected);
   const isCompanyReadOnly = isInspectingCompany;
 
+  const lastSyncedScopeKeyRef = useRef<string | null>(null);
+
+  const syncBackendScope = useCallback(
+    (targetScope: string, nextClientView: boolean) => {
+      if (!isAuthenticated || !token || !isSuperAdmin) {
+        lastSyncedScopeKeyRef.current = null;
+        setActivePortalScopeHint(CREDENCE_COMPANY_ID, false);
+        return;
+      }
+      const cleanScope = String(targetScope || '').trim() || internalCompanyId;
+      const scopeKey = `${token}:${cleanScope}:${nextClientView ? '1' : '0'}`;
+      setActivePortalScopeHint(cleanScope, nextClientView);
+      if (lastSyncedScopeKeyRef.current === scopeKey) {
+        return;
+      }
+      lastSyncedScopeKeyRef.current = scopeKey;
+      void setTrackerPortalScope(token, cleanScope, nextClientView).catch((err) => {
+        if (lastSyncedScopeKeyRef.current === scopeKey) {
+          lastSyncedScopeKeyRef.current = null;
+        }
+        handleAuthFailure(err);
+      });
+    },
+    [isAuthenticated, token, isSuperAdmin, internalCompanyId, handleAuthFailure]
+  );
+
   const handleSetSelectedCompanyId = useCallback(
     (nextCompanyId: string) => {
       const cleanId = String(nextCompanyId || '').trim() || internalCompanyId;
@@ -122,10 +149,11 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       const nextIsDefault =
         cleanId.toUpperCase() === CREDENCE_COMPANY_ID ||
         isCredenceCompanyRecord(targetCompany);
-      setActivePortalScopeHint(cleanId, Boolean(isSuperAdmin && !nextIsDefault));
+      const nextClientView = Boolean(isSuperAdmin && !nextIsDefault);
+      syncBackendScope(cleanId, nextClientView);
       setSelectedCompanyId(cleanId);
     },
-    [companies, internalCompanyId, isSuperAdmin]
+    [companies, internalCompanyId, isSuperAdmin, syncBackendScope]
   );
 
   useEffect(() => {
@@ -140,23 +168,8 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   }, [isSuperAdmin, companies, selectedCompanyId, internalCompanyId, handleSetSelectedCompanyId]);
 
   useEffect(() => {
-    if (!isAuthenticated || !token || !isSuperAdmin) {
-      setActivePortalScopeHint(CREDENCE_COMPANY_ID, false);
-      return;
-    }
-    const targetScope = selectedCompanyId || internalCompanyId;
-    void setTrackerPortalScope(token, targetScope, isInspectingCompany).catch((err) => {
-      handleAuthFailure(err);
-    });
-  }, [
-    isAuthenticated,
-    token,
-    isSuperAdmin,
-    selectedCompanyId,
-    internalCompanyId,
-    isInspectingCompany,
-    handleAuthFailure,
-  ]);
+    syncBackendScope(selectedCompanyId || internalCompanyId, isInspectingCompany);
+  }, [syncBackendScope, selectedCompanyId, internalCompanyId, isInspectingCompany]);
 
   const scopedState = useMemo<TrackerState>(() => {
     if (!isCompanyScoped) {

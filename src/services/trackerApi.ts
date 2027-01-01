@@ -432,21 +432,32 @@ export async function setTrackerPortalScope(
 ): Promise<void> {
   setActivePortalScopeHint(companyId, clientView);
   if (!token) return;
-  const syncTask = postAppsScriptTracker<{
-    mode?: string;
-    activeCompanyId?: string;
-    clientView?: boolean;
-  }>('tracker.scope.set', {
-    token,
-    companyId: activePortalScopeCompanyId,
-  })
-    .then(() => undefined)
-    .catch((err) => {
+  const previousSync = pendingScopeSyncPromise;
+  const nextScopeCompanyId = activePortalScopeCompanyId;
+  const syncTask = (async () => {
+    if (previousSync) {
+      try {
+        await previousSync;
+      } catch {
+        // Ignore superseded scope sync errors
+      }
+    }
+    try {
+      await postAppsScriptTracker<{
+        mode?: string;
+        activeCompanyId?: string;
+        clientView?: boolean;
+      }>('tracker.scope.set', {
+        token,
+        companyId: nextScopeCompanyId,
+      });
+    } catch (err) {
       if (isUnsupportedTrackerActionError(err)) {
         return;
       }
       throw err;
-    });
+    }
+  })();
   pendingScopeSyncPromise = syncTask;
   try {
     await syncTask;
