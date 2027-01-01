@@ -66,7 +66,7 @@ export function SuperAdminLayout() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const canManageClients = isClientsSuperAdminUser(user);
+  const canManageClients = isClientsSuperAdminUser(user) && !isInspectingCompany;
   const navItems = SUPER_ADMIN_NAV_ITEMS.filter(
     (item) => item.id !== 'clients' || canManageClients
   );

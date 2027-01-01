@@ -1,6 +1,7 @@
 import { Loader2 } from 'lucide-react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { useTracker } from '../../context/TrackerContext';
 import type { UserRole } from '../../types/auth';
 import {
   CLIENTS_SUPER_ADMIN_EMAIL,
@@ -13,10 +14,16 @@ export { CLIENTS_SUPER_ADMIN_EMAIL, isClientsSuperAdminUser };
 interface ProtectedRouteProps {
   allowedRoles?: readonly UserRole[];
   allowedEmails?: readonly string[];
+  disallowClientView?: boolean;
 }
 
-export function ProtectedRoute({ allowedRoles, allowedEmails }: ProtectedRouteProps) {
+export function ProtectedRoute({
+  allowedRoles,
+  allowedEmails,
+  disallowClientView = false,
+}: ProtectedRouteProps) {
   const { isAuthenticated, isLoading, hasRole, user } = useAuth();
+  const { isInspectingCompany, selectedCompany, selectedCompanyId } = useTracker();
   const location = useLocation();
 
   if (isLoading) {
@@ -70,6 +77,22 @@ export function ProtectedRoute({ allowedRoles, allowedEmails }: ProtectedRoutePr
         />
       );
     }
+  }
+
+  if (disallowClientView && isInspectingCompany) {
+    const clientLabel = selectedCompany?.companyName || selectedCompanyId || 'client portal';
+    return (
+      <Navigate
+        to="/unauthorized"
+        replace
+        state={{
+          attemptedPath: location.pathname,
+          requiredRoles: allowedRoles,
+          clientViewBlocked: true,
+          reason: `Clients management is hidden and blocked while viewing ${clientLabel}. Switch back to Internal Company mode to manage client companies.`,
+        }}
+      />
+    );
   }
 
   return <Outlet />;

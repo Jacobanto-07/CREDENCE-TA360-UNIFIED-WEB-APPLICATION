@@ -2335,4 +2335,117 @@ test('Super Admin Team Management: full CRUD across Internal Company and Client 
   assert.ok(!credState.data.users.some((u: any) => u.companyId === 'COMP-ABB'));
 });
 
+test('Client View backend authorization blocks Clients management APIs while preserving team/recruitment access and restores Clients APIs in Internal Company mode', () => {
+  const h = createMultiTenantHarness();
+  const saToken = h.bootstrapSuperAdmin('jacoban335@gmail.com');
+
+  const createAbb = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: { companyId: 'COMP-ABB', companyName: 'ABB', status: 'Active' },
+  });
+  assert.equal(createAbb.success, true, createAbb.message);
+
+  // Switch Super Admin session to Client View (COMP-ABB)
+  const enterClientView = h.callDoPost({
+    action: 'tracker.scope.set',
+    token: saToken,
+    companyId: 'COMP-ABB',
+  });
+  assert.equal(enterClientView.success, true, enterClientView.message);
+  assert.equal(enterClientView.data.mode, 'CLIENT_VIEW');
+  assert.equal(enterClientView.data.clientView, true);
+
+  // All Clients management APIs (list, upsert/create/edit/deactivate, provision) are blocked in Client View,
+  // even if caller attempts to spoof scopeCompanyId='COMP-DEFAULT' in the request body
+  for (const blockedReq of [
+    { action: 'tracker.company.list', token: saToken },
+    { action: 'tracker.company.list', token: saToken, scopeCompanyId: 'COMP-DEFAULT' },
+    {
+      action: 'tracker.company.upsert',
+      token: saToken,
+      company: { companyName: 'NewBlockedCo', status: 'Active' },
+    },
+    {
+      action: 'tracker.company.upsert',
+      token: saToken,
+      company: { companyId: 'COMP-ABB', companyName: 'ABB', status: 'Inactive' },
+    },
+    {
+      action: 'tracker.company.provision',
+      token: saToken,
+      companyId: 'COMP-ABB',
+    },
+  ]) {
+    const res = h.callDoPost(blockedReq);
+    assert.equal(res.success, false, `Expected ${blockedReq.action} to fail in Client View`);
+    assert.equal(res.code, 'FORBIDDEN');
+  }
+
+  // Client-scoped Team Management and recruitment state remain operational while in Client View
+  const abbTeamAdd = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'ABB View Admin',
+      email: 'viewadmin@abb.test',
+      role: 'Admin',
+      status: 'Active',
+      companyId: 'COMP-ABB',
+    },
+  });
+  assert.equal(abbTeamAdd.success, true, abbTeamAdd.message);
+
+  const abbScopedState = h.callDoPost({
+    action: 'tracker.getState',
+    token: saToken,
+    companyId: 'COMP-ABB',
+  });
+  assert.equal(abbScopedState.success, true, abbScopedState.message);
+  assert.equal(abbScopedState.data.activeCompanyId, 'COMP-ABB');
+  assert.ok(abbScopedState.data.users.some((u: any) => u.email === 'viewadmin@abb.test'));
+
+  // Explicit clientView/scopeCompanyId request flag without session scope also fails closed
+  const returnInternal = h.callDoPost({
+    action: 'tracker.scope.set',
+    token: saToken,
+    companyId: 'COMP-DEFAULT',
+  });
+  assert.equal(returnInternal.success, true, returnInternal.message);
+  assert.equal(returnInternal.data.mode, 'INTERNAL_COMPANY');
+  assert.equal(returnInternal.data.clientView, false);
+
+  const hintBlocked = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    clientView: true,
+    scopeCompanyId: 'COMP-ABB',
+    company: { companyName: 'BlockedByHint', status: 'Active' },
+  });
+  assert.equal(hintBlocked.success, false);
+  assert.equal(hintBlocked.code, 'FORBIDDEN');
+
+  // After returning to Internal Company mode, Clients management APIs are restored and existing ABB data is preserved
+  const listRestored = h.callDoPost({ action: 'tracker.company.list', token: saToken });
+  assert.equal(listRestored.success, true, listRestored.message);
+  const abbRecord = listRestored.data.companies.find((c: any) => c.companyId === 'COMP-ABB');
+  assert.ok(abbRecord);
+  assert.equal(abbRecord.status, 'Active');
+
+  const upsertRestored = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: { companyId: 'COMP-INFOTECH', companyName: 'INFOTECH', status: 'Active' },
+  });
+  assert.equal(upsertRestored.success, true, upsertRestored.message);
+
+  const provRestored = h.callDoPost({
+    action: 'tracker.company.provision',
+    token: saToken,
+    companyId: 'COMP-INFOTECH',
+  });
+  assert.equal(provRestored.success, true, provRestored.message);
+});
+
+
 

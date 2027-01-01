@@ -91,6 +91,19 @@ test('App.tsx mounts /super-admin, /manager, and /recruiter portals with canonic
   assert.ok(!app.includes('PlatformSettingsPage'));
   assert.ok(!app.includes('path="settings"'));
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/pages/superAdmin/PlatformSettingsPage.tsx')), false);
+
+  // Clients management routes & navigation are disabled while Client View is active
+  assert.match(app, /disallowClientView/);
+  const protectedRouteSrc = read('src/components/auth/ProtectedRoute.tsx');
+  assert.match(protectedRouteSrc, /disallowClientView/);
+  assert.match(protectedRouteSrc, /clientViewBlocked:\s*true/);
+  const saLayout = read('src/layouts/SuperAdminLayout.tsx');
+  assert.match(saLayout, /isClientsSuperAdminUser\(user\)\s*&&\s*!isInspectingCompany/);
+  const adminLayout = read('src/layouts/AdminLayout.tsx');
+  assert.match(adminLayout, /isClientsSuperAdminUser\(user\)\s*&&\s*!isInspectingCompany/);
+  const trackerApi = read('src/services/trackerApi.ts');
+  assert.match(trackerApi, /'tracker\.scope\.set'/);
+  assert.match(trackerApi, /assertNotInClientViewOnApi/);
 });
 
 test('Shared pages and widgets avoid hardcoded /admin links so SUPER_ADMIN and ADMIN_MANAGER stay in their own portals', () => {

@@ -79,6 +79,7 @@ export default function App() {
                     <ProtectedRoute
                       allowedRoles={['SUPER_ADMIN']}
                       allowedEmails={[CLIENTS_SUPER_ADMIN_EMAIL]}
+                      disallowClientView
                     />
                   }
                 >
@@ -118,6 +119,7 @@ export default function App() {
                 <ProtectedRoute
                   allowedRoles={['SUPER_ADMIN']}
                   allowedEmails={[CLIENTS_SUPER_ADMIN_EMAIL]}
+                  disallowClientView
                 />
               }
             >

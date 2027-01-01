@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Building2,
   Check,
@@ -162,7 +163,8 @@ const EMPTY_FORM: ClientFormState = {
 
 export function ClientsPage() {
   const { token, handleAuthFailure } = useAuth();
-  const { selectedCompanyId, setSelectedCompanyId, refresh } = useTracker();
+  const { selectedCompanyId, isInspectingCompany, setSelectedCompanyId, refresh } = useTracker();
+  const navigate = useNavigate();
 
   const [companies, setCompanies] = useState<CompanyRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -183,7 +185,10 @@ export function ClientsPage() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const loadCompanies = useCallback(async () => {
-    if (!token) return;
+    if (!token || isInspectingCompany) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -195,11 +200,16 @@ export function ClientsPage() {
     } finally {
       setLoading(false);
     }
-  }, [token, handleAuthFailure]);
+  }, [token, isInspectingCompany, handleAuthFailure]);
 
   useEffect(() => {
+    if (isInspectingCompany) {
+      setFormOpen(false);
+      setEditingCompany(null);
+      return;
+    }
     void loadCompanies();
-  }, [loadCompanies]);
+  }, [isInspectingCompany, loadCompanies]);
 
   useEffect(() => {
     document.title = 'Clients management — Super Admin Portal | Credence TA360';
@@ -340,7 +350,7 @@ export function ClientsPage() {
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (!token) return;
+    if (!token || isInspectingCompany) return;
 
     const trimmedName = form.companyName.trim();
     if (!trimmedName) {
@@ -420,7 +430,7 @@ export function ClientsPage() {
   }
 
   async function handleToggleStatus(company: CompanyRecord) {
-    if (!token || isCredenceBrightLabs(company)) return;
+    if (!token || isInspectingCompany || isCredenceBrightLabs(company)) return;
     const nextStatus: CompanyStatus = company.status === 'Active' ? 'Inactive' : 'Active';
 
     setBusyCompanyId(company.companyId);
@@ -463,7 +473,7 @@ export function ClientsPage() {
   }
 
   async function handleProvision(company: CompanyRecord) {
-    if (!token || isCredenceBrightLabs(company) || busyCompanyId) return;
+    if (!token || isInspectingCompany || isCredenceBrightLabs(company) || busyCompanyId) return;
     setBusyCompanyId(company.companyId);
     setError(null);
     setSuccess(null);
@@ -483,6 +493,14 @@ export function ClientsPage() {
     } finally {
       setBusyCompanyId(null);
     }
+  }
+
+  if (isInspectingCompany) {
+    return (
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900">
+        Clients management is hidden and disabled while Client View is active. Return to Internal Company mode to manage client companies.
+      </div>
+    );
   }
 
   return (
@@ -1338,7 +1356,10 @@ export function ClientsPage() {
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setSelectedCompanyId(detailCompany.companyId)}
+                  onClick={() => {
+                    setSelectedCompanyId(detailCompany.companyId);
+                    navigate('/super-admin');
+                  }}
                   className={`flex-1 min-h-[34px] px-3 rounded-lg border text-xs font-medium ${
                     selectedCompanyId === detailCompany.companyId
                       ? 'border-slate-900 bg-slate-900 text-white'

@@ -24,6 +24,7 @@ import {
   SUPER_ADMIN_NAV_ITEMS,
 } from '../config/portalModules';
 import { useAuth } from '../context/AuthContext';
+import { useTracker } from '../context/TrackerContext';
 import { getRoleDisplayLabel } from '../utils/authAccess';
 import {
   getCandidateRegistrationPath,
@@ -88,10 +89,11 @@ export function AdminLayout({ variant = 'admin' }: AdminLayoutProps) {
   });
   const copyTimerRef = useRef<number | null>(null);
   const { user, signOut } = useAuth();
+  const { isInspectingCompany } = useTracker();
   const location = useLocation();
   const navigate = useNavigate();
 
-  const canManageClients = isClientsSuperAdminUser(user);
+  const canManageClients = isClientsSuperAdminUser(user) && !isInspectingCompany;
   const isSuperAdminClientsView = variant !== 'manager' && canManageClients;
   const navItems = isSuperAdminClientsView
     ? SUPER_ADMIN_NAV_ITEMS.filter((item) => item.id !== 'clients' || canManageClients)

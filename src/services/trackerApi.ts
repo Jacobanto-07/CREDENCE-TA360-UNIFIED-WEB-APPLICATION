@@ -416,13 +416,79 @@ export async function fetchTrackerState(
   };
 }
 
+let activePortalScopeCompanyId = 'COMP-DEFAULT';
+let activePortalClientView = false;
+let pendingScopeSyncPromise: Promise<void> | null = null;
+
+export function setActivePortalScopeHint(companyId: string, clientView: boolean): void {
+  activePortalScopeCompanyId = String(companyId || '').trim() || 'COMP-DEFAULT';
+  activePortalClientView = Boolean(clientView);
+}
+
+export async function setTrackerPortalScope(
+  token: string,
+  companyId: string,
+  clientView: boolean
+): Promise<void> {
+  setActivePortalScopeHint(companyId, clientView);
+  if (!token) return;
+  const syncTask = postAppsScriptTracker<{
+    mode?: string;
+    activeCompanyId?: string;
+    clientView?: boolean;
+  }>('tracker.scope.set', {
+    token,
+    companyId: activePortalScopeCompanyId,
+  })
+    .then(() => undefined)
+    .catch((err) => {
+      if (isUnsupportedTrackerActionError(err)) {
+        return;
+      }
+      throw err;
+    });
+  pendingScopeSyncPromise = syncTask;
+  try {
+    await syncTask;
+  } finally {
+    if (pendingScopeSyncPromise === syncTask) {
+      pendingScopeSyncPromise = null;
+    }
+  }
+}
+
+async function waitForPendingScopeSync(): Promise<void> {
+  if (pendingScopeSyncPromise) {
+    try {
+      await pendingScopeSyncPromise;
+    } catch {
+      // Errors on individual scope calls are handled by their callers
+    }
+  }
+}
+
+function assertNotInClientViewOnApi(): void {
+  if (activePortalClientView) {
+    throw new TrackerApiError(
+      'FORBIDDEN',
+      'Clients management is disabled while Client View is active. Return to Internal Company mode first.'
+    );
+  }
+}
+
 export async function fetchCompanies(token: string): Promise<CompanyRecord[]> {
   if (!token) {
     throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
   }
+  await waitForPendingScopeSync();
+  assertNotInClientViewOnApi();
   const remote = await postAppsScriptTracker<{ companies?: CompanyRecord[] }>(
     'tracker.company.list',
-    { token }
+    {
+      token,
+      scopeCompanyId: activePortalScopeCompanyId,
+      clientView: activePortalClientView,
+    }
   );
   return Array.isArray(remote.companies) ? remote.companies : [];
 }
@@ -465,9 +531,16 @@ export async function upsertCompany(
   if (!token) {
     throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
   }
+  await waitForPendingScopeSync();
+  assertNotInClientViewOnApi();
   const remote = await postAppsScriptTracker<{ company: CompanyRecord }>(
     'tracker.company.upsert',
-    { token, company }
+    {
+      token,
+      company,
+      scopeCompanyId: activePortalScopeCompanyId,
+      clientView: activePortalClientView,
+    }
   );
   return remote.company;
 }
@@ -487,6 +560,8 @@ export async function provisionCompanyResources(
   if (!token) {
     throw new TrackerApiError('UNAUTHORIZED', 'Authentication required.');
   }
+  await waitForPendingScopeSync();
+  assertNotInClientViewOnApi();
   const companyId =
     typeof companyOrId === 'string' ? companyOrId.trim() : companyOrId.companyId;
   if (!companyId) {
@@ -496,7 +571,12 @@ export async function provisionCompanyResources(
   try {
     const remote = await postAppsScriptTracker<{ company: CompanyRecord }>(
       'tracker.company.provision',
-      { token, companyId }
+      {
+        token,
+        companyId,
+        scopeCompanyId: activePortalScopeCompanyId,
+        clientView: activePortalClientView,
+      }
     );
     return remote.company;
   } catch (err) {

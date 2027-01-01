@@ -372,15 +372,23 @@ function dispatchTrackerAction_(body) {
         data: handleTrackerUpsertSubmission_(body.submission || body, subAuth),
       });
     }
+    if (action === 'tracker.scope.set') {
+      var setScopeAuth = authorizeTracker_(body, ['SUPER_ADMIN']);
+      return trackerJsonResponse_({
+        success: true,
+        data: handleTrackerSetPortalScope_(body, setScopeAuth),
+      });
+    }
     if (action === 'tracker.company.list') {
       var compListAuth = authorizeTracker_(body, ALL_TRACKER_ROLES);
       return trackerJsonResponse_({
         success: true,
-        data: handleTrackerCompanyList_(compListAuth),
+        data: handleTrackerCompanyList_(compListAuth, body),
       });
     }
     if (action === 'tracker.company.upsert') {
       var compUpsertAuth = authorizeTracker_(body, ['SUPER_ADMIN']);
+      assertNotInClientViewForClientsApi_(compUpsertAuth, body);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerCompanyUpsert_(body.company || body, compUpsertAuth),
@@ -388,6 +396,7 @@ function dispatchTrackerAction_(body) {
     }
     if (action === 'tracker.company.provision') {
       var compProvisionAuth = authorizeTracker_(body, ['SUPER_ADMIN']);
+      assertNotInClientViewForClientsApi_(compProvisionAuth, body);
       return trackerJsonResponse_({
         success: true,
         data: handleTrackerCompanyProvision_(body.company || body, compProvisionAuth),
@@ -1384,6 +1393,7 @@ function handleTrackerAuthLogout_(body) {
           );
         }
       }
+      clearPortalSessionScopeByJti_(jti);
     }
   }
 
@@ -4524,7 +4534,134 @@ function getCompanyDriveFolder_(companyId, folderKind) {
   return null;
 }
 
-function handleTrackerCompanyList_(auth) {
+function isInternalPortalScopeValue_(scopeCompanyId) {
+  var clean = String(scopeCompanyId || '').trim();
+  if (!clean || clean === 'ALL' || clean === PLATFORM_COMPANY_ID) {
+    return true;
+  }
+  return clean.toUpperCase() === DEFAULT_COMPANY_ID || clean.toLowerCase() === LEGACY_DEFAULT_COMPANY_UUID;
+}
+
+function clearPortalSessionScopeByJti_(jti) {
+  var cleanJti = String(jti || '').trim();
+  if (!cleanJti) return;
+  try {
+    CacheService.getScriptCache().remove('portal_scope_' + cleanJti);
+  } catch (ignoreCacheErr) {}
+  try {
+    var props = PropertiesService.getScriptProperties();
+    if (typeof props.deleteProperty === 'function') {
+      props.deleteProperty('scope_jti_' + cleanJti);
+    }
+  } catch (ignorePropErr) {}
+}
+
+function getPortalSessionScope_(auth) {
+  var jti = auth && auth.jti ? String(auth.jti).trim() : '';
+  if (!jti) return '';
+  try {
+    var cached = CacheService.getScriptCache().get('portal_scope_' + jti);
+    if (cached) {
+      return String(cached).trim();
+    }
+  } catch (ignoreCacheReadErr) {}
+  try {
+    var stored = PropertiesService.getScriptProperties().getProperty('scope_jti_' + jti);
+    return stored ? String(stored).trim() : '';
+  } catch (ignorePropReadErr) {
+    return '';
+  }
+}
+
+function handleTrackerSetPortalScope_(body, auth) {
+  if (!auth || auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
+    throw trackerError_('FORBIDDEN', 'Only Super Admin can switch portal scope.');
+  }
+  var requested = String(
+    (body && (body.companyId || body.scopeCompanyId || body.activeCompanyId)) || ''
+  ).trim();
+  var jti = String(auth.jti || '').trim();
+  var ss = getTrackerSpreadsheet_();
+  var compSheet = ensureTrackerSheet_(
+    ss,
+    TRACKER_SHEET_NAMES.COMPANIES,
+    TRACKER_HEADERS.COMPANIES
+  );
+  ensureDefaultCompanySeed_(ss);
+  var companies = readCompaniesRows_(compSheet);
+
+  if (isInternalPortalScopeValue_(requested)) {
+    clearPortalSessionScopeByJti_(jti);
+    return {
+      mode: 'INTERNAL_COMPANY',
+      activeCompanyId: DEFAULT_COMPANY_ID,
+      clientView: false,
+    };
+  }
+
+  var matchedCompany = null;
+  for (var i = 0; i < companies.length; i++) {
+    if (companies[i].companyId === requested) {
+      matchedCompany = companies[i];
+      break;
+    }
+  }
+  if (!matchedCompany) {
+    throw trackerError_('VALIDATION_ERROR', 'Target company does not exist.');
+  }
+  if (isCredenceBrightLabsCompany_(matchedCompany.companyId, matchedCompany.companyName, matchedCompany.legacyCompanyId)) {
+    clearPortalSessionScopeByJti_(jti);
+    return {
+      mode: 'INTERNAL_COMPANY',
+      activeCompanyId: matchedCompany.companyId,
+      clientView: false,
+    };
+  }
+
+  if (jti) {
+    var ttl = Math.min(21600, Math.max(60, Math.ceil((Number(auth.expiresAt || 0) - Date.now()) / 1000) || 3600));
+    try {
+      CacheService.getScriptCache().put('portal_scope_' + jti, matchedCompany.companyId, ttl);
+    } catch (ignoreCachePutErr) {}
+    try {
+      PropertiesService.getScriptProperties().setProperty('scope_jti_' + jti, matchedCompany.companyId);
+    } catch (ignorePropPutErr) {}
+  }
+
+  return {
+    mode: 'CLIENT_VIEW',
+    activeCompanyId: matchedCompany.companyId,
+    clientView: true,
+  };
+}
+
+function assertNotInClientViewForClientsApi_(auth, body) {
+  if (!auth || auth.role !== TRACKER_ROLES.SUPER_ADMIN) {
+    return;
+  }
+  var explicitClientView = Boolean(body && body.clientView === true);
+  var hintScope = String(
+    (body && (body.scopeCompanyId || body.activeCompanyId || body.viewScope)) || ''
+  ).trim();
+  if (explicitClientView || (hintScope && !isInternalPortalScopeValue_(hintScope))) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'Clients management is disabled while Client View is active. Return to Internal Company mode first.'
+    );
+  }
+  var sessionScope = getPortalSessionScope_(auth);
+  if (sessionScope && !isInternalPortalScopeValue_(sessionScope)) {
+    throw trackerError_(
+      'FORBIDDEN',
+      'Clients management is disabled while Client View is active. Return to Internal Company mode first.'
+    );
+  }
+}
+
+function handleTrackerCompanyList_(auth, body) {
+  if (auth && auth.role === TRACKER_ROLES.SUPER_ADMIN) {
+    assertNotInClientViewForClientsApi_(auth, body);
+  }
   var ss = getTrackerSpreadsheet_();
   var compSheet = ensureTrackerSheet_(
     ss,

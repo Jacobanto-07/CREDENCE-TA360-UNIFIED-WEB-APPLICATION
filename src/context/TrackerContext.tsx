@@ -12,8 +12,10 @@ import {
   deleteTrackerUser,
   fetchTrackerState,
   generateRequirementJd,
+  setActivePortalScopeHint,
   setDailyTarget,
   setMonthlyTarget,
+  setTrackerPortalScope,
   updateMonthlyTarget,
   upsertDailySubmission,
   upsertRequirement,
@@ -113,16 +115,48 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   const isInspectingCompany = Boolean(isCompanyScoped && !isDefaultCompanySelected);
   const isCompanyReadOnly = isInspectingCompany;
 
+  const handleSetSelectedCompanyId = useCallback(
+    (nextCompanyId: string) => {
+      const cleanId = String(nextCompanyId || '').trim() || internalCompanyId;
+      const targetCompany = companies.find((c) => c.companyId === cleanId) ?? null;
+      const nextIsDefault =
+        cleanId.toUpperCase() === CREDENCE_COMPANY_ID ||
+        isCredenceCompanyRecord(targetCompany);
+      setActivePortalScopeHint(cleanId, Boolean(isSuperAdmin && !nextIsDefault));
+      setSelectedCompanyId(cleanId);
+    },
+    [companies, internalCompanyId, isSuperAdmin]
+  );
+
   useEffect(() => {
     if (!isSuperAdmin) return;
     if (!selectedCompanyId || selectedCompanyId === 'ALL') {
-      setSelectedCompanyId(internalCompanyId);
+      handleSetSelectedCompanyId(internalCompanyId);
       return;
     }
     if (companies.length > 0 && !companies.some((c) => c.companyId === selectedCompanyId)) {
-      setSelectedCompanyId(internalCompanyId);
+      handleSetSelectedCompanyId(internalCompanyId);
     }
-  }, [isSuperAdmin, companies, selectedCompanyId, internalCompanyId]);
+  }, [isSuperAdmin, companies, selectedCompanyId, internalCompanyId, handleSetSelectedCompanyId]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !token || !isSuperAdmin) {
+      setActivePortalScopeHint(CREDENCE_COMPANY_ID, false);
+      return;
+    }
+    const targetScope = selectedCompanyId || internalCompanyId;
+    void setTrackerPortalScope(token, targetScope, isInspectingCompany).catch((err) => {
+      handleAuthFailure(err);
+    });
+  }, [
+    isAuthenticated,
+    token,
+    isSuperAdmin,
+    selectedCompanyId,
+    internalCompanyId,
+    isInspectingCompany,
+    handleAuthFailure,
+  ]);
 
   const scopedState = useMemo<TrackerState>(() => {
     if (!isCompanyScoped) {
@@ -404,7 +438,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       selectedCompany,
       isInspectingCompany,
       isCompanyReadOnly,
-      setSelectedCompanyId,
+      setSelectedCompanyId: handleSetSelectedCompanyId,
       loading,
       error,
       backendSynced,
@@ -426,6 +460,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       selectedCompany,
       isInspectingCompany,
       isCompanyReadOnly,
+      handleSetSelectedCompanyId,
       loading,
       error,
       backendSynced,
