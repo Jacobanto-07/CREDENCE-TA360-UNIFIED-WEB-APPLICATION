@@ -428,6 +428,12 @@ export async function fetchCompanies(token: string): Promise<CompanyRecord[]> {
   return Array.isArray(remote.companies) ? remote.companies : [];
 }
 
+export interface CompanyLogoUploadInput {
+  fileName: string;
+  mimeType: string;
+  base64Content: string;
+}
+
 export interface UpsertCompanyInput {
   companyId?: string;
   companyName: string;
@@ -449,6 +455,8 @@ export interface UpsertCompanyInput {
   officeClosingTime?: string;
   notes?: string;
   provisionResources?: boolean;
+  logoUpload?: CompanyLogoUploadInput;
+  removeLogo?: boolean;
 }
 
 export async function upsertCompany(

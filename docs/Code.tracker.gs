@@ -80,6 +80,9 @@ var TRACKER_HEADERS = {
     'officeWorkingDays',
     'officeOpeningTime',
     'officeClosingTime',
+    'logoFileId',
+    'logoMimeType',
+    'logoFileName',
   ],
   PLATFORM_SETTINGS: [
     'settingKey',
@@ -3437,6 +3440,9 @@ function readClientWorkspacesMap_(masterSs) {
       officeWorkingDays: unescapeCell_(values[r][22]),
       officeOpeningTime: unescapeCell_(values[r][23]),
       officeClosingTime: unescapeCell_(values[r][24]),
+      logoFileId: String(values[r][25] || '').trim(),
+      logoMimeType: String(values[r][26] || '').trim(),
+      logoFileName: unescapeCell_(values[r][27]),
     };
   }
   return map;
@@ -3481,6 +3487,9 @@ function upsertClientWorkspaceRow_(masterSs, record) {
     sanitizeCell_(record.officeWorkingDays || ''),
     sanitizeCell_(record.officeOpeningTime || ''),
     sanitizeCell_(record.officeClosingTime || ''),
+    String(record.logoFileId || '').trim(),
+    String(record.logoMimeType || '').trim(),
+    sanitizeCell_(record.logoFileName || ''),
   ];
   if (existing && existing.rowNum > 1) {
     sheet.getRange(existing.rowNum, 1, 1, row.length).setValues([row]);
@@ -3549,6 +3558,19 @@ function mergeCompanyWithWorkspace_(company, workspace, masterSs) {
     if (workspace.officeOpeningTime) out.officeOpeningTime = workspace.officeOpeningTime;
     if (workspace.officeClosingTime) out.officeClosingTime = workspace.officeClosingTime;
     if (workspace.legacyCompanyId) out.legacyCompanyId = workspace.legacyCompanyId;
+    if (workspace.logoFileId) out.logoFileId = workspace.logoFileId;
+    if (workspace.logoMimeType) out.logoMimeType = workspace.logoMimeType;
+    if (workspace.logoFileName) out.logoFileName = workspace.logoFileName;
+    if (workspace.logoFileId) {
+      var resolvedLogoUri = resolveCompanyLogoDataUri_(
+        company.companyId,
+        workspace.logoFileId,
+        workspace.logoMimeType
+      );
+      if (resolvedLogoUri) {
+        out.logoDataUri = resolvedLogoUri;
+      }
+    }
   } else if (isCredenceBrightLabsCompany_(company.companyId, company.companyName, null)) {
     var props = PropertiesService.getScriptProperties();
     var masterId = '';
@@ -3588,6 +3610,305 @@ function mergeCompanyWithWorkspace_(company, workspace, masterSs) {
   }
 
   return out;
+}
+
+var COMPANY_LOGO_MAX_BYTES = 512000;
+
+function normalizeCompanyLogoMime_(rawMime) {
+  var m = String(rawMime || '').trim().toLowerCase();
+  if (m === 'image/jpg') return 'image/jpeg';
+  if (m === 'image/png' || m === 'image/jpeg' || m === 'image/webp') return m;
+  return '';
+}
+
+function getCompanyLogoExtensionForMime_(mime) {
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/jpeg') return 'jpg';
+  if (mime === 'image/webp') return 'webp';
+  return 'png';
+}
+
+function verifyCompanyLogoMagicBytes_(bytes, mime) {
+  if (!bytes || bytes.length < 12) return false;
+  var b0 = bytes[0] & 0xff;
+  var b1 = bytes[1] & 0xff;
+  var b2 = bytes[2] & 0xff;
+  var b3 = bytes[3] & 0xff;
+  if (mime === 'image/png') {
+    var b4 = bytes[4] & 0xff;
+    var b5 = bytes[5] & 0xff;
+    var b6 = bytes[6] & 0xff;
+    var b7 = bytes[7] & 0xff;
+    return b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47 &&
+      b4 === 0x0d && b5 === 0x0a && b6 === 0x1a && b7 === 0x0a;
+  }
+  if (mime === 'image/jpeg') {
+    return b0 === 0xff && b1 === 0xd8 && b2 === 0xff;
+  }
+  if (mime === 'image/webp') {
+    var b8 = bytes[8] & 0xff;
+    var b9 = bytes[9] & 0xff;
+    var b10 = bytes[10] & 0xff;
+    var b11 = bytes[11] & 0xff;
+    return (
+      b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46 &&
+      b8 === 0x57 && b9 === 0x45 && b10 === 0x42 && b11 === 0x50
+    );
+  }
+  return false;
+}
+
+function sanitizeCompanyLogoFileName_(rawName, ext) {
+  var base = String(rawName || '').trim().split(/[\\/]/).pop() || '';
+  base = base.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  if (!base) base = 'logo.' + ext;
+  if (base.length > 80) base = base.slice(0, 80);
+  if (!/\.(png|jpg|jpeg|webp)$/i.test(base)) {
+    base = base.replace(/\.[^.]*$/, '') + '.' + ext;
+  }
+  return base;
+}
+
+function validateAndDecodeCompanyLogoInput_(input) {
+  if (!input || typeof input !== 'object') {
+    return { action: 'keep' };
+  }
+  var uploadObj = input.logoUpload && typeof input.logoUpload === 'object' ? input.logoUpload : null;
+  var rawContent = uploadObj
+    ? (uploadObj.base64Content || uploadObj.dataUri || '')
+    : (input.logoBase64 || input.logoDataUri || '');
+  var rawMime = uploadObj ? uploadObj.mimeType : input.logoMimeType;
+  var rawFileName = uploadObj ? uploadObj.fileName : input.logoFileName;
+
+  if (!String(rawContent || '').trim()) {
+    if (input.removeLogo === true) {
+      return { action: 'remove' };
+    }
+    return { action: 'keep' };
+  }
+
+  var rawStr = String(rawContent || '').trim();
+  var base64Part = rawStr;
+  var dataUriMatch = rawStr.match(/^data:([^;]+);base64,([\s\S]+)$/i);
+  var declaredMime = normalizeCompanyLogoMime_(rawMime);
+  if (dataUriMatch) {
+    var uriMime = normalizeCompanyLogoMime_(dataUriMatch[1]);
+    if (!uriMime) {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'Company logo must be a PNG, JPEG, or WebP image.'
+      );
+    }
+    if (declaredMime && declaredMime !== uriMime) {
+      throw trackerError_(
+        'VALIDATION_ERROR',
+        'Company logo MIME type does not match the image payload.'
+      );
+    }
+    declaredMime = uriMime;
+    base64Part = String(dataUriMatch[2] || '').replace(/\s+/g, '');
+  } else {
+    base64Part = rawStr.replace(/\s+/g, '');
+  }
+
+  if (!declaredMime) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'Company logo must be a PNG, JPEG, or WebP image.'
+    );
+  }
+
+  // Reject bloated base64 strings early before decoding
+  if (base64Part.length > Math.ceil((COMPANY_LOGO_MAX_BYTES * 4) / 3) + 64) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'Company logo exceeds the 500 KB maximum file size.'
+    );
+  }
+
+  var bytes = null;
+  try {
+    bytes = Utilities.base64Decode(base64Part);
+  } catch (decodeErr) {
+    throw trackerError_('VALIDATION_ERROR', 'Invalid base64 image data for company logo.');
+  }
+
+  if (!bytes || bytes.length < 12) {
+    throw trackerError_('VALIDATION_ERROR', 'Uploaded company logo image is empty or corrupted.');
+  }
+  if (bytes.length > COMPANY_LOGO_MAX_BYTES) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'Company logo exceeds the 500 KB maximum file size.'
+    );
+  }
+  if (!verifyCompanyLogoMagicBytes_(bytes, declaredMime)) {
+    throw trackerError_(
+      'VALIDATION_ERROR',
+      'Uploaded file content does not match a valid PNG, JPEG, or WebP image.'
+    );
+  }
+
+  var ext = getCompanyLogoExtensionForMime_(declaredMime);
+  return {
+    action: 'set',
+    mimeType: declaredMime,
+    ext: ext,
+    fileName: sanitizeCompanyLogoFileName_(rawFileName, ext),
+    bytes: bytes,
+  };
+}
+
+function getCompanyLogoCacheKey_(companyId, logoFileId) {
+  return 'COMPANY_LOGO_URI_V1:' + String(companyId || '').trim() + ':' + String(logoFileId || '').trim();
+}
+
+function invalidateCompanyLogoCache_(companyId, logoFileId) {
+  if (!companyId || !logoFileId) return;
+  if (typeof CacheService === 'undefined' || !CacheService || typeof CacheService.getScriptCache !== 'function') {
+    return;
+  }
+  try {
+    CacheService.getScriptCache().remove(getCompanyLogoCacheKey_(companyId, logoFileId));
+  } catch (ignoreCache) {}
+}
+
+function resolveCompanyLogoDataUri_(companyId, logoFileId, logoMimeType) {
+  var fid = String(logoFileId || '').trim();
+  if (!fid || typeof DriveApp === 'undefined' || !DriveApp || typeof DriveApp.getFileById !== 'function') {
+    return '';
+  }
+  var cacheKey = getCompanyLogoCacheKey_(companyId, fid);
+  if (typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function') {
+    try {
+      var cached = CacheService.getScriptCache().get(cacheKey);
+      if (cached && /^data:image\/(png|jpeg|webp);base64,/i.test(cached)) {
+        return cached;
+      }
+    } catch (ignoreCacheRead) {}
+  }
+  try {
+    var file = DriveApp.getFileById(fid);
+    if (!file || (typeof file.isTrashed === 'function' && file.isTrashed())) {
+      return '';
+    }
+    var blob = file.getBlob();
+    if (!blob) return '';
+    var bytes = typeof blob.getBytes === 'function' ? blob.getBytes() : null;
+    if (!bytes || bytes.length === 0) return '';
+    var mime =
+      normalizeCompanyLogoMime_(logoMimeType) ||
+      normalizeCompanyLogoMime_(typeof blob.getContentType === 'function' ? blob.getContentType() : '') ||
+      'image/png';
+    var dataUri = 'data:' + mime + ';base64,' + Utilities.base64Encode(bytes);
+    if (
+      dataUri.length <= 95000 &&
+      typeof CacheService !== 'undefined' &&
+      CacheService &&
+      typeof CacheService.getScriptCache === 'function'
+    ) {
+      try {
+        CacheService.getScriptCache().put(cacheKey, dataUri, 21600);
+      } catch (ignoreCachePut) {}
+    }
+    return dataUri;
+  } catch (err) {
+    return '';
+  }
+}
+
+function isLogoFileOwnedByCompanyWorkspace_(fileObj, companyFolderId) {
+  if (!fileObj) return false;
+  var targetRootId = String(companyFolderId || '').trim();
+  if (!targetRootId || typeof fileObj.getParents !== 'function') {
+    // Only reached when Drive mock does not expose getParents(); caller already matched existingWs.logoFileId scoped to companyId
+    return true;
+  }
+  try {
+    var parents = fileObj.getParents();
+    while (parents && parents.hasNext()) {
+      var parent = parents.next();
+      if (!parent) continue;
+      if (parent.getId() === targetRootId) return true;
+      if (typeof parent.getParents === 'function') {
+        var grandParents = parent.getParents();
+        while (grandParents && grandParents.hasNext()) {
+          var gp = grandParents.next();
+          if (gp && gp.getId() === targetRootId) return true;
+        }
+      }
+    }
+  } catch (ignoreParents) {
+    return false;
+  }
+  return false;
+}
+
+function trashCompanyLogoFileSafely_(companyId, existingFileId, companyFolderId) {
+  var fid = String(existingFileId || '').trim();
+  if (!fid) return;
+  invalidateCompanyLogoCache_(companyId, fid);
+  if (typeof DriveApp === 'undefined' || !DriveApp || typeof DriveApp.getFileById !== 'function') {
+    return;
+  }
+  try {
+    var existingFile = DriveApp.getFileById(fid);
+    if (!existingFile) return;
+    if (!isLogoFileOwnedByCompanyWorkspace_(existingFile, companyFolderId)) {
+      return;
+    }
+    if (typeof existingFile.setTrashed === 'function') {
+      existingFile.setTrashed(true);
+    }
+  } catch (ignoreTrash) {}
+}
+
+function applyCompanyLogoMutation_(baseRecord, existingWs, logoMutation, targetFolder) {
+  if (!logoMutation || logoMutation.action === 'keep') {
+    return;
+  }
+  var prevFileId = (existingWs && existingWs.logoFileId) || baseRecord.logoFileId || '';
+  var companyFolderId = baseRecord.folderId || (targetFolder && typeof targetFolder.getId === 'function' ? targetFolder.getId() : '');
+
+  if (logoMutation.action === 'remove') {
+    if (prevFileId) {
+      trashCompanyLogoFileSafely_(baseRecord.companyId, prevFileId, companyFolderId);
+    }
+    baseRecord.logoFileId = '';
+    baseRecord.logoMimeType = '';
+    baseRecord.logoFileName = '';
+    return;
+  }
+
+  if (logoMutation.action === 'set') {
+    if (
+      !targetFolder ||
+      typeof targetFolder.createFile !== 'function' ||
+      typeof DriveApp === 'undefined' ||
+      !DriveApp
+    ) {
+      throw trackerError_(
+        'DRIVE_UNAVAILABLE',
+        'Company Google Drive workspace is not provisioned yet. Provision the workspace before uploading a logo.'
+      );
+    }
+    var brandingFolder = getOrCreateChildFolderIdempotent_(targetFolder, 'Branding', '');
+    var storedName = baseRecord.companyId + '-logo.' + logoMutation.ext;
+    var blob = Utilities.newBlob(logoMutation.bytes, logoMutation.mimeType, storedName);
+    var savedFile = brandingFolder.createFile(blob);
+    var savedFileId = savedFile && typeof savedFile.getId === 'function' ? String(savedFile.getId() || '').trim() : '';
+    if (!savedFileId) {
+      throw trackerError_('DRIVE_WRITE_FAILED', 'Unable to save company logo file in Google Drive.');
+    }
+
+    if (prevFileId && prevFileId !== savedFileId) {
+      trashCompanyLogoFileSafely_(baseRecord.companyId, prevFileId, companyFolderId);
+    }
+    invalidateCompanyLogoCache_(baseRecord.companyId, savedFileId);
+    baseRecord.logoFileId = savedFileId;
+    baseRecord.logoMimeType = logoMutation.mimeType;
+    baseRecord.logoFileName = logoMutation.fileName || storedName;
+  }
 }
 
 function enrichCompaniesWithWorkspaces_(masterSs, companies) {
@@ -3741,6 +4062,15 @@ function syncCompaniesJsonRegistry_(masterSs, optRootFolder) {
       if (isCredenceBrightLabsCompany_(comp.companyId, comp.companyName, comp)) {
         if (existingEntry) {
           existingEntry.status = comp.status || 'Active';
+          if (comp.logoFileId) {
+            existingEntry.logoFileId = comp.logoFileId;
+            existingEntry.logoMimeType = comp.logoMimeType || '';
+            existingEntry.logoFileName = comp.logoFileName || '';
+          } else {
+            delete existingEntry.logoFileId;
+            delete existingEntry.logoMimeType;
+            delete existingEntry.logoFileName;
+          }
           merged.push(existingEntry);
           seenIds[String(existingEntry.id)] = true;
           seenIds[comp.companyId] = true;
@@ -3772,6 +4102,15 @@ function syncCompaniesJsonRegistry_(masterSs, optRootFolder) {
       if (comp.officeWorkingDays !== undefined) entry.officeWorkingDays = comp.officeWorkingDays || '';
       if (comp.officeOpeningTime !== undefined) entry.officeOpeningTime = comp.officeOpeningTime || '';
       if (comp.officeClosingTime !== undefined) entry.officeClosingTime = comp.officeClosingTime || '';
+      if (comp.logoFileId) {
+        entry.logoFileId = comp.logoFileId;
+        entry.logoMimeType = comp.logoMimeType || '';
+        entry.logoFileName = comp.logoFileName || '';
+      } else {
+        delete entry.logoFileId;
+        delete entry.logoMimeType;
+        delete entry.logoFileName;
+      }
       if (comp.primaryAdminEmail !== undefined) entry.primaryAdminEmail = comp.primaryAdminEmail || '';
       if (comp.domain !== undefined) entry.domain = comp.domain || '';
       merged.push(entry);
@@ -3863,6 +4202,9 @@ function provisionClientCompanyInfrastructure_(masterSs, savedCompany, inputDeta
       details.officeClosingTime !== undefined
         ? String(details.officeClosingTime || '').trim()
         : (existingWs && existingWs.officeClosingTime) || '',
+    logoFileId: (existingWs && existingWs.logoFileId) || '',
+    logoMimeType: (existingWs && existingWs.logoMimeType) || '',
+    logoFileName: (existingWs && existingWs.logoFileName) || '',
     legacyCompanyId:
       details.legacyCompanyId !== undefined
         ? String(details.legacyCompanyId || '').trim()
@@ -3870,6 +4212,9 @@ function provisionClientCompanyInfrastructure_(masterSs, savedCompany, inputDeta
     updatedAt: now,
     updatedBy: actor || '',
   };
+
+  var logoMutation =
+    details._validatedLogoMutation || validateAndDecodeCompanyLogoInput_(details);
 
   if (isCredenceBrightLabsCompany_(savedCompany.companyId, savedCompany.companyName, existingWs)) {
     var props = PropertiesService.getScriptProperties();
@@ -3894,6 +4239,24 @@ function provisionClientCompanyInfrastructure_(masterSs, savedCompany, inputDeta
       String(props.getProperty('BACKUP_DRIVE_FOLDER_ID') || props.getProperty('BACKUPS_FOLDER_ID') || '').trim();
     baseRecord.legacyCompanyId = baseRecord.legacyCompanyId || LEGACY_DEFAULT_COMPANY_UUID;
 
+    if (logoMutation.action !== 'keep') {
+      var defaultRootFolder = null;
+      if (
+        baseRecord.folderId &&
+        typeof DriveApp !== 'undefined' &&
+        DriveApp &&
+        typeof DriveApp.getFolderById === 'function'
+      ) {
+        try {
+          defaultRootFolder = DriveApp.getFolderById(baseRecord.folderId);
+        } catch (ignoreDefaultFolder) {}
+      }
+      if (!defaultRootFolder) {
+        defaultRootFolder = getWorkspaceRootFolderOrNull_();
+      }
+      applyCompanyLogoMutation_(baseRecord, existingWs, logoMutation, defaultRootFolder);
+    }
+
     upsertClientWorkspaceRow_(masterSs, baseRecord);
     syncCompaniesJsonRegistry_(masterSs, getWorkspaceRootFolderOrNull_());
     return baseRecord;
@@ -3909,7 +4272,7 @@ function provisionClientCompanyInfrastructure_(masterSs, savedCompany, inputDeta
     typeof SpreadsheetApp.create === 'function';
 
   if (!hasDriveCreate || !hasSpreadsheetCreate) {
-    if (forceProvision === true) {
+    if (forceProvision === true || logoMutation.action === 'set') {
       throw trackerError_(
         'PROVISIONING_UNAVAILABLE',
         'Google Drive and Spreadsheet provisioning services are not available in this runtime.'
@@ -3930,7 +4293,11 @@ function provisionClientCompanyInfrastructure_(masterSs, savedCompany, inputDeta
       details.officeWorkingDays !== undefined ||
       details.officeOpeningTime !== undefined ||
       details.officeClosingTime !== undefined ||
-      details.legacyCompanyId !== undefined;
+      details.legacyCompanyId !== undefined ||
+      logoMutation.action !== 'keep';
+    if (logoMutation.action === 'remove') {
+      applyCompanyLogoMutation_(baseRecord, existingWs, logoMutation, null);
+    }
     if (hasMetadataUpdates) {
       upsertClientWorkspaceRow_(masterSs, baseRecord);
     }
@@ -3979,6 +4346,10 @@ function provisionClientCompanyInfrastructure_(masterSs, savedCompany, inputDeta
   baseRecord.offersFolderId = offersFolder.getId();
   baseRecord.onboardingDocsFolderId = onboardingFolder.getId();
   baseRecord.backupsFolderId = backupsFolder.getId();
+
+  if (logoMutation.action !== 'keep') {
+    applyCompanyLogoMutation_(baseRecord, existingWs, logoMutation, companyFolder);
+  }
 
   upsertClientWorkspaceRow_(masterSs, baseRecord);
   syncCompaniesJsonRegistry_(masterSs, rootFolder);
@@ -4188,6 +4559,9 @@ function handleTrackerCompanyUpsert_(input, auth) {
     throw trackerError_('VALIDATION_ERROR', 'POC 2 Email ID must be a valid email address.');
   }
 
+  // Validate logo payload before acquiring ScriptLock or creating Drive/Sheet resources
+  var validatedLogoMutation = validateAndDecodeCompanyLogoInput_(input);
+
   var domain = input.domain ? String(input.domain).trim() : '';
   var notes = input.notes ? String(input.notes).trim() : '';
 
@@ -4275,7 +4649,7 @@ function handleTrackerCompanyUpsert_(input, auth) {
     provisionClientCompanyInfrastructure_(
       ss,
       savedCompanyRaw,
-      input,
+      Object.assign({}, input, { _validatedLogoMutation: validatedLogoMutation }),
       auth.email || auth.userId,
       input.provisionResources === true
     );

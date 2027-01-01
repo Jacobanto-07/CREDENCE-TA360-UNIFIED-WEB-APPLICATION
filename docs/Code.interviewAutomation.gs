@@ -2924,8 +2924,12 @@ function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, atten
       ? 'Google Meet link could not be generated automatically. The organizer will share the meeting link separately.'
       : '';
   var statusNotice = pendingNotice || failedNotice;
+  var branding = resolveIaCompanyEmailBranding_(schedule.companyId, companyName);
+  var brandingHeaderHtml = buildIaEmailBrandingHeaderHtml_(branding);
+  var inlineImages = branding.logoBlob ? { companyLogo: branding.logoBlob } : null;
 
   var plainBody = [
+    branding.isInternal ? 'Credence TA360' : branding.brandName,
     isCancel ? 'INTERVIEW CANCELLED' : (schedule.icsSequence > 0 ? 'INTERVIEW RESCHEDULED' : 'INTERVIEW INVITATION'),
     '',
     'Role: ' + jobTitle + ' — ' + companyName,
@@ -2943,6 +2947,7 @@ function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, atten
 
   var htmlBody = [
     '<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;color:#0f172a;line-height:1.5">',
+    brandingHeaderHtml,
     '<h2 style="margin:0 0 8px 0;font-size:18px;color:' + (isCancel ? '#b91c1c' : '#0f172a') + '">',
     iaEscapeHtml_(isCancel ? 'Interview Cancelled' : (schedule.icsSequence > 0 ? 'Interview Rescheduled' : 'Interview Invitation')),
     '</h2>',
@@ -2972,13 +2977,17 @@ function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, atten
   var mailAppError = '';
   if (typeof MailApp !== 'undefined' && MailApp && typeof MailApp.sendEmail === 'function') {
     try {
-      MailApp.sendEmail({
+      var mailAppPayload = {
         to: recipientHeader,
         subject: subject,
         body: plainBody,
         htmlBody: htmlBody,
         attachments: [icsBlob],
-      });
+      };
+      if (inlineImages) {
+        mailAppPayload.inlineImages = inlineImages;
+      }
+      MailApp.sendEmail(mailAppPayload);
       return {
         sent: true,
         recipients: validRecipients,
@@ -2997,10 +3006,14 @@ function sendUniversalIcsInvitationEmail_(schedule, jobTitle, companyName, atten
   var isQuotaFailure = /quota|limit exceeded|too many times/i.test(mailAppError);
   if (!isQuotaFailure && typeof GmailApp !== 'undefined' && GmailApp && typeof GmailApp.sendEmail === 'function') {
     try {
-      GmailApp.sendEmail(recipientHeader, subject, plainBody, {
+      var gmailOpts = {
         htmlBody: htmlBody,
         attachments: [icsBlob],
-      });
+      };
+      if (inlineImages) {
+        gmailOpts.inlineImages = inlineImages;
+      }
+      GmailApp.sendEmail(recipientHeader, subject, plainBody, gmailOpts);
       return {
         sent: true,
         recipients: validRecipients,
@@ -3735,19 +3748,37 @@ function dispatchOutboundFollowupMessage_(ss, profile, conv, opts) {
       if (remainingQuota !== null && isFinite(remainingQuota) && remainingQuota < 1) {
         errorMsg = 'Apps Script daily email quota exhausted (0 emails remaining today).';
       } else {
+        var targetCompanyId = profile.companyId || conv.companyId || '';
+        var compName = getIaCompanyName_(ss, targetCompanyId);
+        var followupBranding = resolveIaCompanyEmailBranding_(targetCompanyId, compName);
+        var defaultSubject = followupBranding.isInternal
+          ? 'Recruitment Update — Credence TA360'
+          : 'Recruitment Update — ' + followupBranding.brandName;
+        var resolvedSubject = opts.subject || defaultSubject;
+        var followupInlineImages = followupBranding.logoBlob ? { companyLogo: followupBranding.logoBlob } : null;
+        var followupHtmlBody = buildIaNotificationHtmlBody_(followupBranding, opts.body);
         try {
-          MailApp.sendEmail({
+          var followupMailPayload = {
             to: recipient,
-            subject: opts.subject || 'Recruitment Update — Credence TA360',
+            subject: resolvedSubject,
             body: opts.body,
-          });
+            htmlBody: followupHtmlBody,
+          };
+          if (followupInlineImages) {
+            followupMailPayload.inlineImages = followupInlineImages;
+          }
+          MailApp.sendEmail(followupMailPayload);
           status = 'sent';
         } catch (eErr) {
           errorMsg = eErr && eErr.message ? String(eErr.message) : 'MailApp send failed.';
           var isQuotaErr = /quota|limit exceeded|too many times/i.test(errorMsg);
           if (!isQuotaErr && typeof GmailApp !== 'undefined' && GmailApp && typeof GmailApp.sendEmail === 'function') {
             try {
-              GmailApp.sendEmail(recipient, opts.subject || 'Recruitment Update — Credence TA360', opts.body);
+              var followupGmailOpts = { htmlBody: followupHtmlBody };
+              if (followupInlineImages) {
+                followupGmailOpts.inlineImages = followupInlineImages;
+              }
+              GmailApp.sendEmail(recipient, resolvedSubject, opts.body, followupGmailOpts);
               status = 'sent';
               errorMsg = '';
             } catch (gErr) {
@@ -4505,6 +4536,144 @@ function getIaCompanyName_(optSpreadsheet, optCompanyId) {
     return PropertiesService.getScriptProperties().getProperty('COMPANY_NAME') || 'Credence Bright Labs';
   }
   return 'Credence TA360';
+}
+
+function isIaInternalCompanyId_(companyId, companyName) {
+  var cid = String(companyId || '').trim();
+  var cname = String(companyName || '').trim();
+  var platformCompId = typeof PLATFORM_COMPANY_ID !== 'undefined' ? PLATFORM_COMPANY_ID : 'PLATFORM';
+  var defaultCompId = typeof DEFAULT_COMPANY_ID !== 'undefined' ? DEFAULT_COMPANY_ID : 'COMP-DEFAULT';
+  if (!cid || cid === 'ALL' || cid === platformCompId || cid === defaultCompId) {
+    return true;
+  }
+  if (typeof isCredenceBrightLabsCompany_ === 'function') {
+    return isCredenceBrightLabsCompany_(cid, cname, null);
+  }
+  return /^credence\s+bright\s+labs$/i.test(cname);
+}
+
+function resolveIaCompanyEmailBranding_(companyId, companyName) {
+  var cid = String(companyId || '').trim();
+  var cname = String(companyName || '').trim();
+
+  if (isIaInternalCompanyId_(cid, cname)) {
+    return {
+      isInternal: true,
+      companyId: cid || 'COMP-DEFAULT',
+      brandName: 'Credence TA360',
+      subtitle: cname && !/^credence\s+ta360$/i.test(cname) ? cname : 'Credence Internal',
+      logoBlob: null,
+      logoMimeType: '',
+    };
+  }
+
+  var ws = null;
+  if (typeof getCompanyWorkspaceRecord_ === 'function') {
+    try {
+      ws = getCompanyWorkspaceRecord_(cid);
+    } catch (ignoreWsLookup) {
+      ws = null;
+    }
+  }
+
+  var displayBrand = String((ws && ws.companyName) || cname || cid || 'Client Organization').trim();
+  var logoFileId = ws && ws.logoFileId ? String(ws.logoFileId).trim() : '';
+  var logoMime =
+    ws && ws.logoMimeType
+      ? String(ws.logoMimeType).trim().toLowerCase()
+      : '';
+  var logoBlob = null;
+
+  if (
+    logoFileId &&
+    typeof DriveApp !== 'undefined' &&
+    DriveApp &&
+    typeof DriveApp.getFileById === 'function'
+  ) {
+    try {
+      var file = DriveApp.getFileById(logoFileId);
+      if (file && (typeof file.isTrashed !== 'function' || !file.isTrashed())) {
+        var rawBlob = file.getBlob();
+        if (rawBlob) {
+          var bytes = typeof rawBlob.getBytes === 'function' ? rawBlob.getBytes() : null;
+          var detectedMime =
+            logoMime ||
+            (typeof rawBlob.getContentType === 'function' ? String(rawBlob.getContentType() || '').trim().toLowerCase() : '');
+          if (detectedMime === 'image/jpg') detectedMime = 'image/jpeg';
+          if (
+            bytes &&
+            bytes.length > 0 &&
+            (detectedMime === 'image/png' || detectedMime === 'image/jpeg' || detectedMime === 'image/webp')
+          ) {
+            var ext = detectedMime === 'image/jpeg' ? 'jpg' : detectedMime === 'image/webp' ? 'webp' : 'png';
+            logoBlob =
+              typeof Utilities !== 'undefined' && Utilities && typeof Utilities.newBlob === 'function'
+                ? Utilities.newBlob(bytes, detectedMime, 'company-logo.' + ext)
+                : rawBlob;
+            logoMime = detectedMime;
+          }
+        }
+      }
+    } catch (ignoreLogoDriveErr) {
+      logoBlob = null;
+    }
+  }
+
+  return {
+    isInternal: false,
+    companyId: cid,
+    brandName: displayBrand,
+    subtitle: '',
+    logoBlob: logoBlob,
+    logoMimeType: logoMime,
+  };
+}
+
+function buildIaEmailBrandingHeaderHtml_(branding) {
+  if (!branding || branding.isInternal) {
+    var internalSub = branding && branding.subtitle ? ' · ' + iaEscapeHtml_(branding.subtitle) : '';
+    return [
+      '<table role="presentation" style="width:100%;border-collapse:collapse;margin-bottom:14px;border-bottom:1px solid #e2e8f0">',
+      '<tr><td style="padding:0 0 10px 0">',
+      '<span style="display:inline-block;background:#0f172a;color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.06em;padding:4px 9px;border-radius:5px">CREDENCE TA360</span>',
+      (internalSub ? '<span style="margin-left:8px;font-size:12px;color:#475569;font-weight:600">' + internalSub.replace(/^ · /, '') + '</span>' : ''),
+      '</td></tr>',
+      '</table>',
+    ].join('');
+  }
+
+  if (branding.logoBlob) {
+    return [
+      '<table role="presentation" style="width:100%;border-collapse:collapse;margin-bottom:14px;border-bottom:1px solid #e2e8f0">',
+      '<tr>',
+      '<td style="padding:0 12px 10px 0;width:1%;white-space:nowrap;vertical-align:middle">',
+      '<img src="cid:companyLogo" alt="' + iaEscapeHtml_(branding.brandName) + ' logo" style="max-height:44px;max-width:160px;height:auto;width:auto;display:block;border-radius:4px" />',
+      '</td>',
+      '<td style="padding:0 0 10px 0;vertical-align:middle">',
+      '<div style="font-size:14px;font-weight:700;color:#0f172a">' + iaEscapeHtml_(branding.brandName) + '</div>',
+      '</td>',
+      '</tr>',
+      '</table>',
+    ].join('');
+  }
+
+  return [
+    '<table role="presentation" style="width:100%;border-collapse:collapse;margin-bottom:14px;border-bottom:1px solid #e2e8f0">',
+    '<tr><td style="padding:0 0 10px 0">',
+    '<div style="font-size:14px;font-weight:700;color:#0f172a">' + iaEscapeHtml_(branding.brandName) + '</div>',
+    '</td></tr>',
+    '</table>',
+  ].join('');
+}
+
+function buildIaNotificationHtmlBody_(branding, bodyText) {
+  var safeLines = iaEscapeHtml_(String(bodyText || '')).replace(/\r\n/g, '\n').replace(/\n/g, '<br/>');
+  return [
+    '<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;color:#0f172a;line-height:1.5">',
+    buildIaEmailBrandingHeaderHtml_(branding),
+    '<div style="font-size:13px;color:#1e293b">' + safeLines + '</div>',
+    '</div>',
+  ].join('');
 }
 
 /* -------------------------------------------------------------------------- */

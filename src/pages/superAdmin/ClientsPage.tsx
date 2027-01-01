@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import {
   Building2,
   Check,
@@ -6,11 +14,14 @@ import {
   ExternalLink,
   FolderOpen,
   HardDrive,
+  Image as ImageIcon,
   Loader2,
   Plus,
   RefreshCw,
   Search,
   ShieldCheck,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -21,6 +32,11 @@ import {
   upsertCompany,
 } from '../../services/trackerApi';
 import type { CompanyRecord, CompanyStatus } from '../../types/tracker';
+import {
+  COMPANY_LOGO_ACCEPT_ATTR,
+  getSafeCompanyLogoPreviewUrl,
+  readAndValidateCompanyLogoFile,
+} from '../../utils/companyLogo';
 
 const DEFAULT_COMPANY_ID = 'COMP-DEFAULT';
 const LEGACY_DEFAULT_COMPANY_UUID = '6ceb9f13-e0a2-441c-928a-4adb21ad7b60';
@@ -122,6 +138,12 @@ interface ClientFormState {
   officeOpeningTime: string;
   officeClosingTime: string;
   notes: string;
+  logoPreviewUrl: string;
+  logoFileName: string;
+  logoMimeType: string;
+  logoBase64Content: string;
+  removeLogo: boolean;
+  logoError: string | null;
 }
 
 const EMPTY_FORM: ClientFormState = {
@@ -139,6 +161,12 @@ const EMPTY_FORM: ClientFormState = {
   officeOpeningTime: '',
   officeClosingTime: '',
   notes: '',
+  logoPreviewUrl: '',
+  logoFileName: '',
+  logoMimeType: '',
+  logoBase64Content: '',
+  removeLogo: false,
+  logoError: null,
 };
 
 export function ClientsPage() {
@@ -158,6 +186,7 @@ export function ClientsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingCompany, setEditingCompany] = useState<CompanyRecord | null>(null);
   const [form, setForm] = useState<ClientFormState>(EMPTY_FORM);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const [detailCompanyId, setDetailCompanyId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -244,6 +273,12 @@ export function ClientsPage() {
       officeOpeningTime: company.officeOpeningTime || '',
       officeClosingTime: company.officeClosingTime || '',
       notes: company.notes || '',
+      logoPreviewUrl: getSafeCompanyLogoPreviewUrl(company.logoDataUri),
+      logoFileName: company.logoFileName || '',
+      logoMimeType: company.logoMimeType || '',
+      logoBase64Content: '',
+      removeLogo: false,
+      logoError: null,
     });
     setFormOpen(true);
     setError(null);
@@ -254,6 +289,50 @@ export function ClientsPage() {
     setFormOpen(false);
     setEditingCompany(null);
     setForm(EMPTY_FORM);
+    if (logoInputRef.current) {
+      logoInputRef.current.value = '';
+    }
+  }
+
+  async function handleLogoFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    try {
+      const payload = await readAndValidateCompanyLogoFile(file);
+      setForm((prev) => ({
+        ...prev,
+        logoPreviewUrl: payload.dataUri,
+        logoFileName: payload.fileName,
+        logoMimeType: payload.mimeType,
+        logoBase64Content: payload.base64Content,
+        removeLogo: false,
+        logoError: null,
+      }));
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to read selected company logo image.';
+      setForm((prev) => ({
+        ...prev,
+        logoError: msg,
+      }));
+    }
+  }
+
+  function handleRemoveLogo() {
+    if (logoInputRef.current) {
+      logoInputRef.current.value = '';
+    }
+    setForm((prev) => ({
+      ...prev,
+      logoPreviewUrl: '',
+      logoFileName: '',
+      logoMimeType: '',
+      logoBase64Content: '',
+      removeLogo: Boolean(editingCompany?.logoFileId),
+      logoError: null,
+    }));
   }
 
   async function handleCopy(key: string, value: string) {
@@ -278,12 +357,29 @@ export function ClientsPage() {
       return;
     }
 
+    if (form.logoError) {
+      setError(form.logoError);
+      return;
+    }
+
     const isProtected = editingCompany ? isCredenceBrightLabs(editingCompany) : false;
 
     setSaving(true);
     setError(null);
     setSuccess(null);
     try {
+      const logoPayload = form.logoBase64Content
+        ? {
+            logoUpload: {
+              fileName: form.logoFileName || 'company-logo.png',
+              mimeType: form.logoMimeType || 'image/png',
+              base64Content: form.logoBase64Content,
+            },
+          }
+        : editingCompany && form.removeLogo
+          ? { removeLogo: true }
+          : {};
+
       const saved = await upsertCompany(token, {
         companyId: editingCompany ? editingCompany.companyId : form.companyId.trim() || undefined,
         companyName: trimmedName,
@@ -300,6 +396,7 @@ export function ClientsPage() {
         officeClosingTime: form.officeClosingTime.trim(),
         notes: form.notes.trim(),
         provisionResources: !editingCompany,
+        ...logoPayload,
       });
 
       setSuccess(
@@ -566,6 +663,79 @@ export function ClientsPage() {
 
           </div>
 
+          <div className="pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-4">
+                <div className="h-16 w-16 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                  {form.logoPreviewUrl ? (
+                    <img
+                      src={form.logoPreviewUrl}
+                      alt={`${form.companyName || 'Company'} logo preview`}
+                      className="h-full w-full object-contain p-1.5 bg-white"
+                    />
+                  ) : (
+                    <ImageIcon className="h-6 w-6 text-slate-400" aria-hidden="true" />
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <div>
+                    <h3 className="text-xs font-semibold text-slate-900">
+                      Company Logo <span className="font-normal text-slate-500">(Optional)</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      PNG, JPEG, or WebP up to 500 KB. Stored in this company&apos;s Drive workspace and shown on its interview emails.
+                    </p>
+                    {editingCompany && isCredenceBrightLabs(editingCompany) && (
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Internal interviews continue to use Credence TA360 branding.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <input
+                      ref={logoInputRef}
+                      id="client-logo-input"
+                      type="file"
+                      accept={COMPANY_LOGO_ACCEPT_ATTR}
+                      onChange={(e) => void handleLogoFileChange(e)}
+                      className="sr-only"
+                    />
+                    <label
+                      htmlFor="client-logo-input"
+                      className="cursor-pointer min-h-[32px] px-3 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5"
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{form.logoPreviewUrl ? 'Replace Logo' : 'Upload Logo'}</span>
+                    </label>
+                    {form.logoPreviewUrl && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveLogo}
+                        className="min-h-[32px] px-3 py-1 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-red-600 inline-flex items-center gap-1.5"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Remove Logo</span>
+                      </button>
+                    )}
+                    {form.logoFileName && (
+                      <span className="text-[11px] font-mono text-slate-600 truncate max-w-[220px]">
+                        {form.logoFileName}
+                      </span>
+                    )}
+                  </div>
+
+                  {form.logoError && (
+                    <p role="alert" className="text-xs text-red-600 pt-0.5">
+                      {form.logoError}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="space-y-4 pt-2 border-t border-slate-100">
             <div>
               <h3 className="text-xs font-semibold text-slate-900">
@@ -830,10 +1000,18 @@ export function ClientsPage() {
                       >
                         <td className="px-4 py-3 align-top">
                           <div className="flex items-start gap-2.5">
-                            <Building2
-                              className="h-4 w-4 text-slate-400 mt-0.5 shrink-0"
-                              aria-hidden="true"
-                            />
+                            {getSafeCompanyLogoPreviewUrl(company.logoDataUri) ? (
+                              <img
+                                src={getSafeCompanyLogoPreviewUrl(company.logoDataUri)}
+                                alt={`${company.companyName} logo`}
+                                className="h-7 w-7 rounded-md border border-slate-200 bg-white object-contain p-0.5 shrink-0 mt-0.5"
+                              />
+                            ) : (
+                              <Building2
+                                className="h-4 w-4 text-slate-400 mt-0.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
                             <div className="min-w-0">
                               <p className="font-medium text-slate-900">
                                 {company.companyName}
@@ -945,20 +1123,33 @@ export function ClientsPage() {
         {detailCompany && (
           <aside className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
             <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-slate-500">Client Workspace</p>
-                <h2 className="text-base font-semibold text-slate-900 mt-0.5 truncate">
-                  {detailCompany.companyName}
-                </h2>
-                <p className="font-mono text-xs text-slate-600 mt-0.5">
-                  {detailCompany.companyId}
-                </p>
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="h-12 w-12 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                  {getSafeCompanyLogoPreviewUrl(detailCompany.logoDataUri) ? (
+                    <img
+                      src={getSafeCompanyLogoPreviewUrl(detailCompany.logoDataUri)}
+                      alt={`${detailCompany.companyName} logo`}
+                      className="h-full w-full object-contain p-1 bg-white"
+                    />
+                  ) : (
+                    <Building2 className="h-5 w-5 text-slate-400" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-slate-500">Client Workspace</p>
+                  <h2 className="text-base font-semibold text-slate-900 mt-0.5 truncate">
+                    {detailCompany.companyName}
+                  </h2>
+                  <p className="font-mono text-xs text-slate-600 mt-0.5">
+                    {detailCompany.companyId}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setDetailCompanyId(null)}
                 aria-label="Close client details"
-                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 shrink-0"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -979,6 +1170,14 @@ export function ClientsPage() {
                 <div className="py-2 flex justify-between gap-3">
                   <dt className="text-slate-500">Status</dt>
                   <dd className="font-medium text-slate-900">{detailCompany.status}</dd>
+                </div>
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-slate-500">Company Logo</dt>
+                  <dd className="text-slate-900 truncate">
+                    {detailCompany.logoFileId
+                      ? detailCompany.logoFileName || 'Stored in Drive'
+                      : 'Not uploaded'}
+                  </dd>
                 </div>
                 <div className="py-2 flex justify-between gap-3">
                   <dt className="text-slate-500">Admin Email</dt>
@@ -1066,6 +1265,9 @@ export function ClientsPage() {
                   { label: 'Offers Folder', value: detailCompany.offersFolderId },
                   { label: 'Onboarding Docs', value: detailCompany.onboardingDocsFolderId },
                   { label: 'Backups Folder', value: detailCompany.backupsFolderId },
+                  ...(detailCompany.logoFileId
+                    ? [{ label: 'Logo File ID', value: detailCompany.logoFileId }]
+                    : []),
                 ].map((entry) => (
                   <div
                     key={entry.label}

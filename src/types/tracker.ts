@@ -34,6 +34,10 @@ export interface CompanyRecord {
   onboardingDocsFolderId?: string;
   backupsFolderId?: string;
   legacyCompanyId?: string;
+  logoFileId?: string;
+  logoMimeType?: string;
+  logoFileName?: string;
+  logoDataUri?: string;
 }
 
 export interface PlatformSettingRecord {

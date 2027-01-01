@@ -12,6 +12,12 @@ import {
   CLIENTS_SUPER_ADMIN_EMAIL,
   isClientsSuperAdminUser,
 } from '../src/components/auth/ProtectedRoute.tsx';
+import {
+  COMPANY_LOGO_MAX_BYTES,
+  getSafeCompanyLogoPreviewUrl,
+  validateCompanyLogoFileMeta,
+  verifyCompanyLogoMagicBytes,
+} from '../src/utils/companyLogo.ts';
 
 function read(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
@@ -22,7 +28,9 @@ interface MockFile {
   name: string;
   mimeType: string;
   content: string;
+  bytes?: number[];
   parentFolderId?: string;
+  trashed?: boolean;
 }
 
 interface MockFolder {
@@ -43,7 +51,14 @@ function createMultiTenantHarness() {
   const files = new Map<string, MockFile>();
   const scriptProps = new Map<string, string>();
   const scriptCache = new Map<string, string>();
-  const sentEmails: Array<{ to: string; subject: string; body: string }> = [];
+  const sentEmails: Array<{
+    to: string;
+    subject: string;
+    body: string;
+    htmlBody?: string;
+    inlineImages?: Record<string, any>;
+    attachments?: any[];
+  }> = [];
 
   let folderSeq = 0;
   let sheetSeq = 0;
@@ -137,12 +152,24 @@ function createMultiTenantHarness() {
       },
       setContent: (nextContent: string) => {
         fileObj.content = nextContent;
+        fileObj.bytes = undefined;
+      },
+      isTrashed: () => Boolean(fileObj.trashed),
+      setTrashed: (val: boolean) => {
+        fileObj.trashed = Boolean(val);
+      },
+      getParents: () => {
+        const parent = fileObj.parentFolderId ? folders.get(fileObj.parentFolderId) : undefined;
+        return makeIterator(parent ? [makeFolderWrapper(parent)] : []);
       },
       getUrl: () => `https://drive.google.com/file/d/${fileObj.id}/view`,
       setSharing: () => undefined,
       getBlob: () => ({
+        getName: () => fileObj.name,
+        getContentType: () => fileObj.mimeType,
         getDataAsString: () => fileObj.content,
-        getBytes: () => Array.from(Buffer.from(fileObj.content, 'utf8')),
+        getBytes: () =>
+          fileObj.bytes ? [...fileObj.bytes] : Array.from(Buffer.from(fileObj.content, 'utf8')),
       }),
       moveTo: (targetFolder: { getId: () => string }) => {
         fileObj.parentFolderId = targetFolder.getId();
@@ -154,6 +181,7 @@ function createMultiTenantHarness() {
           name,
           mimeType: fileObj.mimeType,
           content: fileObj.content,
+          bytes: fileObj.bytes ? [...fileObj.bytes] : undefined,
           parentFolderId: fileObj.parentFolderId,
         };
         files.set(copyId, copyObj);
@@ -174,6 +202,10 @@ function createMultiTenantHarness() {
     return {
       getId: () => folderObj.id,
       getName: () => folderObj.name,
+      getParents: () => {
+        const parent = folderObj.parentFolderId ? folders.get(folderObj.parentFolderId) : undefined;
+        return makeIterator(parent ? [makeFolderWrapper(parent)] : []);
+      },
       getFoldersByName: (name: string) =>
         makeIterator(
           Array.from(folders.values())
@@ -193,7 +225,7 @@ function createMultiTenantHarness() {
       getFilesByName: (name: string) =>
         makeIterator(
           Array.from(files.values())
-            .filter((f) => f.parentFolderId === folderObj.id && f.name === name)
+            .filter((f) => !f.trashed && f.parentFolderId === folderObj.id && f.name === name)
             .map((f) => makeFileWrapper(f))
         ),
       createFile: (blobOrName: any, content?: string, mimeType?: string) => {
@@ -202,17 +234,19 @@ function createMultiTenantHarness() {
         const name = isBlob
           ? String(blobOrName.name || blobOrName.getName?.() || `file-${newId}`)
           : String(blobOrName);
+        const rawBytes = isBlob && typeof blobOrName.getBytes === 'function' ? blobOrName.getBytes() : undefined;
         const body = isBlob
           ? String(blobOrName.content ?? blobOrName.getDataAsString?.() ?? '')
           : String(content ?? '');
         const mt = isBlob
-          ? String(blobOrName.mimeType || 'application/octet-stream')
+          ? String(blobOrName.mimeType || blobOrName.getContentType?.() || 'application/octet-stream')
           : String(mimeType || 'text/plain');
         const newFile: MockFile = {
           id: newId,
           name,
           mimeType: mt,
           content: body,
+          bytes: rawBytes,
           parentFolderId: folderObj.id,
         };
         files.set(newId, newFile);
@@ -474,6 +508,7 @@ function createMultiTenantHarness() {
           mimeType: mime || 'application/octet-stream',
           content: buf.toString('utf8'),
           getName: () => name || 'blob.bin',
+          getContentType: () => mime || 'application/octet-stream',
           getBytes: () => Array.from(buf),
           getDataAsString: () => buf.toString('utf8'),
           getAs: () => ({
@@ -495,6 +530,9 @@ function createMultiTenantHarness() {
           to: String(opts.to || ''),
           subject: String(opts.subject || ''),
           body: String(opts.body || ''),
+          htmlBody: opts.htmlBody ? String(opts.htmlBody) : undefined,
+          inlineImages: opts.inlineImages || undefined,
+          attachments: opts.attachments || undefined,
         });
       },
     },
@@ -565,6 +603,7 @@ function createMultiTenantHarness() {
     spreadsheets,
     folders,
     files,
+    sentEmails,
     masterSs,
     registryFile,
     callDoPost,
@@ -1566,4 +1605,380 @@ test('Clients backend enforces jacoban335@gmail.com SUPER_ADMIN, provisions isol
   assert.ok(
     ooAlpha.data.requirements.every((r: any) => r.companyId === clientA.companyId)
   );
+});
+
+test('Company logo validation rejects invalid types, SVG XSS payloads, mismatched magic bytes, and oversized files', () => {
+  assert.equal(validateCompanyLogoFileMeta({ name: 'logo.png', type: 'image/png', size: 1024 }).valid, true);
+  assert.equal(validateCompanyLogoFileMeta({ name: 'logo.jpg', type: 'image/jpeg', size: 1024 }).valid, true);
+  assert.equal(validateCompanyLogoFileMeta({ name: 'logo.webp', type: 'image/webp', size: 1024 }).valid, true);
+
+  const svgCheck = validateCompanyLogoFileMeta({ name: 'xss.svg', type: 'image/svg+xml', size: 256 });
+  assert.equal(svgCheck.valid, false);
+  const bigCheck = validateCompanyLogoFileMeta({
+    name: 'huge.png',
+    type: 'image/png',
+    size: COMPANY_LOGO_MAX_BYTES + 1,
+  });
+  assert.equal(bigCheck.valid, false);
+
+  const fakePng = new Uint8Array(Buffer.from('<html><script>alert(1)</script></html>'));
+  assert.equal(verifyCompanyLogoMagicBytes(fakePng, 'image/png'), false);
+
+  const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  assert.equal(verifyCompanyLogoMagicBytes(validPng, 'image/png'), true);
+  assert.equal(getSafeCompanyLogoPreviewUrl('data:image/svg+xml;base64,PHN2Zz4='), '');
+  assert.equal(
+    getSafeCompanyLogoPreviewUrl('data:image/png;base64,iVBORw0KGgo='),
+    'data:image/png;base64,iVBORw0KGgo='
+  );
+
+  const clientsSrc = read('src/pages/superAdmin/ClientsPage.tsx');
+  assert.match(clientsSrc, /id="client-logo-input"/);
+  assert.match(clientsSrc, /Upload Logo/);
+  assert.match(clientsSrc, /Replace Logo/);
+  assert.match(clientsSrc, /Remove Logo/);
+  assert.match(clientsSrc, /Logo File ID/);
+});
+
+test('Company logo management stores logos per company Drive workspace, supports replace/remove, brands client interview emails, and keeps Credence branding for internal interviews', () => {
+  const h = createMultiTenantHarness();
+  const saToken = h.bootstrapSuperAdmin('jacoban335@gmail.com');
+
+  const pngBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]);
+  const jpgBytes = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46,
+    0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48,
+  ]);
+
+  // 1. Reject invalid file types / magic bytes / oversized images on Add Client before provisioning folders
+  const folderCountStart = h.folders.size;
+  const badSvg = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyName: 'Blocked Logo Corp',
+      status: 'Active',
+      provisionResources: true,
+      logoUpload: {
+        fileName: 'bad.svg',
+        mimeType: 'image/svg+xml',
+        base64Content: Buffer.from('<svg></svg>').toString('base64'),
+      },
+    },
+  });
+  assert.equal(badSvg.success, false);
+  assert.equal(badSvg.code, 'VALIDATION_ERROR');
+  assert.equal(h.folders.size, folderCountStart);
+
+  const badMagic = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyName: 'Blocked Magic Corp',
+      status: 'Active',
+      provisionResources: true,
+      logoUpload: {
+        fileName: 'fake.png',
+        mimeType: 'image/png',
+        base64Content: Buffer.from('not-actually-a-png-header').toString('base64'),
+      },
+    },
+  });
+  assert.equal(badMagic.success, false);
+  assert.equal(badMagic.code, 'VALIDATION_ERROR');
+
+  const oversized = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyName: 'Too Big Logo Corp',
+      status: 'Active',
+      provisionResources: true,
+      logoUpload: {
+        fileName: 'huge.png',
+        mimeType: 'image/png',
+        base64Content: Buffer.concat([pngBytes, Buffer.alloc(520 * 1024)]).toString('base64'),
+      },
+    },
+  });
+  assert.equal(oversized.success, false);
+  assert.equal(oversized.code, 'VALIDATION_ERROR');
+
+  // 2. Create Client Acme with PNG logo -> saved inside Acme's own Branding subfolder inside Acme's Drive folder
+  const createAcme = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: 'COMP-ACME',
+      companyName: 'Acme Robotics',
+      status: 'Active',
+      provisionResources: true,
+      logoUpload: {
+        fileName: 'acme-brand.png',
+        mimeType: 'image/png',
+        base64Content: pngBytes.toString('base64'),
+      },
+    },
+  });
+  assert.equal(createAcme.success, true, createAcme.message);
+  const acme = createAcme.data.company;
+  assert.ok(acme.logoFileId);
+  assert.equal(acme.logoMimeType, 'image/png');
+  assert.equal(acme.logoFileName, 'acme-brand.png');
+  assert.match(acme.logoDataUri || '', /^data:image\/png;base64,/);
+
+  const acmeLogoFile = h.files.get(acme.logoFileId)!;
+  assert.ok(acmeLogoFile);
+  assert.equal(acmeLogoFile.name, 'COMP-ACME-logo.png');
+  const acmeLogoParent = h.folders.get(acmeLogoFile.parentFolderId!)!;
+  assert.equal(acmeLogoParent.name, 'Branding');
+  assert.equal(acmeLogoParent.parentFolderId, acme.folderId);
+
+  // Create second tenant Nova WITHOUT logo to verify tenant isolation
+  const createNova = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: 'COMP-NOVA',
+      companyName: 'Nova Analytics',
+      status: 'Active',
+      provisionResources: true,
+    },
+  });
+  assert.equal(createNova.success, true, createNova.message);
+  assert.equal(createNova.data.company.logoFileId || '', '');
+  assert.equal(createNova.data.company.logoDataUri || '', '');
+
+  // 3. Editing non-logo fields preserves Acme's logoFileId & Drive file
+  const editAcmeMeta = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: 'COMP-ACME',
+      companyName: 'Acme Robotics',
+      status: 'Active',
+      notes: 'Updated notes only',
+    },
+  });
+  assert.equal(editAcmeMeta.success, true);
+  assert.equal(editAcmeMeta.data.company.logoFileId, acme.logoFileId);
+  assert.equal(Boolean(h.files.get(acme.logoFileId)?.trashed), false);
+
+  // 4. Send external client interview invitation (COMP-ACME) AND internal interview invitation (COMP-DEFAULT)
+  const acmeSs = h.spreadsheets.get(acme.spreadsheetId)!;
+  acmeSs.sheets.get('Requirements')!.push([
+    'REQ-ACME-1',
+    'Robotics Engineer',
+    'Hardware',
+    'Bengaluru',
+    1,
+    '',
+    'High',
+    'Open',
+    '2026-04-01T00:00:00.000Z',
+    '2026-04-01T00:00:00.000Z',
+    'Acme Robotics',
+    '3-5 yrs',
+    'ROS2',
+    'Build robots',
+    'Manual',
+    'COMP-ACME',
+  ]);
+  const acmeProf = h.callDoPost({
+    action: 'tracker.profile.create',
+    token: saToken,
+    profile: {
+      companyId: 'COMP-ACME',
+      requirementId: 'REQ-ACME-1',
+      recruiterId: 'USR-SA-1',
+      candidateName: 'Kiran Rao',
+      mobile: '+91 98111 00001',
+      email: 'kiran.rao@example.com',
+      currentCompany: 'BotWorks',
+      currentDesignation: 'Robotics Dev',
+      totalExperience: '4',
+      currentCtc: '18 LPA',
+      expectedCtc: '24 LPA',
+      noticePeriod: '30 Days',
+    },
+  });
+  assert.equal(acmeProf.success, true, acmeProf.message);
+
+  // Schedule external client interview
+  const schedAcme = h.callDoPost({
+    action: 'tracker.schedule.create',
+    token: saToken,
+    companyId: 'COMP-ACME',
+    submissionId: acmeProf.data.profile.submissionId,
+    roundName: 'Technical Round',
+    startTimeIso: '2026-05-10T10:00:00.000Z',
+    endTimeIso: '2026-05-10T10:45:00.000Z',
+    timezone: 'Asia/Kolkata',
+    interviewerName: 'Acme Panel',
+    interviewerEmail: 'panel@acmerobotics.io',
+    sendInvites: true,
+  });
+  assert.equal(schedAcme.success, true, schedAcme.message);
+  const acmeInviteEmail = h.sentEmails[h.sentEmails.length - 1];
+  assert.ok(acmeInviteEmail.inlineImages?.companyLogo, 'Expected external client invite email to attach inline companyLogo');
+  assert.match(acmeInviteEmail.htmlBody || '', /cid:companyLogo/);
+  assert.match(acmeInviteEmail.htmlBody || '', /Acme Robotics/);
+
+  // Send manual follow-up notification for COMP-ACME -> also carries Acme's inline logo
+  const acmeNotif = h.callDoPost({
+    action: 'tracker.followup.sendManual',
+    token: saToken,
+    companyId: 'COMP-ACME',
+    submissionId: acmeProf.data.profile.submissionId,
+    channel: 'email',
+    stage: 'Interview Scheduling',
+    subject: 'Interview Prep Reminder',
+    message: 'Looking forward to meeting you tomorrow.',
+  });
+  assert.equal(acmeNotif.success, true, acmeNotif.message);
+  const acmeFollowupEmail = h.sentEmails[h.sentEmails.length - 1];
+  assert.ok(acmeFollowupEmail.inlineImages?.companyLogo, 'Expected client notification email to attach inline companyLogo');
+  assert.match(acmeFollowupEmail.htmlBody || '', /cid:companyLogo/);
+
+  // Schedule internal interview on COMP-DEFAULT -> preserves Credence branding with NO client logo
+  h.masterSs.sheets.set('Requirements', [
+    [
+      'requirementId',
+      'jobTitle',
+      'department',
+      'location',
+      'openings',
+      'assignedRecruiterIds',
+      'priority',
+      'status',
+      'createdAt',
+      'updatedAt',
+      'companyName',
+      'experience',
+      'skills',
+      'jobDescription',
+      'jdSource',
+      'companyId',
+    ],
+    [
+      'REQ-CBL-1',
+      'Internal Recruiter',
+      'Talent',
+      'Remote',
+      1,
+      'USR-REC-1',
+      'High',
+      'Open',
+      '2026-04-01T00:00:00.000Z',
+      '2026-04-01T00:00:00.000Z',
+      'Credence Bright Labs',
+      '3 yrs',
+      'Sourcing',
+      'Internal hire',
+      'Manual',
+      'COMP-DEFAULT',
+    ],
+  ]);
+  const cblProf = h.callDoPost({
+    action: 'tracker.profile.create',
+    token: saToken,
+    companyId: 'COMP-DEFAULT',
+    profile: {
+      companyId: 'COMP-DEFAULT',
+      requirementId: 'REQ-CBL-1',
+      recruiterId: 'USR-REC-1',
+      candidateName: 'Meera Nair',
+      mobile: '+91 98111 00002',
+      email: 'meera.nair@example.com',
+      currentCompany: 'TalentCo',
+      currentDesignation: 'Recruiter',
+      totalExperience: '3',
+      currentCtc: '8 LPA',
+      expectedCtc: '11 LPA',
+      noticePeriod: '15 Days',
+    },
+  });
+  assert.equal(cblProf.success, true, cblProf.message);
+
+  const schedInternal = h.callDoPost({
+    action: 'tracker.schedule.create',
+    token: saToken,
+    companyId: 'COMP-DEFAULT',
+    submissionId: cblProf.data.profile.submissionId,
+    roundName: 'HR Discussion',
+    startTimeIso: '2026-05-11T10:00:00.000Z',
+    endTimeIso: '2026-05-11T10:30:00.000Z',
+    timezone: 'Asia/Kolkata',
+    interviewerName: 'Jacob',
+    interviewerEmail: 'jacoban335@gmail.com',
+    sendInvites: true,
+  });
+  assert.equal(schedInternal.success, true, schedInternal.message);
+  const internalInviteEmail = h.sentEmails[h.sentEmails.length - 1];
+  assert.equal(internalInviteEmail.inlineImages?.companyLogo, undefined);
+  assert.match(internalInviteEmail.htmlBody || '', /CREDENCE TA360/);
+  assert.doesNotMatch(internalInviteEmail.htmlBody || '', /cid:companyLogo/);
+
+  // 5. Replace Acme's logo with JPEG -> trashes old PNG file and binds new JPEG file in Acme Branding folder
+  const replaceAcme = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: 'COMP-ACME',
+      companyName: 'Acme Robotics',
+      status: 'Active',
+      logoUpload: {
+        fileName: 'acme-v2.jpg',
+        mimeType: 'image/jpeg',
+        base64Content: jpgBytes.toString('base64'),
+      },
+    },
+  });
+  assert.equal(replaceAcme.success, true, replaceAcme.message);
+  const acmeV2 = replaceAcme.data.company;
+  assert.notEqual(acmeV2.logoFileId, acme.logoFileId);
+  assert.equal(acmeV2.logoMimeType, 'image/jpeg');
+  assert.equal(acmeV2.logoFileName, 'acme-v2.jpg');
+  assert.match(acmeV2.logoDataUri || '', /^data:image\/jpeg;base64,/);
+  assert.equal(Boolean(h.files.get(acme.logoFileId)?.trashed), true);
+  assert.equal(Boolean(h.files.get(acmeV2.logoFileId)?.trashed), false);
+
+  // 6. Remove Acme's logo -> trashes Drive file, clears workspace metadata, and stops attaching inline logo in future emails
+  const removeAcme = h.callDoPost({
+    action: 'tracker.company.upsert',
+    token: saToken,
+    company: {
+      companyId: 'COMP-ACME',
+      companyName: 'Acme Robotics',
+      status: 'Active',
+      removeLogo: true,
+    },
+  });
+  assert.equal(removeAcme.success, true, removeAcme.message);
+  assert.equal(removeAcme.data.company.logoFileId || '', '');
+  assert.equal(removeAcme.data.company.logoDataUri || '', '');
+  assert.equal(Boolean(h.files.get(acmeV2.logoFileId)?.trashed), true);
+
+  // Next invite after logo removal renders company name cleanly without cid:companyLogo
+  const schedAcmeNoLogo = h.callDoPost({
+    action: 'tracker.schedule.create',
+    token: saToken,
+    companyId: 'COMP-ACME',
+    submissionId: acmeProf.data.profile.submissionId,
+    roundName: 'Final Round',
+    startTimeIso: '2026-05-12T10:00:00.000Z',
+    endTimeIso: '2026-05-12T10:45:00.000Z',
+    timezone: 'Asia/Kolkata',
+    interviewerName: 'Acme Lead',
+    interviewerEmail: 'lead@acmerobotics.io',
+    sendInvites: true,
+  });
+  assert.equal(schedAcmeNoLogo.success, true, schedAcmeNoLogo.message);
+  const acmeAfterRemoveEmail = h.sentEmails[h.sentEmails.length - 1];
+  assert.equal(acmeAfterRemoveEmail.inlineImages?.companyLogo, undefined);
+  assert.doesNotMatch(acmeAfterRemoveEmail.htmlBody || '', /cid:companyLogo/);
+  assert.match(acmeAfterRemoveEmail.htmlBody || '', /Acme Robotics/);
 });

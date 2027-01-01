@@ -457,7 +457,13 @@ function loadWorkspaceContext_() {
               if (ws.recruiterRole) existing.recruiterRole = ws.recruiterRole;
               if (ws.companyWebsite) existing.companyWebsite = ws.companyWebsite;
               if (ws.interviewDateTime) existing.interviewDateTime = ws.interviewDateTime;
+              if (ws.officeWorkingDays) existing.officeWorkingDays = ws.officeWorkingDays;
+              if (ws.officeOpeningTime) existing.officeOpeningTime = ws.officeOpeningTime;
+              if (ws.officeClosingTime) existing.officeClosingTime = ws.officeClosingTime;
               if (ws.legacyCompanyId) existing.legacyCompanyId = ws.legacyCompanyId;
+              if (ws.logoFileId) existing.logoFileId = ws.logoFileId;
+              if (ws.logoMimeType) existing.logoMimeType = ws.logoMimeType;
+              if (ws.logoFileName) existing.logoFileName = ws.logoFileName;
             }
           } else {
             const isDefault = cid === 'COMP-DEFAULT' || /^credence\s+bright\s+labs$/i.test(cname);
@@ -484,6 +490,9 @@ function loadWorkspaceContext_() {
               companyWebsite: ws && ws.companyWebsite ? ws.companyWebsite : '',
               interviewDateTime: ws && ws.interviewDateTime ? ws.interviewDateTime : '',
               legacyCompanyId: ws && ws.legacyCompanyId ? ws.legacyCompanyId : '',
+              logoFileId: ws && ws.logoFileId ? ws.logoFileId : '',
+              logoMimeType: ws && ws.logoMimeType ? ws.logoMimeType : '',
+              logoFileName: ws && ws.logoFileName ? ws.logoFileName : '',
             };
             mergedById[cid] = created;
             if (created.legacyCompanyId) mergedById[created.legacyCompanyId] = created;
@@ -573,6 +582,9 @@ function findCompanyById_(companyId) {
               recruiterRole: ws && ws.recruiterRole ? ws.recruiterRole : '',
               companyWebsite: ws && ws.companyWebsite ? ws.companyWebsite : '',
               interviewDateTime: ws && ws.interviewDateTime ? ws.interviewDateTime : '',
+              logoFileId: ws && ws.logoFileId ? ws.logoFileId : '',
+              logoMimeType: ws && ws.logoMimeType ? ws.logoMimeType : '',
+              logoFileName: ws && ws.logoFileName ? ws.logoFileName : '',
             };
           }
         }
