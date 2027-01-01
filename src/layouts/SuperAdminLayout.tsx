@@ -211,26 +211,28 @@ export function SuperAdminLayout() {
               {isDark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
             </button>
 
-            <div className="flex items-center gap-2">
-              <Building2 className="h-4 w-4 text-slate-500 dark:text-slate-400 hidden sm:block shrink-0" aria-hidden="true" />
-              <label htmlFor="super-admin-company-selector" className="sr-only">
-                Active company scope
-              </label>
-              <select
-                id="super-admin-company-selector"
-                value={selectedCompanyId}
-                onChange={(e) => setSelectedCompanyId(e.target.value)}
-                className="min-h-[38px] max-w-[180px] sm:max-w-[230px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
-              >
-                <option value="ALL">All Companies</option>
-                {companies.map((company) => (
-                  <option key={company.companyId} value={company.companyId}>
-                    {company.companyName}
-                    {company.status === 'Inactive' ? ' (Inactive)' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {!location.pathname.endsWith('/clients') && (
+              <div className="flex items-center gap-2">
+                <Building2 className="h-4 w-4 text-slate-500 dark:text-slate-400 hidden sm:block shrink-0" aria-hidden="true" />
+                <label htmlFor="super-admin-company-selector" className="sr-only">
+                  Active company scope
+                </label>
+                <select
+                  id="super-admin-company-selector"
+                  value={selectedCompanyId}
+                  onChange={(e) => setSelectedCompanyId(e.target.value)}
+                  className="min-h-[38px] max-w-[180px] sm:max-w-[230px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+                >
+                  <option value="ALL">All Companies</option>
+                  {companies.map((company) => (
+                    <option key={company.companyId} value={company.companyId}>
+                      {company.companyName}
+                      {company.status === 'Inactive' ? ' (Inactive)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <button
               type="button"
