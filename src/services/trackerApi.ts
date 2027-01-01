@@ -58,6 +58,9 @@ export interface UpsertUserInput {
   role: TrackerRole | UpsertUserRole;
   status: UserStatus;
   companyId?: string;
+  contactNumber?: string;
+  rejectDuplicate?: boolean;
+  allowReassign?: boolean;
 }
 
 export interface UpsertRequirementInput {
@@ -686,6 +689,11 @@ export async function upsertTrackerUser(
       role: toBackendUserRole(input.role),
       status: input.status,
       ...(input.companyId?.trim() ? { companyId: input.companyId.trim() } : {}),
+      ...(input.contactNumber !== undefined
+        ? { contactNumber: input.contactNumber.trim() }
+        : {}),
+      ...(input.rejectDuplicate ? { rejectDuplicate: true } : {}),
+      ...(input.allowReassign ? { allowReassign: true } : {}),
     },
   });
 

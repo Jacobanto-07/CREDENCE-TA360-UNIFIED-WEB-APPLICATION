@@ -51,6 +51,7 @@ export interface TrackerUser {
   createdAt: string;
   companyId?: string;
   managerId?: string;
+  contactNumber?: string;
 }
 
 export type JdSource = 'Manual' | 'AI' | '';

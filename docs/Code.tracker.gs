@@ -102,6 +102,7 @@ var TRACKER_HEADERS = {
     'managerId',
     'updatedAt',
     'createdBy',
+    'contactNumber',
   ],
   REQUIREMENTS: [
     'requirementId',
@@ -424,11 +425,15 @@ function dispatchTrackerAction_(body) {
       message: 'Unsupported tracker action: ' + action,
     });
   } catch (err) {
-    return trackerJsonResponse_({
+    var errPayload = {
       success: false,
       code: err && err.trackerCode ? err.trackerCode : 'TRACKER_ERROR',
       message: err && err.message ? err.message : 'Unexpected tracker error.',
-    });
+    };
+    if (err && err.trackerData && typeof err.trackerData === 'object') {
+      errPayload.data = err.trackerData;
+    }
+    return trackerJsonResponse_(errPayload);
   }
 }
 
@@ -1832,6 +1837,15 @@ function handleTrackerUpsertUser_(input, auth) {
       }
     }
 
+    var rejectDuplicate = input.rejectDuplicate === true;
+    var allowReassign =
+      input.allowReassign === true &&
+      Boolean(auth && auth.role === TRACKER_ROLES.SUPER_ADMIN);
+    var hasContactField = input.contactNumber !== undefined;
+    var requestedContactNumber = hasContactField
+      ? String(input.contactNumber || '').trim()
+      : '';
+
     if (idMatchUser && emailMatchUser && idMatchUser.userId !== emailMatchUser.userId) {
       throw trackerError_(
         'DUPLICATE_EMAIL',
@@ -1839,11 +1853,73 @@ function handleTrackerUpsertUser_(input, auth) {
       );
     }
 
-    if (!requestedId && emailMatchUser && requestedCompanyId && emailMatchUser.companyId && emailMatchUser.companyId !== requestedCompanyId) {
-      throw trackerError_(
+    if (
+      rejectDuplicate &&
+      !requestedId &&
+      emailMatchUser &&
+      (!requestedCompanyId ||
+        !emailMatchUser.companyId ||
+        emailMatchUser.companyId === requestedCompanyId)
+    ) {
+      var sameCompErr = trackerError_(
+        'DUPLICATE_EMAIL',
+        'An account with this email address already exists in this organization.'
+      );
+      if (
+        auth &&
+        auth.role === TRACKER_ROLES.SUPER_ADMIN &&
+        emailMatchUser.role !== TRACKER_ROLES.SUPER_ADMIN
+      ) {
+        sameCompErr.trackerData = {
+          sameCompany: true,
+          existingUser: {
+            userId: emailMatchUser.userId,
+            name: emailMatchUser.name,
+            email: emailMatchUser.email,
+            role: emailMatchUser.role,
+            storedRole: emailMatchUser.storedRole || emailMatchUser.role,
+            status: emailMatchUser.status,
+            companyId: emailMatchUser.companyId || '',
+            contactNumber: emailMatchUser.contactNumber || '',
+          },
+        };
+      }
+      throw sameCompErr;
+    }
+
+    if (
+      !requestedId &&
+      emailMatchUser &&
+      requestedCompanyId &&
+      emailMatchUser.companyId &&
+      emailMatchUser.companyId !== requestedCompanyId &&
+      !allowReassign
+    ) {
+      var crossOrgErr = trackerError_(
         'DUPLICATE_EMAIL',
         'This email address is already registered under another organization.'
       );
+      if (
+        auth &&
+        auth.role === TRACKER_ROLES.SUPER_ADMIN &&
+        emailMatchUser.role !== TRACKER_ROLES.SUPER_ADMIN
+      ) {
+        crossOrgErr.trackerData = {
+          sameCompany: false,
+          canReassign: true,
+          existingUser: {
+            userId: emailMatchUser.userId,
+            name: emailMatchUser.name,
+            email: emailMatchUser.email,
+            role: emailMatchUser.role,
+            storedRole: emailMatchUser.storedRole || emailMatchUser.role,
+            status: emailMatchUser.status,
+            companyId: emailMatchUser.companyId || '',
+            contactNumber: emailMatchUser.contactNumber || '',
+          },
+        };
+      }
+      throw crossOrgErr;
     }
 
     var targetRowIndex = idMatchRowIndex !== -1 ? idMatchRowIndex : emailMatchRowIndex;
@@ -2037,6 +2113,12 @@ function handleTrackerUpsertUser_(input, auth) {
     var existingCreatedBy =
       (existingUser && existingUser.createdBy) || (auth && auth.userId) || 'SYSTEM';
 
+    var finalContactNumber = hasContactField
+      ? requestedContactNumber
+      : existingUser && existingUser.contactNumber
+        ? String(existingUser.contactNumber).trim()
+        : '';
+
     var rowData = [
       finalUserId,
       sanitizeCell_(cleanName),
@@ -2048,6 +2130,7 @@ function handleTrackerUpsertUser_(input, auth) {
       finalManagerId,
       now,
       existingCreatedBy,
+      sanitizeCell_(finalContactNumber),
     ];
 
     if (targetRowIndex > 0) {
@@ -2073,6 +2156,7 @@ function handleTrackerUpsertUser_(input, auth) {
       managerId: finalManagerId,
       updatedAt: now,
       createdBy: existingCreatedBy,
+      contactNumber: finalContactNumber,
     };
 
     var fullState = readAllTrackerState_(auth, targetCompanyId);
@@ -5463,6 +5547,7 @@ function parseUsersRowsFromValues_(values) {
       managerId: String(values[r][7] || '').trim(),
       updatedAt: normalizeTimestamp_(values[r][8]),
       createdBy: unescapeCell_(values[r][9]),
+      contactNumber: values[r].length > 10 ? unescapeCell_(values[r][10]) : '',
     });
   }
   return out;

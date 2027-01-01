@@ -12,34 +12,51 @@ import {
   Building2,
   Check,
   Copy,
+  Edit3,
   ExternalLink,
   FolderOpen,
   HardDrive,
   Image as ImageIcon,
   Loader2,
+  Mail,
+  Phone,
   Plus,
   RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
   Upload,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
   fetchCompanies,
+  fetchTrackerState,
   provisionCompanyResourcesWithList,
+  TrackerApiError,
   upsertCompanyWithList,
+  upsertTrackerUser,
 } from '../../services/trackerApi';
-import type { CompanyRecord, CompanyStatus } from '../../types/tracker';
+import type {
+  CompanyRecord,
+  CompanyStatus,
+  TrackerUser,
+  UserStatus,
+} from '../../types/tracker';
 import {
   COMPANY_LOGO_ACCEPT_ATTR,
   getSafeCompanyLogoPreviewUrl,
   readAndValidateCompanyLogoFile,
 } from '../../utils/companyLogo';
 
-import { isCredenceCompanyRecord } from '../../utils/authAccess';
+import {
+  isAdminManagerRole,
+  isCredenceCompanyRecord,
+  isSuperAdminRole,
+  toBackendUserRole,
+} from '../../utils/authAccess';
 
 function isCredenceBrightLabs(company: Pick<CompanyRecord, 'companyId' | 'companyName' | 'legacyCompanyId'>): boolean {
   return isCredenceCompanyRecord(company);
@@ -184,6 +201,31 @@ export function ClientsPage() {
   const [detailCompanyId, setDetailCompanyId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const [detailCompanyUsers, setDetailCompanyUsers] = useState<TrackerUser[]>([]);
+  const [detailAdminsLoading, setDetailAdminsLoading] = useState(false);
+  const [detailAdminsError, setDetailAdminsError] = useState<string | null>(null);
+  const [busyAdminId, setBusyAdminId] = useState<string | null>(null);
+  const detailUsersReqIdRef = useRef(0);
+
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [editingAdmin, setEditingAdmin] = useState<TrackerUser | null>(null);
+  const [adminName, setAdminName] = useState('');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminContact, setAdminContact] = useState('');
+  const [adminStatus, setAdminStatus] = useState<UserStatus>('Active');
+  const [adminSaving, setAdminSaving] = useState(false);
+  const [adminFormError, setAdminFormError] = useState<string | null>(null);
+  const [reassignCandidate, setReassignCandidate] = useState<{
+    userId: string;
+    name: string;
+    email: string;
+    role: string;
+    storedRole?: string;
+    companyId: string;
+    status: UserStatus;
+    contactNumber?: string;
+  } | null>(null);
+
   const loadCompanies = useCallback(async () => {
     if (!token || isInspectingCompany) {
       setLoading(false);
@@ -224,6 +266,77 @@ export function ClientsPage() {
     () => externalCompanies.find((c) => c.companyId === detailCompanyId) ?? null,
     [externalCompanies, detailCompanyId]
   );
+
+  const companyNameById = useMemo(
+    () => new Map(companies.map((c) => [c.companyId, c.companyName])),
+    [companies]
+  );
+
+  const detailCompanyAdmins = useMemo(() => {
+    if (!detailCompany) return [];
+    return detailCompanyUsers.filter(
+      (u) =>
+        u.companyId === detailCompany.companyId &&
+        !isSuperAdminRole(u.role) &&
+        isAdminManagerRole(u.role) &&
+        toBackendUserRole(u.storedRole ?? u.role) === 'Admin'
+    );
+  }, [detailCompany, detailCompanyUsers]);
+
+  const displayedAdminEmail = useMemo(() => {
+    const activeAdmin = detailCompanyAdmins.find((u) => u.status === 'Active');
+    if (activeAdmin?.email) return activeAdmin.email;
+    if (detailCompanyAdmins[0]?.email) return detailCompanyAdmins[0].email;
+    return detailCompany?.primaryAdminEmail || '';
+  }, [detailCompanyAdmins, detailCompany?.primaryAdminEmail]);
+
+  const loadDetailCompanyUsers = useCallback(
+    async (companyId: string) => {
+      if (!token || isInspectingCompany || !companyId) {
+        setDetailCompanyUsers([]);
+        setDetailAdminsLoading(false);
+        return;
+      }
+      const reqId = ++detailUsersReqIdRef.current;
+      setDetailAdminsLoading(true);
+      setDetailAdminsError(null);
+      try {
+        const res = await fetchTrackerState(token, companyId);
+        if (reqId !== detailUsersReqIdRef.current) return;
+        setDetailCompanyUsers(
+          res.state.users.filter(
+            (u) => u.companyId === companyId && !isSuperAdminRole(u.role)
+          )
+        );
+      } catch (err) {
+        if (reqId !== detailUsersReqIdRef.current) return;
+        handleAuthFailure(err);
+        setDetailCompanyUsers([]);
+        setDetailAdminsError(
+          err instanceof Error ? err.message : 'Unable to load assigned Client Admins.'
+        );
+      } finally {
+        if (reqId === detailUsersReqIdRef.current) {
+          setDetailAdminsLoading(false);
+        }
+      }
+    },
+    [token, isInspectingCompany, handleAuthFailure]
+  );
+
+  useEffect(() => {
+    setAdminModalOpen(false);
+    setEditingAdmin(null);
+    setAdminFormError(null);
+    setReassignCandidate(null);
+    if (!detailCompany || isInspectingCompany) {
+      setDetailCompanyUsers([]);
+      setDetailAdminsError(null);
+      setDetailAdminsLoading(false);
+      return;
+    }
+    void loadDetailCompanyUsers(detailCompany.companyId);
+  }, [detailCompany?.companyId, isInspectingCompany, loadDetailCompanyUsers]);
 
   const stats = useMemo(() => {
     const total = externalCompanies.length;
@@ -489,6 +602,225 @@ export function ClientsPage() {
       setError(err instanceof Error ? err.message : 'Unable to update client status.');
     } finally {
       setBusyCompanyId(null);
+    }
+  }
+
+  function openAddAdminModal() {
+    if (!detailCompany || isInspectingCompany) return;
+    setEditingAdmin(null);
+    setAdminName('');
+    setAdminEmail('');
+    setAdminContact('');
+    setAdminStatus('Active');
+    setAdminFormError(null);
+    setReassignCandidate(null);
+    setAdminModalOpen(true);
+  }
+
+  function openEditAdminModal(adminUser: TrackerUser) {
+    if (!detailCompany || isInspectingCompany) return;
+    setEditingAdmin(adminUser);
+    setAdminName(adminUser.name);
+    setAdminEmail(adminUser.email);
+    setAdminContact(adminUser.contactNumber || '');
+    setAdminStatus(adminUser.status);
+    setAdminFormError(null);
+    setReassignCandidate(null);
+    setAdminModalOpen(true);
+  }
+
+  function closeAdminModal() {
+    setAdminModalOpen(false);
+    setEditingAdmin(null);
+    setAdminName('');
+    setAdminEmail('');
+    setAdminContact('');
+    setAdminStatus('Active');
+    setAdminFormError(null);
+    setReassignCandidate(null);
+  }
+
+  async function syncPrimaryAdminEmailIfEmpty(company: CompanyRecord, emailValue: string) {
+    if (!token || isInspectingCompany || isCredenceBrightLabs(company)) return;
+    if (company.primaryAdminEmail && company.primaryAdminEmail.trim()) return;
+    const normalized = emailValue.trim().toLowerCase();
+    if (!normalized) return;
+    try {
+      const compRes = await upsertCompanyWithList(token, {
+        companyId: company.companyId,
+        companyName: company.companyName,
+        status: company.status,
+        primaryAdminEmail: normalized,
+        domain: company.domain,
+        companyWebsite: company.companyWebsite,
+        recruiterName: company.recruiterName,
+        recruiterRole: company.recruiterRole,
+        interviewDateTime: company.interviewDateTime,
+        poc1Name: company.poc1Name,
+        poc1Email: company.poc1Email,
+        poc1Contact: company.poc1Contact,
+        poc2Name: company.poc2Name,
+        poc2Email: company.poc2Email,
+        poc2Contact: company.poc2Contact,
+        officeWorkingDays: company.officeWorkingDays,
+        officeOpeningTime: company.officeOpeningTime,
+        officeClosingTime: company.officeClosingTime,
+        notes: company.notes,
+      });
+      if (compRes.companies) {
+        setCompanies(compRes.companies);
+        applyCompanies(compRes.companies);
+      } else {
+        const next = companies.map((item) =>
+          item.companyId === compRes.company.companyId ? compRes.company : item
+        );
+        setCompanies(next);
+        applyCompanies(next);
+      }
+    } catch {
+      // Admin account is already saved; keep UI smooth if optional metadata sync fails
+    }
+  }
+
+  async function submitClientAdmin(allowReassign: boolean) {
+    if (!token || !detailCompany || isInspectingCompany) return;
+
+    const cleanName = adminName.trim();
+    const cleanEmail = adminEmail.trim().toLowerCase();
+    const cleanContact = adminContact.trim();
+
+    if (!cleanName || !cleanEmail) {
+      setAdminFormError('Enter both Admin Name and Email Address.');
+      return;
+    }
+
+    // Prevent duplicate accounts within the selected company when adding a new Admin
+    if (!editingAdmin && !allowReassign) {
+      const duplicateInCompany = detailCompanyUsers.find(
+        (u) => u.email.trim().toLowerCase() === cleanEmail
+      );
+      if (duplicateInCompany) {
+        setAdminFormError(
+          `An account with ${cleanEmail} already exists in ${detailCompany.companyName} (${duplicateInCompany.name}). Edit the existing account instead of creating a duplicate.`
+        );
+        return;
+      }
+    }
+
+    setAdminSaving(true);
+    setAdminFormError(null);
+    if (!allowReassign) {
+      setReassignCandidate(null);
+    }
+
+    try {
+      const res = await upsertTrackerUser(token, {
+        userId: editingAdmin?.userId,
+        name: cleanName,
+        email: cleanEmail,
+        contactNumber: cleanContact,
+        role: 'Admin',
+        status: editingAdmin ? adminStatus : 'Active',
+        companyId: detailCompany.companyId,
+        rejectDuplicate: !editingAdmin && !allowReassign,
+        allowReassign,
+      });
+
+      setDetailCompanyUsers(
+        res.state.users.filter(
+          (u) => u.companyId === detailCompany.companyId && !isSuperAdminRole(u.role)
+        )
+      );
+
+      if (!detailCompany.primaryAdminEmail && res.user.email) {
+        void syncPrimaryAdminEmailIfEmpty(detailCompany, res.user.email);
+      }
+
+      setSuccess(
+        editingAdmin
+          ? `Updated Client Admin ${res.user.name} for ${detailCompany.companyName}.`
+          : allowReassign
+            ? `Assigned ${res.user.name} (${res.user.email}) as Client Admin for ${detailCompany.companyName}.`
+            : `Created Client Admin ${res.user.name} for ${detailCompany.companyName}. They can sign in with Email OTP.`
+      );
+      closeAdminModal();
+    } catch (err) {
+      handleAuthFailure(err);
+      if (
+        err instanceof TrackerApiError &&
+        err.code === 'DUPLICATE_EMAIL' &&
+        err.data &&
+        err.data.canReassign === true &&
+        err.data.existingUser &&
+        typeof err.data.existingUser === 'object'
+      ) {
+        const existing = err.data.existingUser as {
+          userId?: string;
+          name?: string;
+          email?: string;
+          role?: string;
+          storedRole?: string;
+          companyId?: string;
+          status?: UserStatus;
+          contactNumber?: string;
+        };
+        if (existing.userId && existing.email && existing.companyId) {
+          setReassignCandidate({
+            userId: existing.userId,
+            name: existing.name || existing.email,
+            email: existing.email,
+            role: existing.role || 'ADMIN_MANAGER',
+            storedRole: existing.storedRole,
+            companyId: existing.companyId,
+            status: existing.status === 'Inactive' ? 'Inactive' : 'Active',
+            contactNumber: existing.contactNumber || '',
+          });
+          setAdminFormError(null);
+          return;
+        }
+      }
+      setAdminFormError(
+        err instanceof Error ? err.message : 'Unable to save Client Admin.'
+      );
+    } finally {
+      setAdminSaving(false);
+    }
+  }
+
+  async function handleToggleAdminStatus(adminUser: TrackerUser) {
+    if (!token || !detailCompany || isInspectingCompany) return;
+    if (isSuperAdminRole(adminUser.role)) return;
+
+    const nextStatus: UserStatus = adminUser.status === 'Active' ? 'Inactive' : 'Active';
+    setBusyAdminId(adminUser.userId);
+    setDetailAdminsError(null);
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await upsertTrackerUser(token, {
+        userId: adminUser.userId,
+        name: adminUser.name,
+        email: adminUser.email,
+        contactNumber: adminUser.contactNumber,
+        role: 'Admin',
+        status: nextStatus,
+        companyId: detailCompany.companyId,
+      });
+      setDetailCompanyUsers(
+        res.state.users.filter(
+          (u) => u.companyId === detailCompany.companyId && !isSuperAdminRole(u.role)
+        )
+      );
+      setSuccess(
+        `${nextStatus === 'Active' ? 'Activated' : 'Deactivated'} Client Admin ${adminUser.name} for ${detailCompany.companyName}.`
+      );
+    } catch (err) {
+      handleAuthFailure(err);
+      setDetailAdminsError(
+        err instanceof Error ? err.message : 'Unable to update Client Admin status.'
+      );
+    } finally {
+      setBusyAdminId(null);
     }
   }
 
@@ -1228,9 +1560,21 @@ export function ClientsPage() {
                       : 'Not uploaded'}
                   </dd>
                 </div>
-                <div className="py-2 flex justify-between gap-3">
-                  <dt className="text-slate-500">Admin Email</dt>
-                  <dd className="text-slate-900 truncate">{detailCompany.primaryAdminEmail || '—'}</dd>
+                <div className="py-2 flex items-center justify-between gap-3">
+                  <dt className="text-slate-500 shrink-0">Admin Email</dt>
+                  <dd className="flex items-center justify-end gap-2 min-w-0">
+                    <span className="text-slate-900 truncate">
+                      {displayedAdminEmail || '—'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={openAddAdminModal}
+                      className="shrink-0 min-h-[26px] px-2 py-0.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-800 inline-flex items-center gap-1"
+                    >
+                      <UserPlus className="h-3 w-3" aria-hidden="true" />
+                      <span>Add Admin</span>
+                    </button>
+                  </dd>
                 </div>
                 <div className="py-2 flex justify-between gap-3">
                   <dt className="text-slate-500">Domain</dt>
@@ -1285,6 +1629,103 @@ export function ClientsPage() {
               </dl>
               {detailCompany.notes && (
                 <p className="text-xs text-slate-600 pt-1">{detailCompany.notes}</p>
+              )}
+            </div>
+
+            <div className="space-y-2.5 text-xs pt-1 border-t border-slate-100">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                  <ShieldCheck className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  <span>Assigned Client Admins</span>
+                </p>
+                <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                  {detailCompanyAdmins.length}
+                </span>
+              </div>
+
+              {detailAdminsError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700"
+                >
+                  {detailAdminsError}
+                </div>
+              )}
+
+              {detailAdminsLoading ? (
+                <div className="rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-3 text-[11px] text-slate-500 inline-flex items-center gap-2 w-full">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" aria-hidden="true" />
+                  <span>Loading assigned admins...</span>
+                </div>
+              ) : detailCompanyAdmins.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-3 py-2.5 text-[11px] text-slate-500">
+                  No Client Admin assigned yet. Use Add Admin above to create or assign one for Email OTP login.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {detailCompanyAdmins.map((adminUser) => {
+                    const isBusy = busyAdminId === adminUser.userId;
+                    return (
+                      <div
+                        key={adminUser.userId}
+                        className="rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2.5 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-900 truncate">
+                              {adminUser.name}
+                            </p>
+                            <p className="text-[11px] text-slate-600 inline-flex items-center gap-1 truncate max-w-full mt-0.5">
+                              <Mail className="h-3 w-3 text-slate-400 shrink-0" aria-hidden="true" />
+                              <span className="truncate">{adminUser.email}</span>
+                            </p>
+                            {adminUser.contactNumber && (
+                              <p className="text-[11px] text-slate-600 inline-flex items-center gap-1 truncate max-w-full mt-0.5">
+                                <Phone className="h-3 w-3 text-slate-400 shrink-0" aria-hidden="true" />
+                                <span className="truncate">{adminUser.contactNumber}</span>
+                              </p>
+                            )}
+                          </div>
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${
+                              adminUser.status === 'Active' ? 'text-emerald-700' : 'text-slate-500'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                adminUser.status === 'Active' ? 'bg-emerald-600' : 'bg-slate-400'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            {adminUser.status}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => openEditAdminModal(adminUser)}
+                            className="min-h-[26px] px-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 inline-flex items-center gap-1 disabled:opacity-60"
+                          >
+                            <Edit3 className="h-3 w-3" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleToggleAdminStatus(adminUser)}
+                            className="min-h-[26px] px-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 disabled:opacity-60 inline-flex items-center gap-1"
+                          >
+                            {isBusy && (
+                              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                            )}
+                            <span>{adminUser.status === 'Active' ? 'Deactivate' : 'Activate'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
 
@@ -1413,6 +1854,192 @@ export function ClientsPage() {
           </aside>
         )}
       </div>
+
+      {adminModalOpen && detailCompany && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="client-workspace-admin-modal-title"
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+              <div className="min-w-0">
+                <h2
+                  id="client-workspace-admin-modal-title"
+                  className="text-sm font-semibold text-slate-900"
+                >
+                  {editingAdmin ? 'Edit Client Admin' : 'Add Client Admin'}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  {detailCompany.companyName} ({detailCompany.companyId}) · Email OTP login
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeAdminModal}
+                aria-label="Close Client Admin modal"
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitClientAdmin(false);
+              }}
+              className="space-y-4 p-5"
+            >
+              {adminFormError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700"
+                >
+                  {adminFormError}
+                </div>
+              )}
+
+              {reassignCandidate && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-950 space-y-2.5">
+                  <p>
+                    <span className="font-semibold">{reassignCandidate.name}</span> ({reassignCandidate.email}) is already registered under{' '}
+                    <span className="font-semibold">
+                      {companyNameById.get(reassignCandidate.companyId) || reassignCandidate.companyId}
+                    </span>{' '}
+                    as <span className="font-medium">{reassignCandidate.storedRole || reassignCandidate.role}</span>.
+                    Assign this existing user to{' '}
+                    <span className="font-semibold">{detailCompany.companyName}</span> as Client Admin?
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={adminSaving}
+                      onClick={() => void submitClientAdmin(true)}
+                      className="min-h-[32px] px-3 rounded-md bg-amber-900 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      {adminSaving && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      )}
+                      <span>Assign to {detailCompany.companyName}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={adminSaving}
+                      onClick={() => setReassignCandidate(null)}
+                      className="min-h-[32px] px-2.5 rounded-md border border-amber-300 bg-white hover:bg-amber-100 text-xs font-medium text-amber-900"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="client-workspace-admin-name"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Admin Name <span className="text-red-600">*</span>
+                </label>
+                <input
+                  id="client-workspace-admin-name"
+                  type="text"
+                  required
+                  value={adminName}
+                  onChange={(e) => setAdminName(e.target.value)}
+                  placeholder="e.g. Priya Sharma"
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="client-workspace-admin-email"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Email Address <span className="text-red-600">*</span>
+                </label>
+                <input
+                  id="client-workspace-admin-email"
+                  type="email"
+                  required
+                  value={adminEmail}
+                  onChange={(e) => {
+                    setAdminEmail(e.target.value);
+                    setReassignCandidate(null);
+                  }}
+                  placeholder="admin@clientcompany.com"
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="client-workspace-admin-contact"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Contact Number <span className="font-normal text-slate-400">(Optional)</span>
+                </label>
+                <input
+                  id="client-workspace-admin-contact"
+                  type="tel"
+                  value={adminContact}
+                  onChange={(e) => setAdminContact(e.target.value)}
+                  placeholder="+91 98765 43210"
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                />
+              </div>
+
+              {editingAdmin && (
+                <div>
+                  <label
+                    htmlFor="client-workspace-admin-status"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Status
+                  </label>
+                  <select
+                    id="client-workspace-admin-status"
+                    value={adminStatus}
+                    onChange={(e) => setAdminStatus(e.target.value as UserStatus)}
+                    className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                  >
+                    <option value="Active">Active</option>
+                    <option value="Inactive">Inactive</option>
+                  </select>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500">
+                Role is locked to <span className="font-medium text-slate-700">Client Admin</span> and scoped strictly to{' '}
+                <span className="font-medium text-slate-700">{detailCompany.companyName}</span>.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={closeAdminModal}
+                  className="min-h-[36px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={adminSaving}
+                  className="min-h-[36px] px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  {adminSaving && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  )}
+                  <span>{editingAdmin ? 'Save Changes' : 'Create & Assign Admin'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

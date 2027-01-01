@@ -370,19 +370,32 @@ export function RecruitersPage() {
     const isEditingSuperAdmin = Boolean(
       isSuperAdmin && isSelectedCredence && editingId && editingOriginalRole === 'SUPER_ADMIN'
     );
+    const editingExistingClientAdmin = Boolean(
+      isSuperAdmin && !isSelectedCredence && editingId && editingOriginalRole === 'Admin'
+    );
 
     const submittedRole: UpsertUserRole = !isSuperAdmin
       ? 'Recruiter'
       : isEditingSuperAdmin
         ? 'SUPER_ADMIN'
         : role === 'SUPER_ADMIN'
-          ? 'Admin'
+          ? editingExistingClientAdmin
+            ? 'Admin'
+            : 'Manager'
           : role;
 
     if (!isSelectedCredence && submittedRole === 'SUPER_ADMIN') {
       setFeedback({
         type: 'error',
-        text: 'Client accounts can only use Admin, Manager, or Recruiter roles.',
+        text: 'Client accounts can only use Manager or Recruiter roles here. Manage Client Admins in Client Workspace.',
+      });
+      return;
+    }
+
+    if (isSuperAdmin && !isSelectedCredence && !editingExistingClientAdmin && submittedRole === 'Admin') {
+      setFeedback({
+        type: 'error',
+        text: 'Create and assign Client Admin accounts through Client Workspace. Team Management in Client View supports Manager and Recruiter roles only.',
       });
       return;
     }
@@ -526,6 +539,9 @@ export function RecruitersPage() {
   }
 
   const editingSuperAdminAccount = Boolean(editingId && editingOriginalRole === 'SUPER_ADMIN');
+  const editingExistingClientAdmin = Boolean(
+    isSuperAdmin && !isSelectedCredence && editingId && editingOriginalRole === 'Admin'
+  );
 
   return (
     <div className="space-y-6">
@@ -605,7 +621,7 @@ export function RecruitersPage() {
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                 {isSelectedCredence
                   ? 'Internal Credence directory — supports Admin, Manager, and Recruiter roles (Super Admin cannot be assigned to external clients).'
-                  : `Client team for ${displayedCompanyName} — supports Admin, Manager, and Recruiter roles only.`}
+                  : `Client team for ${displayedCompanyName} — add Manager or Recruiter accounts here. Manage Client Admins in Client Workspace.`}
               </p>
             )}
           </div>
@@ -686,7 +702,11 @@ export function RecruitersPage() {
             >
               <option value="Recruiter">Recruiter</option>
               {isSuperAdmin && <option value="Manager">Manager</option>}
-              {isSuperAdmin && <option value="Admin">Admin</option>}
+              {isSuperAdmin && (isSelectedCredence || editingExistingClientAdmin) && (
+                <option value="Admin" disabled={editingExistingClientAdmin}>
+                  Admin
+                </option>
+              )}
               {isSuperAdmin && isSelectedCredence && (
                 <option
                   value="SUPER_ADMIN"
@@ -813,7 +833,7 @@ export function RecruitersPage() {
               ? isSuperAdmin
                 ? isSelectedCredence
                   ? 'No Credence internal team members found.'
-                  : `No team members assigned to ${displayedCompanyName} yet. Add an Admin, Manager, or Recruiter above.`
+                  : `No team members assigned to ${displayedCompanyName} yet. Add a Manager or Recruiter above, or assign a Client Admin in Client Workspace.`
                 : 'No team members found for this organization.'
               : 'No team members match the current search or filters.'}
           </div>
