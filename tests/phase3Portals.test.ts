@@ -116,7 +116,11 @@ test('Shared pages and widgets avoid hardcoded /admin links so SUPER_ADMIN and A
 });
 
 test('Company selector scope flows to dashboard widgets, requirement creation, and consolidated Team management', () => {
-  assert.match(read('src/layouts/SuperAdminLayout.tsx'), /super-admin-company-selector/);
+  const saLayoutSrc = read('src/layouts/SuperAdminLayout.tsx');
+  assert.match(saLayoutSrc, /super-admin-company-scope-control/);
+  assert.match(saLayoutSrc, /super-admin-internal-company-btn/);
+  assert.match(saLayoutSrc, /super-admin-client-view-btn/);
+  assert.ok(!saLayoutSrc.includes('super-admin-company-selector'));
   assert.match(read('src/components/interviews/UpcomingInterviewsWidget.tsx'), /companyScopeFilter/);
   assert.match(read('src/components/profiles/ProfilePipelineSummaryCard.tsx'), /companyId: companyScopeFilter/);
   assert.ok(SUPER_ADMIN_NAV_ITEMS.some((i) => i.id === 'recruiters' && i.label === 'Team management' && i.path === '/super-admin/recruiters'));
@@ -125,6 +129,7 @@ test('Company selector scope flows to dashboard widgets, requirement creation, a
   const recruitersPage = read('src/pages/admin/RecruitersPage.tsx');
   assert.match(recruitersPage, /Team management/);
   assert.match(recruitersPage, /id="team-company-selector"/);
+  assert.match(recruitersPage, /isReadOnlyClientTeamView/);
   assert.match(recruitersPage, /isCredenceInternalUser/);
   assert.match(recruitersPage, /u\.companyId === targetCompanyId && !isSuperAdminRole\(u\.role\)/);
   assert.match(recruitersPage, /fetchTrackerState\(token, targetCompanyId\)/);
@@ -191,6 +196,7 @@ test('Super Admin company inspection enforces read-only guards across shared por
     'src/pages/admin/AdminDashboardPage.tsx',
     'src/pages/admin/RequirementsPage.tsx',
     'src/pages/admin/RequirementFormPage.tsx',
+    'src/pages/admin/RecruitersPage.tsx',
     'src/pages/shared/RequirementDetailsPage.tsx',
     'src/pages/shared/ProfileSubmissionsPage.tsx',
     'src/pages/shared/InterviewsAutomationPage.tsx',
@@ -210,6 +216,7 @@ test('Super Admin company inspection enforces read-only guards across shared por
   }
 
   const trackerCtxSrc = read('src/context/TrackerContext.tsx');
+  assert.match(trackerCtxSrc, /useState<string>\(CREDENCE_COMPANY_ID\)/);
   assert.match(trackerCtxSrc, /isDefaultCompanySelected/);
   assert.match(trackerCtxSrc, /CREDENCE_COMPANY_ID/);
   assert.match(trackerCtxSrc, /isCredenceCompanyRecord\(selectedCompany\)/);

@@ -14,6 +14,8 @@ import {
   parseMonthPrefix,
 } from '../../utils/trackerCalculations';
 
+import { isSuperAdminRole } from '../../utils/authAccess';
+
 type ReportMode = 'daily' | 'weekly' | 'monthly';
 
 interface ReportsPageProps {
@@ -22,9 +24,15 @@ interface ReportsPageProps {
 
 export function ReportsPage({ scopedToSelf = false }: ReportsPageProps) {
   const { user } = useAuth();
-  const { state } = useTracker();
+  const { state, selectedCompany, selectedCompanyId, isInspectingCompany } = useTracker();
   const location = useLocation();
   const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
+  const isSuperAdmin = isSuperAdminRole(user?.role);
+  const scopePrefix = isSuperAdmin
+    ? isInspectingCompany
+      ? `Client View · ${selectedCompany?.companyName || selectedCompanyId} · `
+      : `Internal Company · ${selectedCompany?.companyName || 'Credence Bright Labs'} · `
+    : '';
 
   const [mode, setMode] = useState<ReportMode>('daily');
   const [anchorDate, setAnchorDate] = useState<string>(getTodayIsoDate);
@@ -108,6 +116,7 @@ export function ReportsPage({ scopedToSelf = false }: ReportsPageProps) {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500">
+            {scopePrefix}
             {scopedToSelf ? 'My Productivity Analytics' : 'Team Productivity Analytics'}
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">

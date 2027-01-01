@@ -38,6 +38,7 @@ import {
   CREDENCE_COMPANY_ID,
   isCredenceCompanyRecord,
   isSuperAdminRole,
+  resolveCredenceCompanyId,
 } from '../utils/authAccess';
 
 interface TrackerContextValue {
@@ -76,17 +77,23 @@ const TrackerContext = createContext<TrackerContextValue | null>(null);
 export function TrackerProvider({ children }: { children: ReactNode }) {
   const { token, user, isAuthenticated, handleAuthFailure } = useAuth();
   const [state, setState] = useState<TrackerState>(EMPTY_STATE);
-  const [selectedCompanyId, setSelectedCompanyId] = useState<string>('ALL');
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string>(CREDENCE_COMPANY_ID);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [backendSynced, setBackendSynced] = useState<boolean>(false);
 
   const isSuperAdmin = isSuperAdminRole(user?.role);
-  const effectiveCompanyFilter = isSuperAdmin ? selectedCompanyId : undefined;
   const companies = useMemo<CompanyRecord[]>(
     () => (Array.isArray(state.companies) ? state.companies : []),
     [state.companies]
   );
+  const internalCompanyId = useMemo(
+    () => resolveCredenceCompanyId(companies),
+    [companies]
+  );
+  const effectiveCompanyFilter = isSuperAdmin
+    ? selectedCompanyId || internalCompanyId
+    : undefined;
 
   const selectedCompany = useMemo<CompanyRecord | null>(() => {
     if (!isSuperAdmin || !selectedCompanyId || selectedCompanyId === 'ALL') {
@@ -107,11 +114,15 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   const isCompanyReadOnly = isInspectingCompany;
 
   useEffect(() => {
-    if (!isCompanyScoped) return;
-    if (companies.length > 0 && !companies.some((c) => c.companyId === selectedCompanyId)) {
-      setSelectedCompanyId('ALL');
+    if (!isSuperAdmin) return;
+    if (!selectedCompanyId || selectedCompanyId === 'ALL') {
+      setSelectedCompanyId(internalCompanyId);
+      return;
     }
-  }, [isCompanyScoped, companies, selectedCompanyId]);
+    if (companies.length > 0 && !companies.some((c) => c.companyId === selectedCompanyId)) {
+      setSelectedCompanyId(internalCompanyId);
+    }
+  }, [isSuperAdmin, companies, selectedCompanyId, internalCompanyId]);
 
   const scopedState = useMemo<TrackerState>(() => {
     if (!isCompanyScoped) {
@@ -165,7 +176,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!isAuthenticated || !token) {
       setState(EMPTY_STATE);
-      setSelectedCompanyId('ALL');
+      setSelectedCompanyId(CREDENCE_COMPANY_ID);
       setBackendSynced(false);
       setError(null);
       setLoading(false);
@@ -179,9 +190,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (!token) {
         throw new Error('Authentication required.');
       }
+      if (isCompanyReadOnly) {
+        throw new Error('Client View is read-only. Return to Internal Company to make changes.');
+      }
       try {
         const res = await upsertTrackerUser(token, input);
-        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+        if (isSuperAdmin && res.state?.activeCompanyId !== selectedCompanyId) {
           await refresh();
         } else {
           setState(res.state);
@@ -193,7 +207,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
+    [token, isCompanyReadOnly, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const removeUser = useCallback(
@@ -201,9 +215,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (!token) {
         throw new Error('Authentication required.');
       }
+      if (isCompanyReadOnly) {
+        throw new Error('Client View is read-only. Return to Internal Company to make changes.');
+      }
       try {
         const res = await deleteTrackerUser(token, userId, companyId);
-        if (res.state && !(isSuperAdmin && selectedCompanyId === 'ALL')) {
+        if (res.state && !(isSuperAdmin && res.state.activeCompanyId !== selectedCompanyId)) {
           setState(res.state);
         } else {
           await refresh();
@@ -214,7 +231,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [token, isSuperAdmin, selectedCompanyId, handleAuthFailure, refresh]
+    [token, isCompanyReadOnly, isSuperAdmin, selectedCompanyId, handleAuthFailure, refresh]
   );
 
   const saveRequirement = useCallback(
@@ -222,9 +239,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (!token) {
         throw new Error('Authentication required.');
       }
+      if (isCompanyReadOnly) {
+        throw new Error('Client View is read-only. Return to Internal Company to make changes.');
+      }
       try {
         const res = await upsertRequirement(token, input);
-        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+        if (isSuperAdmin && res.state?.activeCompanyId !== selectedCompanyId) {
           await refresh();
         } else {
           setState(res.state);
@@ -236,7 +256,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
+    [token, isCompanyReadOnly, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const removeRequirement = useCallback(
@@ -244,9 +264,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (!token) {
         throw new Error('Authentication required.');
       }
+      if (isCompanyReadOnly) {
+        throw new Error('Client View is read-only. Return to Internal Company to make changes.');
+      }
       try {
         const res = await deleteRequirement(token, requirementId);
-        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+        if (isSuperAdmin && res.state?.activeCompanyId !== selectedCompanyId) {
           await refresh();
         } else {
           setState(res.state);
@@ -257,7 +280,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
+    [token, isCompanyReadOnly, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const generateJd = useCallback(
@@ -280,9 +303,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (!token) {
         throw new Error('Authentication required.');
       }
+      if (isCompanyReadOnly) {
+        throw new Error('Client View is read-only. Return to Internal Company to make changes.');
+      }
       try {
         const res = await setDailyTarget(token, input);
-        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+        if (isSuperAdmin && res.state?.activeCompanyId !== selectedCompanyId) {
           await refresh();
         } else {
           setState(res.state);
@@ -293,7 +319,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
+    [token, isCompanyReadOnly, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const saveMonthlyTarget = useCallback(
@@ -301,9 +327,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (!token) {
         throw new Error('Authentication required.');
       }
+      if (isCompanyReadOnly) {
+        throw new Error('Client View is read-only. Return to Internal Company to make changes.');
+      }
       try {
         const res = await setMonthlyTarget(token, input);
-        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+        if (isSuperAdmin && res.state?.activeCompanyId !== selectedCompanyId) {
           await refresh();
         } else {
           setState(res.state);
@@ -315,7 +344,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
+    [token, isCompanyReadOnly, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const editMonthlyTarget = useCallback(
@@ -323,9 +352,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (!token) {
         throw new Error('Authentication required.');
       }
+      if (isCompanyReadOnly) {
+        throw new Error('Client View is read-only. Return to Internal Company to make changes.');
+      }
       try {
         const res = await updateMonthlyTarget(token, input);
-        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+        if (isSuperAdmin && res.state?.activeCompanyId !== selectedCompanyId) {
           await refresh();
         } else {
           setState(res.state);
@@ -337,7 +369,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
+    [token, isCompanyReadOnly, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const saveDailySubmission = useCallback(
@@ -345,9 +377,12 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
       if (!token) {
         throw new Error('Authentication required.');
       }
+      if (isCompanyReadOnly) {
+        throw new Error('Client View is read-only. Return to Internal Company to make changes.');
+      }
       try {
         const res = await upsertDailySubmission(token, input);
-        if (isSuperAdmin && selectedCompanyId === 'ALL') {
+        if (isSuperAdmin && res.state?.activeCompanyId !== selectedCompanyId) {
           await refresh();
         } else {
           setState(res.state);
@@ -358,7 +393,7 @@ export function TrackerProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [token, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
+    [token, isCompanyReadOnly, isSuperAdmin, selectedCompanyId, refresh, handleAuthFailure]
   );
 
   const value = useMemo<TrackerContextValue>(

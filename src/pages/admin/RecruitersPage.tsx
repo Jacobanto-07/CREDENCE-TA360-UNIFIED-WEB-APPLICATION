@@ -46,8 +46,10 @@ export function RecruitersPage() {
     state,
     companies,
     selectedCompanyId,
+    isCompanyReadOnly,
     refresh,
   } = useTracker();
+  const isReadOnlyClientTeamView = isSuperAdmin && isCompanyReadOnly;
   const location = useLocation();
   const portalLabel = getPortalLabelFromPath(getWorkspaceBasePath(location.pathname));
 
@@ -91,7 +93,9 @@ export function RecruitersPage() {
   );
 
   const [teamCompanyId, setTeamCompanyId] = useState<string>(() =>
-    selectedCompanyId && selectedCompanyId !== 'ALL' ? selectedCompanyId : ''
+    selectedCompanyId && selectedCompanyId !== 'ALL'
+      ? selectedCompanyId
+      : credenceCompanyId
   );
 
   useEffect(() => {
@@ -274,6 +278,7 @@ export function RecruitersPage() {
   }
 
   function startEdit(u: TrackerUser) {
+    if (isReadOnlyClientTeamView) return;
     const mapped = toBackendUserRole(u.storedRole ?? u.role);
     const formRole: UpsertUserRole =
       !isSelectedCredence && mapped === 'SUPER_ADMIN' ? 'Admin' : mapped;
@@ -289,7 +294,7 @@ export function RecruitersPage() {
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!token) return;
+    if (!token || isReadOnlyClientTeamView) return;
     setFeedback(null);
 
     if (!name.trim() || !email.trim()) {
@@ -343,7 +348,7 @@ export function RecruitersPage() {
   }
 
   async function handleToggleStatus(u: TrackerUser) {
-    if (!token) return;
+    if (!token || isReadOnlyClientTeamView) return;
     if (isSuperAdminRole(u.role)) return;
 
     const nextStatus: UserStatus = u.status === 'Active' ? 'Inactive' : 'Active';
@@ -384,7 +389,7 @@ export function RecruitersPage() {
   }
 
   async function handleDeleteConfirm() {
-    if (!token || !deletingUser) return;
+    if (!token || !deletingUser || isReadOnlyClientTeamView) return;
     setDeleting(true);
     setDeleteError(null);
     try {
@@ -432,7 +437,9 @@ export function RecruitersPage() {
             {isSuperAdmin
               ? isSelectedCredence
                 ? `Managing Credence Bright Labs internal employees (${activeTeamCompanyId}) · ${teamStats.active} active / ${teamStats.total} total.`
-                : `Managing ${displayedCompanyName} (${activeTeamCompanyId}) · ${teamStats.active} active / ${teamStats.total} total. Every member added or updated here is assigned to this company.`
+                : isReadOnlyClientTeamView
+                  ? `Viewing ${displayedCompanyName} (${activeTeamCompanyId}) team in read-only Client View · ${teamStats.active} active / ${teamStats.total} total.`
+                  : `Managing ${displayedCompanyName} (${activeTeamCompanyId}) · ${teamStats.active} active / ${teamStats.total} total. Every member added or updated here is assigned to this company.`
               : `Manage active team members for your organization · ${teamStats.active} active / ${teamStats.total} total.`}
           </p>
         </div>
@@ -449,8 +456,14 @@ export function RecruitersPage() {
             <select
               id="team-company-selector"
               value={activeTeamCompanyId}
+              disabled={isReadOnlyClientTeamView}
+              title={
+                isReadOnlyClientTeamView
+                  ? 'Company scope is locked to the active Client View in the top bar'
+                  : 'Select company team directory'
+              }
               onChange={(e) => setTeamCompanyId(e.target.value)}
-              className="min-h-[34px] max-w-[220px] sm:max-w-[260px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+              className="min-h-[34px] max-w-[220px] sm:max-w-[260px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-800 dark:text-slate-100 disabled:bg-slate-100 dark:disabled:bg-slate-900 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
             >
               <optgroup label="Credence Internal">
                 {companyOptions.internal.map((company) => (
@@ -474,6 +487,14 @@ export function RecruitersPage() {
         )}
       </div>
 
+      {isReadOnlyClientTeamView ? (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-950 dark:text-amber-100"
+        >
+          Read-only Client View is active for {displayedCompanyName}. Team members cannot be added, edited, or deleted during client inspection.
+        </div>
+      ) : (
       <section
         aria-label={editingId ? 'Edit team member' : 'Add team member'}
         className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6"
@@ -611,6 +632,7 @@ export function RecruitersPage() {
           </button>
         </form>
       </section>
+      )}
 
       <section
         aria-label="Team members table"
@@ -650,7 +672,9 @@ export function RecruitersPage() {
                     {isSuperAdmin
                       ? isSelectedCredence
                         ? 'No Credence internal team members found.'
-                        : `No team members assigned to ${displayedCompanyName} yet. Add an Admin, Manager, or Recruiter above.`
+                        : isReadOnlyClientTeamView
+                          ? `No team members assigned to ${displayedCompanyName} yet.`
+                          : `No team members assigned to ${displayedCompanyName} yet. Add an Admin, Manager, or Recruiter above.`
                       : 'No team members found for this organization.'}
                   </td>
                 </tr>
@@ -694,10 +718,15 @@ export function RecruitersPage() {
                         const isSelf = user?.id === u.userId;
                         const isBusy = busyUserId === u.userId;
                         const canManageRow =
-                          isSuperAdmin ||
-                          (isAdminManagerRole(user?.role) && isRecruiterRole(u.role));
+                          !isReadOnlyClientTeamView &&
+                          (isSuperAdmin ||
+                            (isAdminManagerRole(user?.role) && isRecruiterRole(u.role)));
                         if (!canManageRow) {
-                          return <span className="text-xs text-slate-400">Protected</span>;
+                          return (
+                            <span className="text-xs text-slate-400">
+                              {isReadOnlyClientTeamView ? 'Read-only' : 'Protected'}
+                            </span>
+                          );
                         }
                         return (
                           <div className="inline-flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">
@@ -747,7 +776,7 @@ export function RecruitersPage() {
       </section>
 
       <DeleteConfirmModal
-        isOpen={Boolean(deletingUser && isAdmin)}
+        isOpen={Boolean(deletingUser && isAdmin && !isReadOnlyClientTeamView)}
         title="Delete Team Member"
         itemLabel={deletingUser?.name ?? ''}
         itemMeta={

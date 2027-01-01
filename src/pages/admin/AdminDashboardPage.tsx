@@ -5,6 +5,7 @@ import { UpcomingInterviewsWidget } from '../../components/interviews/UpcomingIn
 import { DashboardResumeSearchCard } from '../../components/profiles/DashboardResumeSearchCard';
 import { ProfilePipelineSummaryCard } from '../../components/profiles/ProfilePipelineSummaryCard';
 import { getPortalLabelFromPath, getWorkspaceBasePath } from '../../config/portalModules';
+import { useAuth } from '../../context/AuthContext';
 import { useTracker } from '../../context/TrackerContext';
 import {
   computeDashboardSummary,
@@ -13,9 +14,18 @@ import {
   getCurrentMonthPrefix,
   getTodayIsoDate,
 } from '../../utils/trackerCalculations';
+import { isSuperAdminRole } from '../../utils/authAccess';
 
 export function AdminDashboardPage() {
-  const { state, loading, isCompanyReadOnly } = useTracker();
+  const { user } = useAuth();
+  const { state, selectedCompany, selectedCompanyId, isInspectingCompany, loading, isCompanyReadOnly } =
+    useTracker();
+  const isSuperAdmin = isSuperAdminRole(user?.role);
+  const scopeLabel = isSuperAdmin
+    ? isInspectingCompany
+      ? `Client View · ${selectedCompany?.companyName || selectedCompanyId}`
+      : `Internal Company · ${selectedCompany?.companyName || 'Credence Bright Labs'}`
+    : null;
   const [selectedDate, setSelectedDate] = useState<string>(getTodayIsoDate);
   const location = useLocation();
   const basePath = getWorkspaceBasePath(location.pathname);
@@ -58,7 +68,7 @@ export function AdminDashboardPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500">
-            Recruitment &amp; Submission Overview
+            {scopeLabel ? `${scopeLabel} · Recruitment & Submission Overview` : 'Recruitment & Submission Overview'}
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1 text-balance">
             Recruitment Performance Dashboard

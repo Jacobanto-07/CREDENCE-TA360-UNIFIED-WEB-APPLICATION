@@ -238,7 +238,7 @@ export function RequirementFormPage() {
     if (isCompanyReadOnly) {
       setFeedback({
         type: 'error',
-        text: 'Read-only company inspection mode: switch back to All Companies before creating or modifying requirements.',
+        text: 'Read-only Client View mode: switch back to Internal Company before creating or modifying requirements.',
       });
       return;
     }
@@ -375,7 +375,7 @@ export function RequirementFormPage() {
             role="status"
             className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950"
           >
-            Read-only company inspection mode is active. Switch back to All Companies in the top bar before creating or editing requirements.
+            Read-only Client View mode is active. Switch back to Internal Company in the top bar before creating or editing requirements.
           </div>
         )}
 

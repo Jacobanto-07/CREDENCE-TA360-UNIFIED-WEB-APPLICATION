@@ -677,16 +677,22 @@ test('Clients sidebar entry sits directly below Offers & Onboarding and is guard
   assert.ok(!clientsSrc.includes('id="client-admin-email"'));
   assert.ok(!clientsSrc.includes('id="client-domain"'));
 
-  // Top-right company view banner + TrackerContext read-only scoping + RecruitersPage separation
+  // Two-button company scope control + Viewing Client banner + TrackerContext read-only scoping + RecruitersPage separation
   const saLayoutSrc = read('src/layouts/SuperAdminLayout.tsx');
-  assert.match(saLayoutSrc, /Viewing:\s*\{selectedCompany\?\.companyName \|\| selectedCompanyId\}/);
-  assert.match(saLayoutSrc, /onClick=\{\(\) => setSelectedCompanyId\('ALL'\)\}/);
+  assert.ok(!saLayoutSrc.includes('id="super-admin-company-selector"'));
+  assert.ok(!saLayoutSrc.includes('All Companies'));
+  assert.match(saLayoutSrc, /id="super-admin-internal-company-btn"/);
+  assert.match(saLayoutSrc, /id="super-admin-client-view-btn"/);
+  assert.match(saLayoutSrc, /Viewing Client:\s*\{selectedCompany\?\.companyName \|\| selectedCompanyId\}/);
+  assert.match(saLayoutSrc, /Return to Internal Company/);
   const trackerCtxSrc = read('src/context/TrackerContext.tsx');
+  assert.match(trackerCtxSrc, /useState<string>\(CREDENCE_COMPANY_ID\)/);
   assert.match(trackerCtxSrc, /isInspectingCompany/);
   assert.match(trackerCtxSrc, /isCompanyReadOnly/);
   assert.match(trackerCtxSrc, /u\.companyId === targetCompanyId && !isSuperAdminRole\(u\.role\)/);
   const recruitersSrc = read('src/pages/admin/RecruitersPage.tsx');
   assert.match(recruitersSrc, /id="team-company-selector"/);
+  assert.match(recruitersSrc, /isReadOnlyClientTeamView/);
   assert.match(recruitersSrc, /u\.companyId === targetCompanyId && !isSuperAdminRole\(u\.role\)/);
   assert.match(recruitersSrc, /isCredenceInternalUser/);
 });
@@ -1982,3 +1988,135 @@ test('Company logo management stores logos per company Drive workspace, supports
   assert.doesNotMatch(acmeAfterRemoveEmail.htmlBody || '', /cid:companyLogo/);
   assert.match(acmeAfterRemoveEmail.htmlBody || '', /Acme Robotics/);
 });
+
+test('Super Admin Internal Company (COMP-DEFAULT) vs Client View scopes tracker state, profiles, interviews, offers, and read-only team UI without mixing tenants', () => {
+  const h = createMultiTenantHarness();
+  const saToken = h.bootstrapSuperAdmin('jacoban335@gmail.com');
+
+  const internalRec = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Credence Recruiter',
+      email: 'internal.rec@credence.test',
+      role: 'RECRUITER',
+      status: 'Active',
+      companyId: 'COMP-DEFAULT',
+    },
+  });
+  assert.equal(internalRec.success, true, internalRec.message);
+  const internalRecId = internalRec.data.user.userId;
+
+  const internalReq = h.callDoPost({
+    action: 'tracker.upsertRequirement',
+    token: saToken,
+    requirement: {
+      companyId: 'COMP-DEFAULT',
+      jobTitle: 'Credence Platform Architect',
+      department: 'Engineering',
+      location: 'Bengaluru',
+      openings: 1,
+      priority: 'High',
+      assignedRecruiterIds: [internalRecId],
+      status: 'Open',
+    },
+  });
+  assert.equal(internalReq.success, true, internalReq.message);
+
+  // Provision two external client companies: ABB and INFOTECH
+  assert.equal(
+    h.callDoPost({
+      action: 'tracker.company.upsert',
+      token: saToken,
+      company: { companyId: 'COMP-ABB', companyName: 'ABB', status: 'Active' },
+    }).success,
+    true
+  );
+  assert.equal(
+    h.callDoPost({
+      action: 'tracker.company.upsert',
+      token: saToken,
+      company: { companyId: 'COMP-INFOTECH', companyName: 'INFOTECH', status: 'Active' },
+    }).success,
+    true
+  );
+
+  const abbRec = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'ABB Recruiter',
+      email: 'recruiter@abb.test',
+      role: 'RECRUITER',
+      status: 'Active',
+      companyId: 'COMP-ABB',
+    },
+  });
+  assert.equal(abbRec.success, true, abbRec.message);
+
+  const infotechRec = h.callDoPost({
+    action: 'tracker.upsertUser',
+    token: saToken,
+    user: {
+      name: 'Infotech Recruiter',
+      email: 'recruiter@infotech.test',
+      role: 'RECRUITER',
+      status: 'Active',
+      companyId: 'COMP-INFOTECH',
+    },
+  });
+  assert.equal(infotechRec.success, true, infotechRec.message);
+
+  assert.equal(
+    h.callDoPost({
+      action: 'tracker.upsertRequirement',
+      token: saToken,
+      requirement: {
+        companyId: 'COMP-ABB',
+        jobTitle: 'ABB Automation Lead',
+        department: 'Robotics',
+        location: 'Chennai',
+        openings: 1,
+        priority: 'Medium',
+        assignedRecruiterIds: [abbRec.data.user.userId],
+        status: 'Open',
+      },
+    }).success,
+    true
+  );
+
+  // Internal Company scope (COMP-DEFAULT) returns only Credence Bright Labs internal employees & data
+  const internalState = h.callDoPost({
+    action: 'tracker.getState',
+    token: saToken,
+    companyId: 'COMP-DEFAULT',
+  });
+  assert.equal(internalState.success, true, internalState.message);
+  assert.equal(internalState.data.activeCompanyId, 'COMP-DEFAULT');
+  assert.ok(internalState.data.users.every((u: any) => u.companyId === 'COMP-DEFAULT' && u.role !== 'SUPER_ADMIN'));
+  assert.ok(internalState.data.requirements.every((r: any) => r.companyId === 'COMP-DEFAULT'));
+  assert.ok(!internalState.data.requirements.some((r: any) => /ABB Automation/i.test(r.jobTitle)));
+
+  // Client View scope (COMP-ABB) returns only ABB team & requirements (no Credence, no INFOTECH)
+  const abbState = h.callDoPost({
+    action: 'tracker.getState',
+    token: saToken,
+    companyId: 'COMP-ABB',
+  });
+  assert.equal(abbState.success, true, abbState.message);
+  assert.equal(abbState.data.activeCompanyId, 'COMP-ABB');
+  assert.deepEqual(
+    abbState.data.users.map((u: any) => u.companyId),
+    ['COMP-ABB']
+  );
+  assert.deepEqual(
+    abbState.data.requirements.map((r: any) => r.jobTitle),
+    ['ABB Automation Lead']
+  );
+
+  // Registered company list remains available for the Client View selector
+  assert.ok(abbState.data.companies.some((c: any) => c.companyId === 'COMP-DEFAULT'));
+  assert.ok(abbState.data.companies.some((c: any) => c.companyId === 'COMP-ABB'));
+  assert.ok(abbState.data.companies.some((c: any) => c.companyId === 'COMP-INFOTECH'));
+});
+
